@@ -1,4 +1,4 @@
-"""Learning v2 wiring: the tick's after-post steps and the run gate's evening rule."""
+"""Learning v2 wiring: the tick's after-post steps, the run gate's evening rule, plan_day and the CLI view."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from app.publishing import insights
 from app.workflows import automation_tick
-from tests.learning_data import live_settings, new_db
+from tests.learning_data import add_format_history, live_settings, new_db
 
 NY = ZoneInfo("America/New_York")
 
@@ -79,3 +79,18 @@ def test_plan_day_tilts_generated_library_items_by_the_share(monkeypatch, tmp_pa
     monkeypatch.setattr(insights, "tilt_generated", lambda performance, generated, share: seen.append((set(generated), share)))
     assert plan_day.run_plan_day(db, settings)["scripts_generated"] == 3
     assert seen == [({"redline", "chat"}, 0.3)]
+
+
+def test_learning_command_reads_the_state_without_network(monkeypatch, tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from app import cli
+
+    db = new_db(tmp_path)
+    add_format_history(db)
+    monkeypatch.setattr(cli, "get_settings", lambda: live_settings(tmp_path))
+    result = CliRunner().invoke(cli.app, ["learning"])
+    assert result.exit_code == 0, result.output
+    assert "24 reels with insights, 24 with a skip rate" in result.output
+    assert result.output.index("hack") < result.output.index("redline") < result.output.index("chat")
+    assert "carousel" not in result.output

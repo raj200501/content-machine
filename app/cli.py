@@ -352,6 +352,35 @@ def trends() -> None:
         console.print(f"@{row['username']} {row['ratio']:.1f}x [{row['topics']}] {(row['caption'] or '')[:100]!r}")
 
 
+# Learning v2 -------------------------------------------------------------------
+@app.command("learning")
+def learning() -> None:
+    """Show what the learning loop concludes from the state DB (read-only, no network)."""
+    db, _settings = _ctx()
+    db.init_db()
+    from app.insight.performance import load_reels, score_groups
+    from app.planning.experiments import summary
+    from app.publishing.insights import category_weights, format_weights, generated_share
+    from app.publishing.trends import trend_format_weights
+
+    reels = load_reels(db)
+    console.print(f"{len(reels)} reels with insights, {sum(reel.hold is not None for reel in reels)} with a skip rate")
+    own, trend = format_weights(db), trend_format_weights(db)
+    table = Table(title="Formats: shared score (0 = account average)")
+    for column in ("Format", "Reels", "With retention", "Median reach", "Score", "±", "Own", "Niche", "Planner"):
+        table.add_column(column)
+    groups = score_groups(reels, lambda reel: reel.format or None)
+    for fmt, group in sorted(groups.items(), key=lambda item: item[1].score, reverse=True):
+        mine, niche = own.get(fmt, 1.0), trend.get(fmt, 1.0)
+        table.add_row(fmt, str(group.n), str(group.n_retention), f"{group.median_reach:.0f}", f"{group.score:+.3f}",
+                      f"{group.uncertainty:.3f}", f"{mine:.2f}", f"{niche:.2f}", f"{mine * niche:.2f}")
+    console.print(table)
+    console.print({"category_weights": category_weights(db), "generated_share": generated_share(db)})
+    for line in summary(db):
+        console.print(f"- {line}")
+# end Learning v2 ---------------------------------------------------------------
+
+
 @app.command("weekly-report")
 def weekly_report(out: Path = typer.Option(Path("REPORT.md"), help="Where to write the report")) -> None:
     db, settings = _ctx()
