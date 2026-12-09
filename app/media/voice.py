@@ -1,4 +1,10 @@
-"""Natural free voiceover with word timings.
+"""Natural voiceover with word timings.
+
+Gemini TTS (free tier) voices the whole script in one take when an API key and
+the local speech aligner are available. The aligner finds every caption word
+on that take and ``pacing`` re-times it into the reel's rhythm. Any Gemini or
+alignment problem falls back to Kokoro within a bounded time, so voicing never
+blocks posting.
 
 Kokoro-82M (Apache-2.0, runs locally on CPU through ONNX) is used when its model
 files are present; it sounds far more natural than Piper. Each script line is
@@ -8,12 +14,16 @@ accurate enough for word-by-word captions.
 
 If Kokoro is missing, the older engine chain in ``audio_tts`` is used and word
 timings fall back to character weights.
+
+A reel can also be voice-free (metadata ``voice_mode: "none"``): no speech,
+each line stays on screen for its reading time, and music carries the sound.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+import time
 import wave
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -22,6 +32,7 @@ from pathlib import Path
 import numpy as np
 
 from app.config import Settings
+from app.media.spoken import spoken_text
 from app.utils import ensure_directory
 
 LOG = logging.getLogger(__name__)
@@ -31,6 +42,21 @@ logging.getLogger("phonemizer").setLevel(logging.ERROR)
 SAMPLE_RATE = 24000
 SILENCE_THRESHOLD = 0.012
 LEAD_IN_SECONDS = 0.04
+
+# Gemini: the whole attempt (requests + alignment) must finish in this time.
+GEMINI_BUDGET_SECONDS = 150.0
+ALIGN_RESERVE_SECONDS = 30.0  # kept back from the requests for alignment and re-timing
+# Per-line speaking speed by a scene's dramatic role (Kokoro).
+ROLE_SPEED = {"hook": 1.10, "context": 1.05, "pre_reveal": 1.00, "reveal": 0.98, "close": 1.05}
+SPEED_RANGE = (0.85, 1.25)
+# Voice-free reels: how long each line stays up (reading time).
+VOICE_FREE_MIN_LINE = 1.3
+VOICE_FREE_BASE = 0.35
+VOICE_FREE_WPS = 3.2
+# Dialogue: who speaks with which voice unless the script's metadata says otherwise.
+NARRATOR = "narrator"
+GEMINI_SPEAKER_VOICES = {"interviewer": "Kore", "recruiter": "Kore", "candidate": "Puck", "friend": "Puck", "mascot": "Leda"}
+_KOKORO_ID = re.compile(r"^[a-z]{2}_[a-z]+$")
 
 
 @dataclass(slots=True)
@@ -53,8 +79,9 @@ class TimedLine:
 class TimedVoiceover:
     path: Path
     duration: float
-    engine: str
+    engine: str  # what actually ran, e.g. "gemini:gemini-3.8-flash-tts:Laomedeia", "kokoro:af_heart", "none"
     lines: list[TimedLine]
+    stats: dict = field(default_factory=dict)  # numbers only (alignment and timing), safe to log and store
 
 
 def kokoro_paths(settings: Settings) -> tuple[Path, Path]:
@@ -115,18 +142,9 @@ def _say_money(text: str) -> str:
 
 
 def _spoken_form(text: str) -> str:
-    """Small fixes so the voice reads screen text naturally."""
+    """Small fixes so the voice reads screen text naturally (shared lexicon, Kokoro spelling)."""
 
-    value = _say_money(text)
-    value = re.sub(r"\bSWE\b", "S W E", value)
-    value = re.sub(r"\bML\b", "M L", value)
-    value = re.sub(r"\bAI\b", "A I", value)
-    value = re.sub(r"\bPM\b", "P M", value)
-    value = re.sub(r"\bSRE\b", "S R E", value)
-    value = re.sub(r"\bNYC\b", "New York City", value)
-    value = value.replace("&", " and ")
-    value = re.sub(r"\s+", " ", value)
-    return value.strip()
+    return spoken_text(text, "kokoro")
 
 
 def _trim(samples: np.ndarray) -> np.ndarray:
@@ -212,13 +230,14 @@ def _assemble(
     engine: str,
     settings: Settings,
     phonemize,
+    pauses: list[float] | None = None,
 ) -> TimedVoiceover:
     pieces: list[np.ndarray] = []
     lines: list[TimedLine] = []
     cursor = 0.0
     for index, (clip, text) in enumerate(zip(clips, texts)):
         speech = clip.size / SAMPLE_RATE
-        pause = _pause_after(index, len(clips), settings)
+        pause = pauses[index] if pauses is not None else _pause_after(index, len(clips), settings)
         words = _time_words(text, cursor + LEAD_IN_SECONDS, max(speech - LEAD_IN_SECONDS - 0.04, 0.2), phonemize)
         lines.append(TimedLine(text=text, start=cursor, end=cursor + speech + pause, speech_end=cursor + speech, words=words))
         pieces.append(clip)
@@ -232,12 +251,242 @@ def _assemble(
     return TimedVoiceover(path=output_path, duration=audio.size / SAMPLE_RATE, engine=engine, lines=lines)
 
 
-def synthesize_timed_lines(lines: list[str], output_dir: Path, stem: str, settings: Settings) -> TimedVoiceover:
-    """Voice each line and return the joined voiceover with line and word timings."""
+# --------------------------------------------------------- voice choices --
+
+
+def parse_voice_arm(voice: str | None) -> tuple[str, str]:
+    """'gemini:Puck' -> ('gemini', 'Puck'); a bare Kokoro id like 'af_heart' -> ('kokoro', 'af_heart')."""
+
+    value = str(voice or "").strip()
+    if not value:
+        return "", ""
+    engine, _, name = value.partition(":")
+    if name:
+        return engine.strip().lower(), name.strip()
+    return ("kokoro" if _KOKORO_ID.match(value) else "gemini"), value
+
+
+def voice_arm(engine: str) -> str:
+    """The experiment arm a voiceover belongs to: 'gemini:Puck', 'kokoro:af_heart', or the engine itself."""
+
+    parts = str(engine or "").split(":")
+    if parts[0] == "gemini" and len(parts) >= 3:
+        return f"gemini:{parts[2].split('+')[0]}"
+    if parts[0] == "kokoro" and len(parts) >= 2:
+        return f"kokoro:{parts[1].split('+')[0]}"
+    return str(engine or "")
+
+
+def _scene(scenes: list[dict], index: int) -> dict:
+    return scenes[index] if index < len(scenes) else {}
+
+
+def _speakers(count: int, scenes: list[dict]) -> list[str]:
+    """Each line's speaker id, folded to at most two distinct speakers."""
+
+    ids = [str(_scene(scenes, index).get("speaker") or NARRATOR).strip().lower() or NARRATOR for index in range(count)]
+    distinct = list(dict.fromkeys(ids))
+    if len(distinct) > 2:
+        main = NARRATOR if NARRATOR in distinct else distinct[0]
+        other = next(speaker for speaker in distinct if speaker != main)
+        ids = [speaker if speaker in (main, other) else main for speaker in ids]
+    return ids
+
+
+def _main_speaker(ids: list[str]) -> str:
+    return NARRATOR if NARRATOR in ids else (ids[0] if ids else NARRATOR)
+
+
+def _gemini_voices(ids: list[str], main_voice: str, voices: dict) -> dict[str, str]:
+    main = _main_speaker(ids)
+    chosen: dict[str, str] = {}
+    for speaker in dict.fromkeys(ids):
+        wanted = str(voices.get(speaker) or "").strip()
+        if not wanted or _KOKORO_ID.match(wanted):
+            if speaker in (NARRATOR, "host"):
+                wanted = main_voice
+            else:
+                wanted = GEMINI_SPEAKER_VOICES.get(speaker, main_voice if speaker == main else "Puck")
+        if wanted in chosen.values():  # two speakers must sound different
+            wanted = "Kore" if "Kore" not in chosen.values() else "Puck"
+        chosen[speaker] = wanted
+    return chosen
+
+
+def _kokoro_voices(ids: list[str], main_voice: str, voices: dict, available: set[str]) -> dict[str, str]:
+    main = _main_speaker(ids)
+    chosen: dict[str, str] = {}
+    for speaker in dict.fromkeys(ids):
+        wanted = str(voices.get(speaker) or "").strip()
+        if wanted not in available:
+            if speaker == main:
+                wanted = main_voice
+            else:  # a clearly different voice for the second speaker
+                wanted = "am_puck" if main_voice[:1] in {"a", "b"} and main_voice[1:2] == "f" else "af_heart"
+        if wanted in chosen.values():
+            wanted = "am_puck" if wanted != "am_puck" else "af_heart"
+        chosen[speaker] = wanted if wanted in available else main_voice
+    return chosen
+
+
+def _line_speed(scene: dict, base: float) -> float:
+    """A scene's explicit speed, else its role's speed, times the configured speed."""
+
+    factor = None
+    if scene.get("speed") is not None:
+        try:
+            factor = float(scene["speed"])
+        except (TypeError, ValueError):
+            factor = None
+    if factor is None and scene.get("role") in ROLE_SPEED:
+        factor = ROLE_SPEED[scene["role"]]
+    if factor is None or factor <= 0:
+        return base
+    return min(max(factor * base, SPEED_RANGE[0]), SPEED_RANGE[1])
+
+
+def _kokoro_pauses(scenes: list[dict], count: int, settings: Settings) -> list[float]:
+    pauses = []
+    for index in range(count):
+        value = _scene(scenes, index).get("pause_after")
+        try:
+            pauses.append(min(max(float(value), 0.0), 1.5) if value is not None else _pause_after(index, count, settings))
+        except (TypeError, ValueError):
+            pauses.append(_pause_after(index, count, settings))
+    return pauses
+
+
+def _reason(exc: Exception) -> str:
+    """A failure reason that is safe for public logs (our own messages carry no script text)."""
+
+    from app.media.align import AlignmentError
+    from app.media.tts_gemini import GeminiTTSError
+
+    if isinstance(exc, (AlignmentError, GeminiTTSError)):
+        return str(exc)[:160]
+    return type(exc).__name__
+
+
+# ----------------------------------------------------------------- engines --
+
+
+def gemini_ready(settings: Settings) -> bool:
+    """Gemini can run: enabled, a key is set and the speech aligner is installed."""
+
+    if not (settings.gemini_tts_enabled and settings.llm_api_key):
+        return False
+    from app.media.align import aligner_available
+
+    return aligner_available(settings)
+
+
+def _gemini_voiceover(
+    texts: list[str],
+    output_path: Path,
+    settings: Settings,
+    scenes: list[dict],
+    main_voice: str,
+    voices: dict,
+) -> TimedVoiceover:
+    from app.media import align, pacing, tts_gemini
+
+    started = time.monotonic()
+    deadline = started + GEMINI_BUDGET_SECONDS
+    ids = _speakers(len(texts), scenes)
+    chosen = _gemini_voices(ids, main_voice, voices)
+    names = {speaker: speaker.title() for speaker in chosen}
+    speaker_names = [names[speaker] for speaker in ids] if len(chosen) == 2 else None
+    voice_by_name = {names[speaker]: voice for speaker, voice in chosen.items()}
+    spoken = [spoken_text(text, "gemini") for text in texts]
+    speech = tts_gemini.synthesize(spoken, settings, voice_by_name, speaker_names, deadline=deadline - ALIGN_RESERVE_SECONDS)
+    tts_seconds = time.monotonic() - started
+
+    aligned_at = time.monotonic()
+    recognized = align.transcribe(speech.samples, tts_gemini.SAMPLE_RATE, settings, deadline=deadline)
+    alignment = align.align_lines(texts, recognized, prefix=speech.prompt_prefix, audio_seconds=speech.seconds)
+    align_seconds = time.monotonic() - aligned_at
+
+    counts = [len(line.split()) for line in spoken]
+    retimed = pacing.retime(
+        speech.samples, alignment, pacing.line_gaps(scenes, len(texts)), counts, settings.voice_target_wpm, settings.ffmpeg_binary
+    )
+    if time.monotonic() > deadline:
+        raise align.AlignmentError("voicing ran out of time")
+    audio = retimed.samples
+    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+    if peak > 0:
+        audio = audio * (0.89 / peak)
+    _write_wav(output_path, audio)
+    lines = [
+        TimedLine(text, start, end, speech_end, [TimedWord(word, w0, w1) for word, (w0, w1) in zip(text.split(), words)])
+        for text, (start, end, speech_end, words) in zip(texts, retimed.lines)
+    ]
+    duration = audio.size / SAMPLE_RATE
+    stats = {
+        "model": speech.model,
+        "requests": speech.requests,
+        "tts_seconds": round(tts_seconds, 1),
+        "align_seconds": round(align_seconds, 1),
+        "take_seconds": round(speech.seconds, 1),
+        "matched": round(alignment.matched, 3),
+        "lines": len(lines),
+        "speech_seconds": round(retimed.speech_seconds, 2),
+        "wpm_before": round(retimed.wpm_before, 1),
+        "stretch": round(retimed.stretch, 3),
+        "duration": round(duration, 2),
+    }
+    LOG.info(
+        "Gemini voice: %s, %d lines, %.0f%% of words heard, %.1fs take -> %.1fs voiceover (x%.2f), tts %.1fs, align %.1fs",
+        speech.model, len(lines), alignment.matched * 100, speech.seconds, duration, retimed.stretch, tts_seconds, align_seconds,
+    )
+    engine = f"gemini:{speech.model}:{'+'.join(speech.voices)}"
+    return TimedVoiceover(path=output_path, duration=duration, engine=engine, lines=lines, stats=stats)
+
+
+def _voice_free(texts: list[str], output_path: Path) -> TimedVoiceover:
+    """No speech: each line stays on screen for its reading time; the audio is silence."""
+
+    lines: list[TimedLine] = []
+    cursor = 0.0
+    for text in texts:
+        length = max(VOICE_FREE_MIN_LINE, VOICE_FREE_BASE + len(text.split()) / VOICE_FREE_WPS)
+        words = _time_words(text, cursor + 0.1, max(length - 0.35, 0.2), None)
+        lines.append(TimedLine(text=text, start=cursor, end=cursor + length, speech_end=cursor + length, words=words))
+        cursor += length
+    duration = max(cursor, 1.0)
+    _write_wav(output_path, np.zeros(int(round(duration * SAMPLE_RATE)), dtype=np.float32))
+    return TimedVoiceover(path=output_path, duration=duration, engine="none", lines=lines)
+
+
+def synthesize_timed_lines(
+    lines: list[str],
+    output_dir: Path,
+    stem: str,
+    settings: Settings,
+    *,
+    scenes: list[dict] | None = None,
+    voice: str | None = None,
+    voices: dict | None = None,
+    voice_mode: str | None = None,
+) -> TimedVoiceover:
+    """Voice each line and return the joined voiceover with line and word timings.
+
+    ``scenes`` (one per line) may set ``role``, ``speed``, ``pause_after`` and
+    ``speaker``; ``voice`` is an experiment arm such as "gemini:Puck" or
+    "kokoro:af_heart"; ``voices`` maps dialogue speakers to voices;
+    ``voice_mode="none"`` makes a voice-free reel. Without them the result is
+    exactly what it was before these options existed (apart from Gemini, which
+    ``tts_engine="auto"`` uses when it is ready).
+    """
 
     ensure_directory(output_dir)
     output_path = output_dir / f"{stem}.wav"
     texts = [line.strip() for line in lines if line.strip()]
+    scenes = [scene if isinstance(scene, dict) else {} for scene in (scenes or [])]
+    voices = voices if isinstance(voices, dict) else {}
+
+    if str(voice_mode or "").strip().lower() == "none":
+        return _voice_free(texts, output_path)
 
     if settings.tts_engine == "silent":
         from app.media.audio_tts import _silent_fallback
@@ -250,16 +499,37 @@ def synthesize_timed_lines(lines: list[str], output_dir: Path, stem: str, settin
             raw.unlink(missing_ok=True)
         return _assemble(clips, texts, output_path, "silent", settings, None)
 
-    if settings.tts_engine in {"auto", "kokoro"} and kokoro_available(settings):
-        model, voices = kokoro_paths(settings)
+    arm_engine, arm_voice = parse_voice_arm(voice)
+    # GEMINI_TTS_ENABLED=false turns Gemini off everywhere; "gemini" tries it even
+    # before the aligner is known to be ready (and still falls back).
+    use_gemini = bool(texts) and settings.gemini_tts_enabled and (
+        settings.tts_engine == "gemini"
+        or (settings.tts_engine == "auto" and arm_engine != "kokoro" and gemini_ready(settings))
+    )
+    if use_gemini:
+        main_voice = arm_voice if arm_engine == "gemini" and arm_voice else settings.gemini_tts_voice
         try:
-            kokoro = _load_kokoro(str(model), str(voices))
+            return _gemini_voiceover(texts, output_path, settings, scenes, main_voice, voices)
+        except Exception as exc:
+            LOG.warning("Gemini voice unavailable (%s); using Kokoro", _reason(exc))
+
+    if settings.tts_engine in {"auto", "kokoro", "gemini"} and kokoro_available(settings):
+        model, voices_path = kokoro_paths(settings)
+        try:
+            kokoro = _load_kokoro(str(model), str(voices_path))
+            try:
+                available = set(kokoro.get_voices())
+            except Exception:
+                available = {settings.kokoro_voice}
+            main_voice = arm_voice if arm_engine == "kokoro" and arm_voice in available else settings.kokoro_voice
+            ids = _speakers(len(texts), scenes)
+            chosen = _kokoro_voices(ids, main_voice, voices, available)
             clips = []
-            for text in texts:
+            for index, text in enumerate(texts):
                 samples, rate = kokoro.create(
                     _spoken_form(text),
-                    voice=settings.kokoro_voice,
-                    speed=settings.kokoro_speed,
+                    voice=chosen[ids[index]],
+                    speed=_line_speed(_scene(scenes, index), settings.kokoro_speed),
                     lang="en-us",
                 )
                 if rate != SAMPLE_RATE:
@@ -267,9 +537,11 @@ def synthesize_timed_lines(lines: list[str], output_dir: Path, stem: str, settin
                 clips.append(_trim(np.asarray(samples, dtype=np.float32)))
             tokenizer = getattr(kokoro, "tokenizer", None)
             phonemize = (lambda word: tokenizer.phonemize(word, "en-us")) if tokenizer is not None else None
-            return _assemble(clips, texts, output_path, "kokoro", settings, phonemize)
+            engine = "kokoro:" + "+".join(dict.fromkeys(chosen[speaker] for speaker in ids))
+            pauses = _kokoro_pauses(scenes, len(texts), settings) if scenes else None
+            return _assemble(clips, texts, output_path, engine, settings, phonemize, pauses)
         except Exception as exc:  # pragma: no cover - depends on model files.
-            LOG.warning("Kokoro synthesis failed, falling back: %s", exc)
+            LOG.warning("Kokoro synthesis failed, falling back: %s", type(exc).__name__)
             if settings.tts_engine == "kokoro":
                 raise
 
@@ -286,7 +558,7 @@ def synthesize_timed_lines(lines: list[str], output_dir: Path, stem: str, settin
             try:
                 ok = engine(text, raw, settings, min_seconds=1.6) if name == "silent" else engine(text, raw, settings)
             except Exception as exc:
-                LOG.warning("TTS engine %s failed: %s", name, exc)
+                LOG.warning("TTS engine %s failed: %s", name, type(exc).__name__)
                 ok = False
             if ok:
                 engine_used = engine_used or name

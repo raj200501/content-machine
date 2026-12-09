@@ -1018,6 +1018,7 @@ def sound_events(shots: list[Shot]) -> list[tuple[float, str]]:
 def render_studio(settings: Settings, script_row: dict, output_root: Path) -> RenderArtifact:
     from app.media.reel_renderer import mix_audio, write_word_srt
     from app.media.sfx import render_sfx_track
+    from app.media.voice import voice_arm  # Voice v2
 
     from app.utils import json_loads
 
@@ -1037,7 +1038,13 @@ def render_studio(settings: Settings, script_row: dict, output_root: Path) -> Re
     if updates:
         settings = settings.model_copy(update=updates)
     CAPTION_SIZE[0] = int(variant.get("caption_size") or 78)
-    voice = synthesize_timed_lines(lines, work_dir, "voiceover", settings)
+    # Voice v2: scene roles/speakers, the voice experiment arm, dialogue voices and voice-free mode.
+    voice = synthesize_timed_lines(
+        lines, work_dir, "voiceover", settings,
+        scenes=meta.get("scenes"), voice=variant.get("voice"), voices=meta.get("voices"), voice_mode=meta.get("voice_mode"),
+    )
+    if "voice" in variant:  # learning credits the voice that actually ran (e.g. Kokoro after a fallback)
+        variant = {**variant, "voice": voice_arm(voice.engine)}
     specs = list(meta.get("scenes") or [])
     shots = []
     for index, line in enumerate(voice.lines):
@@ -1087,6 +1094,9 @@ def render_studio(settings: Settings, script_row: dict, output_root: Path) -> Re
             "scenes": [shot.kind for shot in shots],
             "style": f"studio:{meta.get('format', '')}",
             "variant": variant,
+            # Voice v2
+            "voice_mode": "none" if voice.engine == "none" else "tts",
+            **({"voice_stats": voice.stats} if voice.stats else {}),
         },
         fallback_used=False,
     )
