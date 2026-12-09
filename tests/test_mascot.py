@@ -58,6 +58,51 @@ def test_standard_placement_stays_in_the_lower_left_box() -> None:
         assert box[1] >= y0 - 20 and box[3] <= y1 + 16, (expression, box)
 
 
+def _du_box(scale: float, x0: float, y0: float, x1: float, y1: float) -> tuple[int, int, int, int]:
+    """A box in the mascot's design units, as pixels of a pose rendered at ``scale``."""
+
+    k = scale * M._UNIT
+    fx, fy = M.FEET_POINT[0] * scale, M.FEET_POINT[1] * scale - M._SOLE_Y * k
+    return int(fx + x0 * k), int(fy + y0 * k), int(fx + x1 * k) + 1, int(fy + y1 * k) + 1
+
+
+def _pixels(image: Image.Image, box: tuple[int, int, int, int], colors, tol: int = 12) -> int:
+    """Opaque pixels in ``box`` within ``tol`` of one of ``colors``."""
+
+    data = image.convert("RGBA").crop(box).tobytes()
+    count = 0
+    for i in range(0, len(data), 4):
+        r, g, b, a = data[i:i + 4]
+        if a > 250 and any(abs(r - c[0]) <= tol and abs(g - c[1]) <= tol and abs(b - c[2]) <= tol for c in colors):
+            count += 1
+    return count
+
+
+def test_closing_eyes_leave_no_empty_ring() -> None:
+    """A lowering lid sweeps the eye shut: no eye outline stays drawn above the lid."""
+
+    mascot = M.Mascot(cache_size=0)
+    ry = 41.0  # the neutral eye's half-height, in design units
+    for blink in (0.25, 0.5, 0.75):  # the pose cache's blink steps
+        image = mascot.render("neutral", blink=blink)
+        lid_y = M._EYE_Y - ry + 2 * ry * blink
+        for side in (-1, 1):
+            cx = M._EYE_X * side
+            data = image.crop(_du_box(1.0, cx - 22, M._EYE_Y - ry - 5, cx + 22, lid_y - 10)).tobytes()
+            ink = sum(1 for i in range(0, len(data), 4) if data[i + 3] > 250 and max(data[i:i + 3]) < 90)
+            assert ink == 0, (blink, side, ink)
+
+
+def test_open_mouths_read_at_the_standard_scale() -> None:
+    mascot, pal = M.Mascot(cache_size=0), M.Palette()
+    scale = M.STANDARD_SCALE
+    box = _du_box(scale, -80, 296, 80, 360)
+    area = {mouth: _pixels(mascot.render(mouth=mouth, scale=scale), box, [pal.mouth, pal.tongue, pal.teeth])
+            for mouth in ("small", "o", "open", "wide")}
+    assert area["small"] < area["o"] < area["open"] < area["wide"], area
+    assert area["open"] >= 450, area  # about 21 x 21 px of open mouth on the 1080 px wide reel
+
+
 def test_render_is_deterministic() -> None:
     a = M.Mascot(cache_size=0).render("crying", mouth="wide", prop="resume", blink=0.5, look=(0.3, -0.2), scale=0.5)
     b = M.Mascot(cache_size=0).render("crying", mouth="wide", prop="resume", blink=0.5, look=(0.3, -0.2), scale=0.5)

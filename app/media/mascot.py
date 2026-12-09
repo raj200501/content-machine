@@ -931,6 +931,7 @@ def _draw_crossed_arms(c: _Canvas, pal: Palette, dy: float) -> None:
 _HEAD_C: Point = (0.0, 226.0)
 _PIVOT: Point = (0.0, 350.0)  # head tilt pivot (the neck)
 _EYE_X, _EYE_Y = 62.0, 250.0
+_MOUTH_TOP, _MOUTH_BOTTOM = 299.0, 342.0  # an open mouth stays between the nose and the chin (y 356)
 
 
 @lru_cache(maxsize=1)
@@ -1031,40 +1032,45 @@ class _Head:
                 continue
             lid = expr.lids[index]
             lid = lid + self.blink * (1 - lid)
-            if lid >= 0.88:
+            rx, ry = 33 * expr.eye_scale, 41 * expr.eye_scale
+            if 2 * ry * (1 - lid) - ry * expr.lower_lids < 0.24 * ry:  # the lids (nearly) meet: a shut eye
                 c.stroke(f(_quad((cx - 32, cy + 6), (cx, cy + 22), (cx + 32, cy + 6), 12)), pal.ink, 10)
                 continue
-            rx, ry = 33 * expr.eye_scale, 41 * expr.eye_scale
             sclera = _ellipse(cx, cy, rx, ry, 44)
-            c.shape(f(sclera), pal.sclera, outline=0.75)
+            # Only the part of the eye between the lids is drawn (and outlined), so a
+            # lowering lid sweeps the eye shut instead of leaving an empty ring.
+            eye, lid_edge, lower_edge = sclera, [], []
+            if lid > 0.02:
+                y = cy - ry + 2 * ry * lid
+                slope = expr.lid_slant * 0.4 * -side  # inner corner (toward the nose) lower when angry
+                a, cc = -slope, slope * cx - y  # lid line: a*x + y + cc = 0; the eye is where it is >= 0
+                eye = _half_plane(eye, a, 1.0, cc)
+                lid_edge = sorted(p for p in eye if abs(a * p[0] + p[1] + cc) < 1e-6)
+            if expr.lower_lids > 0:
+                y = cy + ry - 2 * ry * expr.lower_lids * 0.5
+                eye = _half_plane(eye, 0.0, -1.0, y)
+                lower_edge = sorted(p for p in eye if abs(p[1] - y) < 1e-6)
+            if len(eye) < 3:
+                continue
+            c.shape(f(eye), pal.sclera, outline=0.75)
             irx, iry = 23 * expr.iris, 28 * expr.iris
             gx, gy = self.gaze
             norm = math.hypot(gx, gy)
             if norm > 1:
                 gx, gy = gx / norm, gy / norm
             ix, iy = cx + gx * (rx - irx - 2), cy + gy * (ry - iry - 2)
-            c.fill(f(_clip_convex(_ellipse(ix, iy, irx, iry, 36), sclera)), pal.iris)
+            c.fill(f(_clip_convex(_ellipse(ix, iy, irx, iry, 36), eye)), pal.iris)
             if expr.iris >= 0.6:
-                glow = _clip_convex(_ellipse(ix, iy + iry * 0.42, irx * 0.66, iry * 0.42, 24), sclera)
+                glow = _clip_convex(_ellipse(ix, iy + iry * 0.42, irx * 0.66, iry * 0.42, 24), eye)
                 c.fill(f(glow), pal.iris_glow)
             hl = max(4.5, 9.0 * expr.iris)
-            c.fill(f(_ellipse(ix - irx * 0.34, iy - iry * 0.38, hl, hl, 20)), pal.sclera)
-            c.fill(f(_ellipse(ix + irx * 0.4, iy + iry * 0.34, hl * 0.42, hl * 0.42, 12)), pal.sclera)
-            if lid > 0.02:
-                y = cy - ry + 2 * ry * lid
-                slope = expr.lid_slant * 0.4 * -side  # inner corner (toward the nose) lower when angry
-                a, b = -slope, 1.0
-                cc = -(a * cx + b * y)
-                covered = _half_plane(sclera, -a, -b, -cc)
-                c.fill(f(covered), pal.skin)
-                xs = [p for p in covered if abs(a * p[0] + b * p[1] + cc) < 1e-6]
-                if len(xs) >= 2:
-                    xs.sort()
-                    c.stroke(f([(xs[0][0] - 3, xs[0][1]), (xs[-1][0] + 3, xs[-1][1])]), pal.ink, 9)
-            if expr.lower_lids > 0:
-                y = cy + ry - 2 * ry * expr.lower_lids * 0.5
-                c.fill(f(_half_plane(sclera, 0, 1, -y)), pal.skin)
-                c.stroke(f([(cx - rx * 0.78, y + 1), (cx + rx * 0.78, y + 1)]), pal.ink, 5)
+            c.fill(f(_clip_convex(_ellipse(ix - irx * 0.34, iy - iry * 0.38, hl, hl, 20), eye)), pal.sclera)
+            c.fill(f(_clip_convex(_ellipse(ix + irx * 0.4, iy + iry * 0.34, hl * 0.42, hl * 0.42, 12), eye)), pal.sclera)
+            if len(lid_edge) >= 2:
+                (x0, y0), (x1, y1) = lid_edge[0], lid_edge[-1]
+                c.stroke(f([(x0 - 3, y0 - 3 * slope), (x1 + 3, y1 + 3 * slope)]), pal.ink, 9)
+            if len(lower_edge) >= 2:
+                c.stroke(f([lower_edge[0], lower_edge[-1]]), pal.ink, 5)
             if expr.bags:
                 c.stroke(f(_quad((cx - 24, cy + ry + 8), (cx, cy + ry + 18), (cx + 24, cy + ry + 8), 8)), _mix(pal.skin_shade, pal.gloom, 0.4), 6)
 
@@ -1099,7 +1105,7 @@ class _Head:
 
     def _mouth(self, c: _Canvas) -> None:
         pal, expr, f = self.pal, self.expr, self.f
-        mx, my = expr.mouth_dx, 314.0
+        mx, my = expr.mouth_dx, 320.0
         k = expr.mouth_scale
         smile, tilt = expr.smile, expr.mouth_tilt
         if self.mouth == "closed":
@@ -1122,7 +1128,8 @@ class _Head:
                 pts = _quad((mx - w / 2, my - lift - tilt * 8), (mx, my + lift), (mx + w / 2, my - lift + tilt * 8), 12)
             c.stroke(f(pts), pal.ink, 8)
             return
-        dims = {"small": (26.0, 16.0), "open": (40.0, 32.0), "wide": (58.0, 40.0), "o": (26.0, 32.0)}[self.mouth]
+        # Sized to read at phone size: "wide" spans about a third of the jaw at mouth height.
+        dims = {"small": (36.0, 22.0), "open": (56.0, 44.0), "wide": (76.0, 52.0), "o": (36.0, 44.0)}[self.mouth]
         w, h = dims[0] * k, dims[1] * k
         if self.mouth == "o":
             top_k, s = 0.5, 0.0
@@ -1130,6 +1137,12 @@ class _Head:
             s = max(-1.0, min(1.0, smile))
             top_k = 0.5 - 0.36 * s
         bottom_k = 1.0 - top_k
+        # Keep clear of the chin and the nose: move up first, then flatten what is left over.
+        over = my + h * bottom_k - _MOUTH_BOTTOM
+        if over > 0:
+            my -= min(over, max(0.0, my - h * top_k - _MOUTH_TOP))
+            if my + h * bottom_k > _MOUTH_BOTTOM:
+                h = (_MOUTH_BOTTOM - my) / bottom_k
         corner = 0.32 * h * s
         top, bottom = [], []
         n = 16
