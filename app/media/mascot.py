@@ -2,10 +2,10 @@
 
 Faceless reels lose viewers in the first seconds because nobody is there. A
 stylized cartoon drawn by code gives the account a face without faking a human
-or using generated imagery. "The intern" is a gender-neutral college student in
-a hoodie with an intern badge on a lanyard, drawn as a flat vector sticker: bold
-ink outlines, flat fills with one soft shade, a white die-cut border, and big
-expressive eyes and brows.
+or using generated imagery. "The intern" is a gender-neutral college student
+with a jaw-length bob, in a hoodie with an intern badge on a lanyard, drawn as a
+flat vector sticker: bold ink outlines, flat fills with one soft shade, a white
+die-cut border, and big expressive eyes and brows.
 
 How it is drawn
 - Every part is a vector path in design units: x from the character's center
@@ -949,31 +949,48 @@ _MOUTH_TOP, _MOUTH_BOTTOM = 299.0, 342.0  # an open mouth stays between the nose
 
 @lru_cache(maxsize=1)
 def _hair_shapes() -> tuple[_Pts, _Pts, _Pts]:
-    """Back hair, front hair (curtain bangs parted in the middle) and the shine.
+    """Back hair, front hair (a jaw-length bob with curtain bangs parted in the middle) and the shine.
 
-    Both hair shapes share the scalloped top outline, so their outlines coincide
-    and no seam shows where the fringe meets the back hair.
+    Both hair shapes share the scalloped top outline and the outer edge of the side
+    locks, so their outlines coincide and no seam shows where they meet. The back
+    hair closes behind the neck; the front hair runs up the inside of each lock.
     """
 
-    dome = _path((-178, 236),
-                 ((-192, 206), (-196, 160), (-178, 126)),
+    dome = _path((-190, 232),
+                 ((-200, 182), (-196, 150), (-178, 126)),
                  ((-176, 84), (-140, 54), (-96, 48)),
                  ((-62, 22), (10, 14), (48, 34)),
                  ((96, 26), (160, 52), (170, 102)),
-                 ((196, 124), (198, 196), (178, 240)))
-    tail = _path((178, 240), ((172, 276), (150, 296), (128, 300)), ((-128, 300),), ((-152, 296), (-174, 276), (-178, 236)))
-    back = _Pts(list(dome) + list(tail)[1:], dome.corners + tail.corners)
-    fringe = _path((178, 240),
-                   ((170, 254), (162, 264), (152, 272)),  # right sideburn tip
-                   ((146, 226), (136, 184), (112, 164)),
+                 ((196, 124), (200, 182), (190, 232)))
+    right_lock = (((186, 252), (190, 296), (182, 318)),  # outer edge, down past the ear
+                  ((176, 334), (164, 344), (148, 342)))  # the rounded end, tucked under
+    left_lock = (((-164, 344), (-176, 334), (-182, 318)),
+                 ((-190, 296), (-186, 252), (-190, 232)))
+    back = _path((190, 232), *right_lock, ((-148, 342),), *left_lock)
+    back = _Pts(list(dome) + list(back)[1:], dome.corners + back.corners[1:])
+    fringe = _path((190, 232), *right_lock,
+                   ((136, 340), (132, 324), (134, 304)),  # the end curls in at the jaw line
+                   ((138, 256), (142, 196), (112, 164)),  # inner edge of the lock, up to the bangs
                    ((82, 150), (40, 140), (14, 120)),  # right curtain, up to the part
                    ((6, 140), (-2, 140), (-14, 120)),  # the little dip at the part
                    ((-40, 140), (-82, 150), (-112, 164)),
-                   ((-136, 184), (-146, 226), (-152, 272)),  # left sideburn tip
-                   ((-166, 260), (-176, 250), (-178, 236)))
-    front = _Pts(list(dome) + list(fringe)[1:], dome.corners + fringe.corners)
+                   ((-142, 196), (-138, 256), (-134, 304)),
+                   ((-132, 324), (-136, 340), (-148, 342)),
+                   *left_lock)
+    front = _Pts(list(dome) + list(fringe)[1:], dome.corners + fringe.corners[1:])
     shine = _path((-140, 108), ((-120, 74), (-80, 56), (-38, 50)), ((-74, 66), (-108, 84), (-124, 116)), ((-140, 108),))
     return back, front, shine
+
+
+def _face_shape() -> list[Point]:
+    return _blob(_HEAD_C[0], _HEAD_C[1], 156, 140, 130, 2.5, 2.2, 80)
+
+
+@lru_cache(maxsize=1)
+def _forehead_shade() -> tuple[Point, ...]:
+    """The soft shade the bangs and locks cast on the face, kept inside the face."""
+
+    return tuple(_clip_convex(_move(_hair_shapes()[1], 4, 12), _face_shape()))
 
 
 _TUFTS: dict[str, _Pts] = {
@@ -985,7 +1002,7 @@ _TUFTS: dict[str, _Pts] = {
 
 
 class _Head:
-    """The head group (hair, ears, face). Tilted and moved together."""
+    """The head group (hair and face). Tilted and moved together."""
 
     def __init__(self, expr: _Expr, mouth: str, blink: float, look: Point, pal: Palette, mirror_mouth: bool = False) -> None:
         self.expr, self.mouth, self.blink, self.pal = expr, mouth, blink, pal
@@ -1008,15 +1025,11 @@ class _Head:
     def draw(self, c: _Canvas, effects: set[str]) -> None:
         pal, expr, t, f = self.pal, self.expr, self.t, self.f
         back, front, shine = _hair_shapes()
-        c.shape(t(back), pal.hair_shade)
-        for side in (-1, 1):
-            c.shape(t(_ellipse(158 * side, 262, 22, 28, 28)), pal.skin)
-            c.fill(t(_ellipse(160 * side, 264, 10, 15, 20)), pal.skin_shade)
-        face = _blob(_HEAD_C[0], _HEAD_C[1], 156, 140, 130, 2.5, 2.2, 80)
+        c.shape(t(back), pal.hair_shade)  # the bob covers the ears
+        face = _face_shape()
         c.shape(t(face), pal.skin_shade)
         c.fill(t(_scale_about(face, (-70.0, 150.0), 0.935)), pal.skin)
-        # The fringe casts a soft shade band on the forehead.
-        c.fill(t(_move(front, 4, 12)), pal.skin_shade)
+        c.fill(t(_forehead_shade()), pal.skin_shade)
         if "gloom" in effects:
             for i, x in enumerate((-96, -66, -36, -6, 24, 54, 84)):
                 top = 150 + (i % 2) * 8
@@ -1029,6 +1042,8 @@ class _Head:
         c.stroke(f(_quad((-7, 286), (0, 292), (7, 286), 6)), pal.skin_shade, 6)
         self._mouth(c)
         c.shape(t(front), pal.hair)
+        for side in (-1, 1):  # a strand line down each lock, so the bob reads as hair, not a helmet
+            c.stroke(t(_quad((168 * side, 222), (176 * side, 282), (160 * side, 332), 10)), pal.hair_shade, 5)
         c.fill(t(shine), pal.hair_shine)
         self._brows(c)
 
@@ -1108,12 +1123,12 @@ class _Head:
                 tx, ty = line[j][0] - line[k][0], line[j][1] - line[k][1]
                 n = math.hypot(tx, ty) or 1.0
                 nx, ny = -ty / n, tx / n
-                half = 8.0 - 3.5 * u
+                half = 6.5 - 3.0 * u
                 poly_top.append((x + nx * half, y + ny * half))
                 poly_bottom.append((x - nx * half, y - ny * half))
             c.fill(f(poly_top + poly_bottom[::-1]), pal.ink)
-            c.dot(f([inner])[0], 8.0, pal.ink)
-            c.dot(f([outer])[0], 4.5, pal.ink)
+            c.dot(f([inner])[0], 6.5, pal.ink)
+            c.dot(f([outer])[0], 3.5, pal.ink)
 
     # -- mouth --------------------------------------------------------------
 
