@@ -189,6 +189,24 @@ CREATE TABLE IF NOT EXISTS daily_metrics (
     created_at TEXT NOT NULL,
     UNIQUE(metric_date, metric_name)
 );
+
+-- comments package: comment engine state (app/publishing/comments.py). IDs, times, kind
+-- and status only. This DB is pushed to a public branch: never comment text or usernames.
+-- A first comment we seed is stored under comment_id 'seed:<media id>' with its id in reply_id.
+CREATE TABLE IF NOT EXISTS ig_comments (
+    comment_id TEXT PRIMARY KEY,
+    media_id TEXT NOT NULL,
+    post_id INTEGER,
+    created_at TEXT NOT NULL,
+    from_self INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    judged INTEGER NOT NULL DEFAULT 0,
+    reply_id TEXT,
+    replied_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ig_comments_media ON ig_comments(media_id);
+-- end comments package
 """
 
 

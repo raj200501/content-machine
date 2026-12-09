@@ -119,6 +119,21 @@ class Settings(BaseSettings):
     brand_handle: str = ""
     burn_subtitles: bool = False
 
+    # --- comments package: comment engine (app/publishing/comments.py) ---
+    # Master switch: reply to comments on the last week's posts and seed first comments.
+    comment_replies: bool = True
+    # Questions and disagreement get a model-written reply (needs LLM_API_KEY); else templates.
+    comment_llm_replies: bool = True
+    comment_reply_max_per_run: int = 8
+    comment_reply_max_per_day: int = 40
+    # Post a script's "first_comment" once on its new reel.
+    seed_first_comment: bool = True
+    comment_hide_spam: bool = False
+    # Private-reply DMs: also need instagram_manage_messages on the token and message access
+    # allowed on the account. Formats never promise a DM unless comments.messaging_capable().
+    dm_funnel_enabled: bool = False
+    # --- end comments package ---
+
     @field_validator("instagram_access_token", "instagram_ig_user_id", "instagram_app_id", "instagram_app_secret")
     @classmethod
     def _strip_credential_whitespace(cls, value: str) -> str:
