@@ -189,6 +189,42 @@ CREATE TABLE IF NOT EXISTS daily_metrics (
     created_at TEXT NOT NULL,
     UNIQUE(metric_date, metric_name)
 );
+
+-- Learning v2 ---------------------------------------------------------------
+-- One row per insights fetch, never updated: retention history survives even
+-- when a later fetch lacks a metric. NULL means "not returned", never 0.
+CREATE TABLE IF NOT EXISTS insight_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id INTEGER,
+    instagram_media_id TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    age_hours REAL,
+    reach REAL,
+    views REAL,
+    saved REAL,
+    shares REAL,
+    likes REAL,
+    comments REAL,
+    avg_watch_ms REAL,
+    skip_rate REAL,
+    raw_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_insight_snapshots_media ON insight_snapshots(instagram_media_id, fetched_at);
+
+-- The account once a day: follower history and reach by follower / non-follower.
+CREATE TABLE IF NOT EXISTS account_daily (
+    date TEXT PRIMARY KEY,
+    followers_count INTEGER,
+    follows_count INTEGER,
+    media_count INTEGER,
+    reach REAL,
+    reach_follower REAL,
+    reach_non_follower REAL,
+    views REAL,
+    raw_json TEXT NOT NULL DEFAULT '{}',
+    fetched_at TEXT NOT NULL
+);
+-- end Learning v2 -----------------------------------------------------------
 """
 
 
