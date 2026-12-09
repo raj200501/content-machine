@@ -88,6 +88,17 @@ def _tick(db: Database, settings: Settings, *, now: datetime | None = None) -> d
             results["trends"] = {"error": str(exc)[:200]}
         db.set_metric(metric_date, "trends_collected", float(results["trends"].get("posts", 0) if isinstance(results["trends"], dict) else 0))
 
+    if settings.publish_ready and not settings.dry_run and "token_checked" not in metrics and _time_reached(current, time(7, 30)):
+        try:
+            from app.publishing.token_health import token_health
+
+            results["token"] = token_health(settings, current)
+            if results["token"].get("days_left") is not None:
+                db.set_metric(metric_date, "token_days_left", float(results["token"]["days_left"]))
+        except Exception as exc:  # the check must never block posting
+            results["token"] = {"error": str(exc)[:200]}
+        db.set_metric(metric_date, "token_checked", 1.0)
+
     render_due_only = settings.publish_ready and not settings.dry_run
     publish_now = settings.publish_now_count if render_due_only else 0
     if publish_now > 0:

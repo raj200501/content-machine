@@ -195,6 +195,23 @@ class InstagramMetaPublisher:
         if self.settings.delete_staged_media_after_publish and staged_path.exists():
             staged_path.unlink(missing_ok=True)
 
+    def token_status(self) -> dict:
+        """What Meta reports about the access token (validity, expiry, data access, permissions)."""
+
+        token = self.settings.instagram_access_token
+        if not token:
+            return {}
+        app_id, app_secret = self.settings.instagram_app_id, self.settings.instagram_app_secret
+        checker = f"{app_id}|{app_secret}" if app_id and app_secret else token
+        info = self._request("GET", "debug_token", params={"input_token": token, "access_token": checker}).get("data") or {}
+        return {
+            "valid": bool(info.get("is_valid")),
+            "type": str(info.get("type", "")),
+            "expires_at": int(info.get("expires_at") or 0),
+            "data_access_expires_at": int(info.get("data_access_expires_at") or 0),
+            "scopes": sorted(str(scope) for scope in info.get("scopes") or []),
+        }
+
     def followers_count(self) -> int | None:
         """Current follower count (used to decide when Trial Reels are available)."""
 
