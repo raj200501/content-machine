@@ -83,6 +83,11 @@ def synthesize(key: str, model: str, text: str, speech_config: dict) -> tuple[in
         return 0, b"", time.monotonic() - started
     latency = time.monotonic() - started
     if response.status_code >= 400:
+        try:
+            message = str(response.json().get("error", {}).get("message", ""))[:240]
+        except ValueError:
+            message = ""
+        print(f"  HTTP {response.status_code}: {message}", flush=True)
         return response.status_code, b"", latency
     parts = ((response.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
     audio = next((p.get("inlineData") for p in parts if p.get("inlineData")), None)
@@ -119,6 +124,42 @@ def main() -> int:
     jobs: list[tuple[str, str, str, str, dict]] = []
     script = "\n".join(LINES)
     primary = models[0]
+    if os.environ.get("VOICE_SAMPLES_ROUND") == "2":
+        jobs = round_two(models, script)
+    else:
+        jobs = round_one(models, script, primary)
+    return run_jobs(key, jobs, out)
+
+
+FAST = (
+    "Read this as a fast, high-energy tech creator talking straight to one friend on Instagram: "
+    "quick pace (about 190 words per minute), punchy, confident, playful, natural rhythm, never an announcer. "
+    "Hit the numbers hard. Tiny pauses between lines, no long gaps."
+)
+
+
+def round_two(models: list[str], script: str) -> list[tuple[str, str, str, str, dict]]:
+    voices = [v.strip() for v in os.environ.get("VOICE_SAMPLES_VOICES", "Puck,Fenrir,Achird").split(",") if v.strip()]
+    jobs: list[tuple[str, str, str, str, dict]] = []
+    for model in models[:2]:
+        for voice in voices:
+            jobs.append((model, voice, "fast", f"{FAST}\n\n{script}", {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}))
+    dialogue = "TTS the following conversation between Alex and Sam:\n" + "\n".join(f"{who}: {line}" for who, line in DIALOGUE)
+    for model in models:
+        multi = {
+            "multiSpeakerVoiceConfig": {
+                "speakerVoiceConfigs": [
+                    {"speaker": "Alex", "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voices[0]}}},
+                    {"speaker": "Sam", "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}}},
+                ]
+            }
+        }
+        jobs.append((model, f"{voices[0]}+Kore", "dialogue", dialogue, multi))
+    return jobs
+
+
+def round_one(models: list[str], script: str, primary: str) -> list[tuple[str, str, str, str, dict]]:
+    jobs: list[tuple[str, str, str, str, dict]] = []
     for voice in PRIMARY_VOICES:
         jobs.append((primary, voice, "creator", f"{STYLES['creator']}\n\n{script}", {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}))
     for voice in ("Puck", "Fenrir"):
@@ -138,7 +179,10 @@ def main() -> int:
     for model in models[1:3]:
         for voice in SECONDARY_VOICES:
             jobs.append((model, voice, "creator", f"{STYLES['creator']}\n\n{script}", {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}))
+    return jobs
 
+
+def run_jobs(key: str, jobs: list[tuple[str, str, str, str, dict]], out: Path) -> int:
     manifest = []
     throttled: dict[str, int] = {}
     for number, (model, voice, style, text, config) in enumerate(jobs):

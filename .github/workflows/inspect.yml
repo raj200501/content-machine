@@ -18,6 +18,14 @@ on:
         type: boolean
         required: false
         default: false
+      voice_round:
+        description: "Voice samples round: 1 = voice survey, 2 = pace + dialogue checks"
+        required: false
+        default: "1"
+      voice_list:
+        description: "Round 2 voices, comma-separated"
+        required: false
+        default: "Puck,Fenrir,Achird"
 
 permissions:
   contents: read
@@ -76,6 +84,8 @@ jobs:
         if: inputs.voice_samples
         env:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          VOICE_SAMPLES_ROUND: ${{ inputs.voice_round }}
+          VOICE_SAMPLES_VOICES: ${{ inputs.voice_list }}
         run: |
           python -m pip install --quiet requests
           python scripts/voice_samples.py voice-samples
