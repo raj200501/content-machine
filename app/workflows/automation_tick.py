@@ -46,6 +46,16 @@ def _hold_reason(db: Database, settings: Settings, current: datetime) -> str | N
 
 def run_automation_tick(db: Database, settings: Settings, *, now: datetime | None = None) -> dict[str, dict]:
     results = _tick(db, settings, now=now)
+    # --- comments package: once per tick, after the publish step; it runs on a ~45 s
+    # budget and reports counts only (printed in public logs). It can never block a post.
+    if settings.comment_replies and settings.instagram_access_token and not settings.dry_run:
+        try:
+            from app.publishing.comments import sync_and_reply
+
+            results["comments"] = sync_and_reply(db, settings, now)
+        except Exception as exc:  # optional; never blocks posting
+            results["comments"] = {"error": type(exc).__name__}
+    # --- end comments package ---
     if "trends" in results:
         # Once a day, after this tick's post went out: new tips from the free model.
         # Slow model calls here can never delay a post.

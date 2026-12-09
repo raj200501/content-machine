@@ -19,6 +19,7 @@ from app.config import Settings
 from app.db import Database
 from app.publishing import comments
 from app.publishing.instagram_meta import InstagramMetaPublisher
+from app.workflows import automation_tick
 
 NOW = datetime(2026, 12, 9, 17, 0, tzinfo=timezone.utc)
 ME = "careerstacked"
@@ -627,3 +628,54 @@ def test_comment_table_is_added_to_an_existing_database(tmp_path) -> None:
         columns = [row[1] for row in conn.execute("PRAGMA table_info(ig_comments)").fetchall()]
     assert columns == ["comment_id", "media_id", "post_id", "created_at", "from_self", "kind", "status", "judged",
                        "reply_id", "replied_at"]
+
+
+class _TickDB:
+    def metrics_for_day(self, _day):
+        names = ("sources_ingested", "insights_collected", "trends_collected", "token_checked")
+        return [{"metric_name": name, "metric_value": 1} for name in names]
+
+    def count_scripts_for_day(self, _day):
+        return 5
+
+    def expire_stale(self, _cutoff):
+        return {"scripts": 0, "publish_jobs": 0}
+
+    def last_live_publish_at(self):
+        return None
+
+
+def _tick(monkeypatch, tmp_path, engine, **overrides) -> tuple[dict, list[str]]:
+    order: list[str] = []
+    monkeypatch.setattr(automation_tick, "run_render_batch",
+                        lambda db, s, **kw: order.append("render") or {"renders_succeeded": 1})
+    monkeypatch.setattr(automation_tick, "run_publish_batch",
+                        lambda db, s, **kw: order.append("publish") or {"published": 1})
+
+    def sync(db, settings, now):
+        order.append("comments")
+        return engine()
+
+    monkeypatch.setattr(comments, "sync_and_reply", sync)
+    values = dict(public_media_base_url="https://media.example.com", posts_per_day=5)
+    values.update(overrides)
+    settings = _settings(tmp_path, **values)
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=settings.tzinfo)
+    return automation_tick.run_automation_tick(_TickDB(), settings, now=now), order
+
+
+def test_the_tick_answers_comments_after_posting_and_keeps_posting_if_that_fails(monkeypatch, tmp_path) -> None:
+    results, order = _tick(monkeypatch, tmp_path, lambda: {"replied": 1})
+    assert order == ["render", "publish", "comments"] and results["comments"] == {"replied": 1}
+
+    def boom():
+        raise RuntimeError("comment engine exploded with secret text")
+
+    results, order = _tick(monkeypatch, tmp_path, boom)
+    assert results["publish"] == {"published": 1}
+    assert results["comments"] == {"error": "RuntimeError"}
+    assert order == ["render", "publish", "comments"]
+
+    for overrides in ({"dry_run": True}, {"instagram_access_token": ""}, {"comment_replies": False}):
+        results, order = _tick(monkeypatch, tmp_path, boom, **overrides)
+        assert "comments" not in order and "comments" not in results
