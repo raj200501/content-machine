@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     max_source_items_per_ingest: int = 20
     meta_graph_api_version: str = "v24.0"
     public_media_base_url: str = ""
+    # "url": Instagram fetches each reel from PUBLIC_MEDIA_BASE_URL (the tunnel).
+    # "resumable": reels are uploaded straight to Instagram (no public URL needed);
+    # the tunnel script switches to it when no tunnel could be opened.
+    instagram_upload_mode: str = "url"
     user_agent: str = "content-machine/0.1 (+https://example.com/content-machine)"
     r2_account_id: str = ""
     r2_access_key_id: str = ""
@@ -168,8 +172,14 @@ class Settings(BaseSettings):
     def publish_ready(self) -> bool:
         return bool(
             self.instagram_access_token
-            and self.public_media_base_url
+            and (self.public_media_base_url or self.direct_upload)
         )
+
+    @property
+    def direct_upload(self) -> bool:
+        """Reels go straight to Instagram because there is no public media URL."""
+
+        return not self.public_media_base_url and self.instagram_upload_mode.strip().lower() == "resumable"
 
     @property
     def turso_replica_path(self) -> Path:

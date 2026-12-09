@@ -183,6 +183,8 @@ class InstagramMetaPublisher:
         if not self.settings.public_media_base_url:
             if self.settings.dry_run:
                 return staged_path, f"https://example.invalid/{quote(object_key)}", object_key
+            if self.settings.direct_upload and staged_path.suffix.lower() in {".mp4", ".mov"}:
+                return staged_path, "", object_key  # uploaded straight to Instagram
             raise ValueError("PUBLIC_MEDIA_BASE_URL is required for live Meta publishing")
         media_url = self.settings.public_media_base_url.rstrip("/") + "/" + quote(object_key)
         return staged_path, media_url, object_key
@@ -250,6 +252,85 @@ class InstagramMetaPublisher:
             data = self._request("POST", f"{ig_user_id}/media", data={**payload, "access_token": token})
         return str(data["id"])
 
+    def create_resumable_container(
+        self,
+        caption: str,
+        thumb_offset_ms: int | None = None,
+        trial: bool = False,
+    ) -> tuple[str, str]:
+        """Open a reel container whose video is uploaded by us, not fetched from a URL.
+
+        Returns (container_id, upload_uri). Meta documents fewer optional fields
+        for resumable reels, so anything rejected is dropped rather than blocking.
+        """
+
+        payload = {"media_type": "REELS", "upload_type": "resumable", "caption": caption}
+        optional: dict[str, str] = {}
+        if thumb_offset_ms is not None:
+            optional["thumb_offset"] = str(int(thumb_offset_ms))
+        if self.settings.label_ai_generated:
+            optional["is_ai_generated"] = "true"
+        if trial:
+            optional["trial_params"] = json.dumps({"graduation_strategy": "SS_PERFORMANCE"})
+        token, ig_user_id = self.publish_credentials()
+        try:
+            data = self._request("POST", f"{ig_user_id}/media", data={**payload, **optional, "access_token": token})
+        except MetaAPIError as exc:
+            if not optional or " 190" in str(exc):
+                raise
+            LOG.warning("Resumable container rejected with optional fields %s (%s); retrying without them", sorted(optional), exc)
+            data = self._request("POST", f"{ig_user_id}/media", data={**payload, "access_token": token})
+        container_id = str(data["id"])
+        uri = str(data.get("uri") or "")
+        if not uri.startswith("https://rupload.facebook.com/"):
+            uri = f"https://rupload.facebook.com/ig-api-upload/{self.settings.meta_graph_api_version}/{container_id}"
+        return container_id, uri
+
+    def _uploaded_bytes(self, container_id: str) -> int:
+        token, _ = self.publish_credentials()
+        try:
+            data = self._request(
+                "GET", container_id, params={"fields": "video_status", "access_token": token}
+            )
+            phase = (data.get("video_status") or {}).get("uploading_phase") or {}
+            return int(phase.get("bytes_transferred") or 0)
+        except Exception:
+            return 0
+
+    def upload_video_bytes(self, container_id: str, upload_uri: str, video_path: Path, attempts: int = 3) -> None:
+        """Send the reel file to Meta's upload host, resuming where a cut-off upload stopped."""
+
+        token, _ = self.publish_credentials()
+        size = video_path.stat().st_size
+        offset = 0
+        last_error = ""
+        for attempt in range(1, attempts + 1):
+            try:
+                with video_path.open("rb") as handle:
+                    handle.seek(offset)
+                    response = self.session.post(
+                        upload_uri,
+                        headers={"Authorization": f"OAuth {token}", "offset": str(offset), "file_size": str(size)},
+                        data=handle,
+                        timeout=max(self.settings.request_timeout_seconds, 120),
+                    )
+                try:
+                    body = response.json()
+                except ValueError:
+                    body = {}
+                if response.status_code < 400 and body.get("success") is True:
+                    return
+                info = body.get("debug_info") or body.get("error") or {}
+                last_error = f"{response.status_code}: {info.get('type', '')} {info.get('message', '')}".strip()
+                if response.status_code < 500 and info.get("retriable") is not True:
+                    break  # a definite refusal; retrying will not help
+            except requests.RequestException as exc:
+                last_error = str(exc)[:300]
+            if attempt < attempts:
+                time.sleep(3 * attempt)
+                offset = min(self._uploaded_bytes(container_id), size)
+        raise MetaAPIError(f"Meta direct upload failed for container {container_id}: {last_error}")
+
     def connected_instagram_accounts(self) -> list[dict[str, str]]:
         """Return Professional Instagram accounts connected to the token's Pages."""
 
@@ -316,6 +397,9 @@ class InstagramMetaPublisher:
     def publish_carousel(self, slide_paths: list[Path], caption: str, slug: str) -> dict:
         """Publish an image carousel (2-10 JPEG slides)."""
 
+        if self.settings.direct_upload and not self.settings.dry_run:
+            # Slides are images, which Meta can only fetch from a public URL.
+            raise RuntimeError("Carousels need a public media URL and this run has none; retrying next run")
         staged = [self.stage_media(path, f"{slug}-{index:02d}") for index, path in enumerate(slide_paths, start=1)]
         if self.settings.dry_run:
             return {
@@ -381,7 +465,13 @@ class InstagramMetaPublisher:
             }
 
         trial = self.use_trial_reel(category)
-        creation_id = self.create_media_container(media_url, caption, thumb_offset_ms, trial=trial)
+        upload = "url"
+        if media_url:
+            creation_id = self.create_media_container(media_url, caption, thumb_offset_ms, trial=trial)
+        else:
+            upload = "resumable"
+            creation_id, upload_uri = self.create_resumable_container(caption, thumb_offset_ms, trial=trial)
+            self.upload_video_bytes(creation_id, upload_uri, staged_path)
         container_status = self.poll_until_ready(creation_id)
         media_id = self.publish_container(creation_id)
         result = {
@@ -392,6 +482,7 @@ class InstagramMetaPublisher:
             "creation_id": creation_id,
             "container_status": container_status,
             "trial_reel": trial,
+            "upload": upload,
             "instagram_media_id": media_id,
         }
         try:

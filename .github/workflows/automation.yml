@@ -168,6 +168,8 @@ jobs:
           PUBLICATION_START_HOUR: "8"
           PUBLICATION_END_HOUR: "22"
           DELETE_STAGED_MEDIA_AFTER_PUBLISH: "true"
+          # If no free tunnel can be opened (rate limits), upload reels straight to Instagram.
+          MEDIA_TUNNEL_FALLBACK: resumable
           BRAND_HANDLE: ${{ vars.BRAND_HANDLE }}
           LOG_LEVEL: INFO
         run: |
