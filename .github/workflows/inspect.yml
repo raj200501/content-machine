@@ -13,6 +13,11 @@ on:
         type: boolean
         required: false
         default: false
+      voice_samples:
+        description: "Also render Gemini TTS voice samples (uploaded as a 7-day artifact; posts nothing)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -62,3 +67,23 @@ jobs:
           DRY_RUN: "false"
           MEDIA_TUNNEL_FALLBACK: resumable
         run: ./scripts/run_with_public_media_tunnel.sh python scripts/probe_publishing.py
+      - name: Set up Python (voice samples)
+        if: inputs.voice_samples
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Voice samples (Gemini TTS; posts nothing, prints no secrets)
+        if: inputs.voice_samples
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: |
+          python -m pip install --quiet requests
+          python scripts/voice_samples.py voice-samples
+      - name: Upload voice samples
+        if: inputs.voice_samples
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-samples
+          path: voice-samples/
+          retention-days: 7
+          if-no-files-found: warn
