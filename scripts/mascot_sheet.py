@@ -6,14 +6,17 @@ ignores):
 
 - mascot_expressions.png   every expression with every mouth shape
 - mascot_props.png         every prop with several expressions
+- mascot_blinks.png        every expression's eyes closing, in the pose
+                           cache's blink steps
 - placement_dark.png, placement_paper.png, placement_phone_ui.png,
   placement_classic.png    1080x1920 frames with the mascot at the standard
                            placement (lower-left third) on dark, paper and
                            light phone-UI backgrounds and on today's purple
                            studio background
 - placement_phone_size.png those frames at phone size, plain and with guides
-- lipsync_strip.png        3 seconds of lip sync, blinks and bob from made-up
-                           word timings, with the per-frame mouth timeline
+- lipsync_strip.png        3 seconds of lip sync, blinks and bob from word
+                           timings like the voice's (money included), with
+                           every 30 fps frame's mouth on a timeline
 
 Usage: python scripts/mascot_sheet.py [out_dir]
 """
@@ -275,22 +278,52 @@ def phone_size_sheet(frames: list[tuple[str, Image.Image]]) -> Image.Image:
     return sheet
 
 
-# --------------------------------------------------------------- lip sync ---
-
-LIPSYNC_WORDS = [
-    TimedWord("Wait,", 0.10, 0.52),
-    TimedWord("they", 0.52, 0.70),
-    TimedWord("paid", 0.70, 0.96),
-    TimedWord("the", 0.96, 1.08),
-    TimedWord("intern", 1.08, 1.50),
-    TimedWord("how", 1.80, 2.02),
-    TimedWord("much?", 2.02, 2.62),
-]
+# ----------------------------------------------------------------- blinks ---
 
 
 def head_crop(pose: Image.Image) -> Image.Image:
     w, h = pose.size
     return pose.crop((int(w * 0.16), int(h * 0.04), int(w * 0.84), int(h * 0.62)))
+
+
+def blinks_sheet(mascot: M.Mascot) -> Image.Image:
+    """Each expression with its eyes closing: the lids sweep the eyes shut."""
+
+    scale, steps = 0.5, (0.0, 0.25, 0.5, 0.75, 1.0)
+    sample = head_crop(mascot.render(scale=scale))
+    cw, ch = sample.size
+    left, top, margin = 230, 170, 40
+    sheet = Image.new("RGB", (left + cw * len(steps) + margin, top + ch * len(M.EXPRESSIONS) + margin), PAPER)
+    draw = ImageDraw.Draw(sheet)
+    header(draw, margin, 34, "The intern: blinks", "Every expression at the pose cache's blink steps, 0 (open) to 1 (shut)")
+    for c, blink in enumerate(steps):
+        draw.text((left + c * cw + cw // 2, top - 22), f"blink {blink:g}", font=font(24, 700), fill=INK, anchor="ms")
+    for r, expression in enumerate(M.EXPRESSIONS):
+        y0 = top + r * ch
+        if r % 2:
+            draw.rectangle((margin // 2, y0, sheet.width - margin // 2, y0 + ch - 1), fill=PAPER_ALT)
+        draw.text((margin, y0 + ch // 2), expression.replace("_", " "), font=font(26, 800), fill=INK, anchor="ls")
+        for c, blink in enumerate(steps):
+            pose = head_crop(mascot.render(expression, mouth=M.REST_MOUTHS[expression], blink=blink, scale=scale))
+            sheet.paste(pose, (left + c * cw, y0), pose)
+    return sheet
+
+
+# --------------------------------------------------------------- lip sync ---
+
+# Timed the way the voice times words (voice._time_words at about 2.9 words a
+# second): each word's slot is proportional to its length and includes the
+# pause after a comma or question mark.
+LIPSYNC_WORDS = [
+    TimedWord("Wait,", 0.10, 0.52),
+    TimedWord("they", 0.52, 0.79),
+    TimedWord("paid", 0.79, 1.06),
+    TimedWord("the", 1.06, 1.28),
+    TimedWord("intern", 1.28, 1.65),
+    TimedWord("$58/hr?", 1.65, 2.17),
+    TimedWord("How", 2.17, 2.39),
+    TimedWord("much?", 2.39, 2.86),
+]
 
 
 def lipsync_strip(mascot: M.Mascot, seed: int = 4) -> Image.Image:
@@ -303,8 +336,8 @@ def lipsync_strip(mascot: M.Mascot, seed: int = 4) -> Image.Image:
     width = left * 2 + cw * columns
     sheet = Image.new("RGB", (width, timeline_top + 300), PAPER)
     draw = ImageDraw.Draw(sheet)
-    header(draw, left, 30, "Lip sync: “Wait, they paid the intern… how much?”",
-           f"Frames every 0.1 s from made-up word timings; blink seed {seed}; the bar chart below has every 30 fps frame")
+    header(draw, left, 30, "Lip sync: “Wait, they paid the intern $58/hr? How much?”",
+           f"Frames every 0.1 s from voice-style word timings; blink seed {seed}; the bar chart below has every 30 fps frame")
     for index in range(rows * columns):
         t = index / fps
         mouth = M.mouth_at(t, LIPSYNC_WORDS)
@@ -362,6 +395,7 @@ def main(target: str | None = None) -> None:
     start = time.perf_counter()
     expressions_sheet(mascot).save(out / "mascot_expressions.png")
     props_sheet(mascot).save(out / "mascot_props.png")
+    blinks_sheet(mascot).save(out / "mascot_blinks.png")
     frames = [("dark #0A0A0A", frame_dark(mascot)), ("paper #F6F1E7", frame_paper(mascot)), ("phone UI #EEEEF2", frame_phone(mascot)),
               ("classic studio", frame_classic(mascot))]
     for name, (_, frame) in zip(("placement_dark", "placement_paper", "placement_phone_ui", "placement_classic"), frames):
