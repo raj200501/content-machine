@@ -1,0 +1,134 @@
+import importlib.util
+
+import pytest
+
+from app.config import Settings
+from app.media import align
+from app.media.align import AlignmentError, align_lines, canonical_tokens
+
+
+def _heard(spec: list[tuple[str, float]], word_seconds: float = 0.25) -> list[tuple[str, float, float]]:
+    """(" word", start) pairs -> recognized words with an end time."""
+
+    return [(f" {text}", start, start + word_seconds) for text, start in spec]
+
+
+def _sequence(words: list[str], start: float, step: float = 0.3) -> list[tuple[str, float]]:
+    return [(word, start + index * step) for index, word in enumerate(words)]
+
+
+def test_normalization_agrees_on_money_numbers_and_acronyms() -> None:
+    same = [
+        ("$185K", "a hundred eighty-five K"),
+        ("$185K", "$185,000"),
+        ("S.W.E.", "SWE"),
+        ("S W E", "swe"),
+        ("2 a.m.", "2am"),
+        ("2 AM", "two a.m."),
+        ("$61.90/hr", "sixty-one ninety an hour"),
+        ("92%", "ninety-two percent"),
+        ("résumé", "resume"),
+        ("the 8th", "the eighth"),
+    ]
+    for left, right in same:
+        assert [t for t in canonical_tokens(left) if t != "dollars"] == [t for t in canonical_tokens(right) if t != "dollars"], (left, right)
+    assert canonical_tokens("Leet code at 2 a.m.") == canonical_tokens("LeetCode at 2AM") == ["leetcode", "at", "two", "am"]
+
+
+def test_money_word_gets_the_span_of_its_spoken_words() -> None:
+    lines = ["This offer pays $185K a year.", "Guess the company."]
+    heard = _heard(_sequence(["This", "offer", "pays", "a", "hundred", "eighty-five", "K", "a", "year."], 0.5))
+    heard += _heard(_sequence(["Guess", "the", "company."], 4.0))
+    result = align_lines(lines, heard, audio_seconds=6.0)
+    money = result.lines[0].words[3]
+    assert money == pytest.approx((1.4, 2.55))  # from "a" (1.4 s) to the end of "K"
+    assert result.lines[0].start == pytest.approx(0.5) and result.lines[1].start == pytest.approx(4.0)
+    assert result.matched == 1.0
+
+
+def test_whisper_continuation_pieces_are_joined() -> None:
+    heard = [(" It", 0.0, 0.2), (" pays", 0.2, 0.5), (" $185", 0.5, 0.9), ("K.", 0.9, 1.3)]
+    result = align_lines(["It pays $185K."], heard)
+    assert result.lines[0].words[2] == pytest.approx((0.5, 1.3))
+    assert result.matched == 1.0
+
+
+def test_skipped_word_is_interpolated_between_neighbours() -> None:
+    line = "Wait for number one, it's the one recruiters hate."
+    spoken = [("Wait", 0.0), ("for", 0.3), ("one,", 1.2), ("it's", 1.5), ("the", 1.8), ("one", 2.1), ("recruiters", 2.4), ("hate.", 2.7)]
+    result = align_lines([line], _heard(spoken))  # "number" was not heard
+    words = result.lines[0].words
+    assert words[1][1] <= words[2][0] <= words[2][1] <= words[3][0]
+    assert words[2] == pytest.approx((0.55, 1.2))
+    assert result.matched == pytest.approx(8 / 9)
+
+
+def test_misheard_word_keeps_its_audio() -> None:
+    line = "Wrong answers only: what does it actually stand for?"
+    heard = _heard(_sequence(line.split(), 0.0))
+    heard[0] = (" Ron", 0.0, 0.25)
+    result = align_lines([line], heard)
+    assert result.lines[0].words[0] == pytest.approx((0.0, 0.25))
+
+
+def test_spoken_style_note_before_the_script_is_ignored() -> None:
+    prefix = "Read this as a fast creator."
+    heard = _heard(_sequence(["Read", "this", "as", "a", "fast", "creator."], 0.0))
+    heard += _heard(_sequence(["Stop", "scrolling", "now."], 3.0))
+    result = align_lines(["Stop scrolling now."], heard, prefix=prefix)
+    assert result.lines[0].start == pytest.approx(3.0)
+    assert result.lines[0].before == pytest.approx(1.75)  # end of the spoken note: cuts stay after it
+
+
+def test_missing_line_raises() -> None:
+    heard = _heard(_sequence(["First", "line", "here."], 0.0))
+    with pytest.raises(AlignmentError, match="line 2"):
+        align_lines(["First line here.", "Second line never spoken."], heard)
+
+
+def test_too_few_words_heard_raises() -> None:
+    lines = ["one two three four five six seven eight nine ten"]
+    heard = _heard(_sequence(["one", "two", "three", "four", "x", "y", "z", "q", "r", "s"], 0.0))
+    with pytest.raises(AlignmentError):
+        align_lines(lines, heard)
+
+
+def test_implausible_line_length_raises() -> None:
+    heard = _heard([("Okay", 0.0), ("then.", 9.0)])
+    with pytest.raises(AlignmentError, match="implausible"):
+        align_lines(["Okay then."], heard)
+
+
+def test_aligner_never_downloads(tmp_path, monkeypatch) -> None:
+    settings = Settings(_env_file=None, whisper_model_dir=tmp_path / "models")
+    if importlib.util.find_spec("faster_whisper") is not None:
+        import faster_whisper.utils as utils
+
+        real = utils.download_model
+
+        def offline_only(*args, **kwargs):
+            assert kwargs.get("local_files_only") is True
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(utils, "download_model", offline_only)
+    assert align.aligner_available(settings) is False
+    with pytest.raises(AlignmentError):
+        align.transcribe([0.0] * 100, 24000, settings)
+
+
+def test_real_model_transcribes_speech_when_available(tmp_path) -> None:
+    """Runs only where the aligner model and Kokoro are installed (never downloads)."""
+
+    pytest.importorskip("faster_whisper")
+    settings = Settings()
+    if not align.aligner_available(settings):
+        pytest.skip("speech aligner model not downloaded")
+    from app.media.voice import _load_kokoro, kokoro_available, kokoro_paths
+
+    if not kokoro_available(settings):
+        pytest.skip("Kokoro not installed")
+    model, voices = kokoro_paths(settings)
+    samples, rate = _load_kokoro(str(model), str(voices)).create("Stop scrolling if you are a CS major.", voice="af_heart", speed=1.0, lang="en-us")
+    words = align.transcribe(samples, rate, settings)
+    result = align_lines(["Stop scrolling if you are a CS major."], words, audio_seconds=len(samples) / rate)
+    assert result.matched >= 0.85

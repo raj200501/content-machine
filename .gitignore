@@ -20,3 +20,6 @@ output/published/staged/*
 assets/voices/*.onnx
 assets/voices/*.onnx.json
 assets/voices/*.bin
+# Voice v2: speech aligner model (python -m app.cli fetch-whisper)
+models/whisper/
+models/.whisper-download-*/
