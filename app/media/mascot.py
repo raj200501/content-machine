@@ -618,7 +618,7 @@ _EXPRESSIONS: dict[str, _Expr] = {
                       arms=("cross", "cross"), free_arm="hip", tilt=-4),
     "happy": _Expr(brows=((-12, -14, 6), (-12, -14, 6)), eyes="happy", smile=1.0, mouth_scale=1.15, blush=1.0,
                    arms=("cheer", "cheer"), free_arm="cheer", body_dy=-6, tuft="up", effects=("sparkle",)),
-    "thinking": _Expr(brows=((6, 8, 0), (-20, -18, 8)), lids=(0.12, 0.12), gaze=(0.6, -0.8), smile=-0.05, mouth_dx=14,
+    "thinking": _Expr(brows=((6, 8, 0), (-20, -18, 8)), lids=(0.12, 0.12), gaze=(0.6, -0.8), smile=-0.05, mouth_dx=-14,
                       mouth_tilt=-0.4, mouth_scale=0.8, closed="flat", blush=0.4, arms=("across", "chin"), free_arm="chin",
                       tilt=-4, effects=("question",)),
     "dead_inside": _Expr(brows=((8, 8, 0), (8, 8, 0)), lids=(0.5, 0.5), iris=0.34, gaze=(0.0, 0.12), smile=-0.1, mouth_scale=0.85,
@@ -742,7 +742,8 @@ def _draw_pose(pal: Palette, expression: str, mouth: str, blink: float, look_x: 
     effects = set(expr.effects) | ({"sweat"} if sweat else set()) | ({"tears"} if tears else set())
     arms = _arms_for(expr, prop)
     dy = expr.body_dy
-    head = _Head(expr, mouth, blink, (look_x, look_y), pal)
+    # A fist on the jaw pushes the mouth to the other side of the face.
+    head = _Head(expr, mouth, blink, (look_x, look_y), pal, mirror_mouth=(-1, "chin") in arms)
     _draw_tuft(canvas, pal, head)
     _draw_legs(canvas, pal, dy)
     _draw_torso(canvas, pal, dy)
@@ -845,7 +846,7 @@ _ARM_POSES: dict[str, tuple[Point, Point]] = {
     "cheer": ((178, 330), (214, 240)),
     "fist": ((136, 470), (74, 424)),
     "scratch": ((186, 320), (140, 204)),  # hand behind the head: the sheepish, nervous one
-    "chin": ((92, 474), (32, 346)),
+    "chin": ((96, 474), (74, 360)),  # fist on the jaw corner, clear of the mouth
     "across": ((116, 494), (-56, 490)),  # forearm under the chin arm, covering the badge
     "hold": ((144, 460), (116, 474)),
     "phone": ((144, 462), (96, 410)),
@@ -974,8 +975,9 @@ _TUFTS: dict[str, _Pts] = {
 class _Head:
     """The head group (hair, ears, face). Tilted and moved together."""
 
-    def __init__(self, expr: _Expr, mouth: str, blink: float, look: Point, pal: Palette) -> None:
+    def __init__(self, expr: _Expr, mouth: str, blink: float, look: Point, pal: Palette, mirror_mouth: bool = False) -> None:
         self.expr, self.mouth, self.blink, self.pal = expr, mouth, blink, pal
+        self.mouth_side = -1.0 if mirror_mouth else 1.0  # -1 mirrors the mouth's offset and tilt
         gx = max(-1.0, min(1.0, expr.gaze[0] + look[0]))
         gy = max(-1.0, min(1.0, expr.gaze[1] + look[1]))
         self.gaze = (gx, gy)
@@ -1105,9 +1107,9 @@ class _Head:
 
     def _mouth(self, c: _Canvas) -> None:
         pal, expr, f = self.pal, self.expr, self.f
-        mx, my = expr.mouth_dx, 320.0
+        mx, my = expr.mouth_dx * self.mouth_side, 320.0
         k = expr.mouth_scale
-        smile, tilt = expr.smile, expr.mouth_tilt
+        smile, tilt = expr.smile, expr.mouth_tilt * self.mouth_side
         if self.mouth == "closed":
             w = 40 * k
             style = expr.closed

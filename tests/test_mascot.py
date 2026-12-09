@@ -103,6 +103,16 @@ def test_open_mouths_read_at_the_standard_scale() -> None:
     assert area["open"] >= 450, area  # about 21 x 21 px of open mouth on the 1080 px wide reel
 
 
+def test_thinking_fist_leaves_the_mouth_in_view() -> None:
+    mascot, pal = M.Mascot(cache_size=0), M.Palette()
+    face = _du_box(1.0, -150, 260, 150, 370)
+    neutral = _pixels(mascot.render("neutral", mouth="open"), face, [pal.mouth, pal.tongue])
+    k = M._EXPRESSIONS["thinking"].mouth_scale / M._EXPRESSIONS["neutral"].mouth_scale
+    for prop in (None, "phone", "coffee"):  # with a prop the fist is on the other side of the face
+        thinking = _pixels(mascot.render("thinking", mouth="open", prop=prop), face, [pal.mouth, pal.tongue])
+        assert thinking >= 0.85 * k * k * neutral, (prop, thinking, neutral)
+
+
 def test_render_is_deterministic() -> None:
     a = M.Mascot(cache_size=0).render("crying", mouth="wide", prop="resume", blink=0.5, look=(0.3, -0.2), scale=0.5)
     b = M.Mascot(cache_size=0).render("crying", mouth="wide", prop="resume", blink=0.5, look=(0.3, -0.2), scale=0.5)
