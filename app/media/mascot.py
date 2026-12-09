@@ -849,7 +849,7 @@ _ARM_POSES: dict[str, tuple[Point, Point]] = {
     "chin": ((96, 474), (74, 360)),  # fist on the jaw corner, clear of the mouth
     "across": ((116, 494), (-56, 490)),  # forearm under the chin arm, covering the badge
     "hold": ((144, 460), (116, 474)),
-    "phone": ((144, 462), (96, 410)),
+    "phone": ((150, 486), (118, 500)),  # gripping the lower half of the phone
     "coffee": ((148, 462), (104, 440)),
 }
 _OVER_HEAD = {"cheek", "chin", "cheer"}  # drawn after the head; the rest go behind it
@@ -1224,19 +1224,24 @@ def _draw_prop(c: _Canvas, pal: Palette, prop: str, dy: float) -> None:
         for i, y in enumerate((466, 486, 506, 526, 546)):
             row(y, -62, 62 - (i % 3) * 22, pal.paper_line, 6.5)
     elif prop == "phone":
-        # Seen from the back, in a bright case so it reads against the hoodie.
-        pivot = (96.0, 404.0 + oy)
-        body = _path((64, 336 + oy), ((126, 336 + oy),), ((138, 336 + oy), (142, 342 + oy), (142, 352 + oy)), ((142, 462 + oy),),
-                     ((142, 472 + oy), (138, 478 + oy), (126, 478 + oy)), ((64, 478 + oy),),
-                     ((54, 478 + oy), (50, 472 + oy), (50, 462 + oy)), ((50, 352 + oy),),
-                     ((50, 342 + oy), (54, 336 + oy), (64, 336 + oy)))
-        c.shape(_rotate(body, 10, pivot), pal.phone_case)
-        bump = _path((62, 348 + oy), ((92, 348 + oy),), ((96, 348 + oy), (98, 350 + oy), (98, 354 + oy)), ((98, 384 + oy),),
-                     ((98, 388 + oy), (96, 390 + oy), (92, 390 + oy)), ((62, 390 + oy),), ((58, 390 + oy), (56, 388 + oy), (56, 384 + oy)),
-                     ((56, 354 + oy),), ((56, 350 + oy), (58, 348 + oy), (62, 348 + oy)))
-        c.shape(_rotate(bump, 10, pivot), pal.phone, outline=0.5)
-        for x, y in ((70, 360), (84, 374)):
-            c.fill(_rotate(_ellipse(x, y + oy, 6, 6, 14), 10, pivot), (110, 116, 146))
+        # Seen from the back, in a bright case so it reads against the hoodie. Held at
+        # belly height, so the hood collar and the chin never cover the camera.
+        ox, oy = 14.0, oy + 40.0
+
+        def place(points: Sequence[Point]) -> list[Point]:
+            return _rotate(_move(points, ox, oy), 10, (96.0 + ox, 404.0 + oy))
+
+        body = _path((64, 336), ((126, 336),), ((138, 336), (142, 342), (142, 352)), ((142, 462),),
+                     ((142, 472), (138, 478), (126, 478)), ((64, 478),),
+                     ((54, 478), (50, 472), (50, 462)), ((50, 352),),
+                     ((50, 342), (54, 336), (64, 336)))
+        c.shape(place(body), pal.phone_case)
+        bump = _path((62, 348), ((92, 348),), ((96, 348), (98, 350), (98, 354)), ((98, 384),),
+                     ((98, 388), (96, 390), (92, 390)), ((62, 390),), ((58, 390), (56, 388), (56, 384)),
+                     ((56, 354),), ((56, 350), (58, 348), (62, 348)))
+        c.shape(place(bump), pal.phone, outline=0.5)
+        for lens in ((70, 360), (84, 375)):
+            c.dot(place([lens])[0], 8, pal.metal_shade, outline=0.45)
     elif prop == "coffee":
         cup = [(64, 372 + oy), (144, 372 + oy), (134, 478 + oy), (74, 478 + oy)]
         c.shape(cup, pal.cup)

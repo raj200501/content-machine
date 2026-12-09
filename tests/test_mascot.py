@@ -113,6 +113,15 @@ def test_thinking_fist_leaves_the_mouth_in_view() -> None:
         assert thinking >= 0.85 * k * k * neutral, (prop, thinking, neutral)
 
 
+def test_phone_camera_stays_in_view() -> None:
+    mascot, pal = M.Mascot(cache_size=0), M.Palette()
+    hand = _du_box(1.0, 40, 330, 200, 560)
+    for expression in M.EXPRESSIONS:
+        image = mascot.render(expression, prop="phone")
+        assert _pixels(image, hand, [pal.phone_case]) > 4000, expression
+        assert _pixels(image, hand, [pal.metal_shade], 6) > 200, expression  # the two camera lenses
+
+
 def test_render_is_deterministic() -> None:
     a = M.Mascot(cache_size=0).render("crying", mouth="wide", prop="resume", blink=0.5, look=(0.3, -0.2), scale=0.5)
     b = M.Mascot(cache_size=0).render("crying", mouth="wide", prop="resume", blink=0.5, look=(0.3, -0.2), scale=0.5)
