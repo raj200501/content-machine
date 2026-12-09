@@ -747,9 +747,14 @@ def _draw_pose(pal: Palette, expression: str, mouth: str, blink: float, look_x: 
     _draw_tuft(canvas, pal, head)
     _draw_legs(canvas, pal, dy)
     _draw_torso(canvas, pal, dy)
+    folded = (1, "cross") in arms  # folded arms: the badge hangs in front of them, so it stays visible
+    if not folded:
+        _draw_lanyard(canvas, pal, dy)
     behind = [arm for arm in arms if arm[1] not in _OVER_HEAD]
     over = [arm for arm in arms if arm[1] in _OVER_HEAD]
     _draw_arms(canvas, pal, behind, dy, prop)
+    if folded:
+        _draw_lanyard(canvas, pal, dy)
     _draw_hood(canvas, pal, dy)
     if "gloom" in effects:
         _draw_cloud(canvas, pal, head)
@@ -807,7 +812,11 @@ def _draw_torso(c: _Canvas, pal: Palette, dy: float) -> None:
     pocket = _path((-58, 488 + dy * 0.5), ((58, 488 + dy * 0.5),), ((74, _HEM_Y - 18),), ((-74, _HEM_Y - 18),), ((-58, 488 + dy * 0.5),))
     c.fill(pocket, pal.hoodie_shade)
     c.stroke([pocket[3], pocket[0], pocket[1], pocket[2]], pal.ink, 4.5)
-    # Lanyard straps from under the hood to the badge clip, then the badge.
+
+
+def _draw_lanyard(c: _Canvas, pal: Palette, dy: float) -> None:
+    """Lanyard straps from under the hood to the badge clip, then the intern badge."""
+
     clip = (0.0, 436.0 + dy * 0.7)
     for side in (-1, 1):
         c.stroke([(50 * side, 352 + dy), (30 * side, 400 + dy * 0.8), clip], pal.lanyard, 9, outline=0.55)
@@ -875,13 +884,11 @@ def _arms_for(expr: _Expr, prop: str | None) -> list[tuple[int, str]]:
     return [(-1, left), (1, right)]
 
 
-def _sleeve(c: _Canvas, pal: Palette, points: Sequence[Point], side: int, lit: bool = True) -> None:
-    """A hoodie sleeve along a polyline: shaded tube with a lighter stripe toward the light
-    (``lit=False`` keeps it all in shade, for an arm tucked behind another)."""
+def _sleeve(c: _Canvas, pal: Palette, points: Sequence[Point], side: int) -> None:
+    """A hoodie sleeve along a polyline: shaded tube with a lighter stripe toward the light."""
 
     c.stroke(points, pal.hoodie_shade, _SLEEVE, outline=1.0)
-    if lit:
-        c.stroke(_move(points, -5 * side, -4), pal.hoodie, _SLEEVE - 16)
+    c.stroke(_move(points, -5 * side, -4), pal.hoodie, _SLEEVE - 16)
 
 
 def _cuff_and_hand(c: _Canvas, pal: Palette, elbow: Point, wrist: Point, side: int) -> None:
@@ -914,17 +921,22 @@ def _draw_arms(c: _Canvas, pal: Palette, arms: list[tuple[int, str]], dy: float,
 
 
 def _draw_crossed_arms(c: _Canvas, pal: Palette, dy: float) -> None:
-    """Arms folded across the chest: the back forearm tucks under the left upper arm,
-    the front one ends in a hand gripping the right upper arm."""
+    """Arms folded across the chest in a shallow X, each fist gripping the other upper arm.
+
+    Back to front (sides as the viewer sees them): the right arm, whose forearm runs
+    up and left under everything; the left upper arm; the right fist, on the left
+    upper arm; the left forearm, up and right over the other one; the left fist, on
+    the right upper arm. The badge is drawn after this, hanging in front of the fold.
+    """
 
     left_shoulder, right_shoulder = (-_SHOULDER[0], _SHOULDER[1] + dy), (_SHOULDER[0], _SHOULDER[1] + dy)
-    left_elbow, right_elbow = (-128.0, 478 + dy * 0.6), (128.0, 490 + dy * 0.6)
-    wrist = (98.0, 452 + dy * 0.5)
-    _sleeve(c, pal, [right_elbow, (-96, 484 + dy * 0.5)], -1, lit=False)
-    _sleeve(c, pal, [left_elbow, wrist], 1)
+    left_elbow, right_elbow = (-122.0, 460 + dy * 0.6), (124.0, 470 + dy * 0.6)
+    right_wrist, left_wrist = (-96.0, 432 + dy * 0.5), (92.0, 430 + dy * 0.5)
+    _sleeve(c, pal, [right_shoulder, right_elbow, right_wrist], 1)
     _sleeve(c, pal, [left_shoulder, left_elbow], -1)
-    _sleeve(c, pal, [right_shoulder, right_elbow], 1)
-    _cuff_and_hand(c, pal, left_elbow, wrist, 1)
+    _cuff_and_hand(c, pal, right_elbow, right_wrist, -1)
+    _sleeve(c, pal, [left_elbow, left_wrist], -1)
+    _cuff_and_hand(c, pal, left_elbow, left_wrist, 1)
 
 
 # ------------------------------------------------------------------- head ---

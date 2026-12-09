@@ -122,6 +122,17 @@ def test_phone_camera_stays_in_view() -> None:
         assert _pixels(image, hand, [pal.metal_shade], 6) > 200, expression  # the two camera lenses
 
 
+def test_folded_arms_keep_the_badge_in_view() -> None:
+    mascot, pal = M.Mascot(cache_size=0), M.Palette()
+    badge = _du_box(1.0, -30, 446, 30, 512)
+    shown = _pixels(mascot.render("neutral"), badge, [pal.badge, pal.badge_band])
+    assert shown > 2000
+    folded = [e for e in M.EXPRESSIONS if "cross" in M._EXPRESSIONS[e].arms]
+    assert folded
+    for expression in folded:
+        assert _pixels(mascot.render(expression), badge, [pal.badge, pal.badge_band]) >= 0.9 * shown, expression
+
+
 def test_render_is_deterministic() -> None:
     a = M.Mascot(cache_size=0).render("crying", mouth="wide", prop="resume", blink=0.5, look=(0.3, -0.2), scale=0.5)
     b = M.Mascot(cache_size=0).render("crying", mouth="wide", prop="resume", blink=0.5, look=(0.3, -0.2), scale=0.5)
