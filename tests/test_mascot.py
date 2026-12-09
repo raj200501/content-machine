@@ -160,6 +160,53 @@ def test_mouth_flaps_about_once_per_syllable() -> None:
     assert _runs([M.mouth_at(i / 1000, money) for i in range(900)]) >= 3
 
 
+def _at_30fps(word: TimedWord, words: list[TimedWord], **kwargs) -> list[str]:
+    return [M.mouth_at(i / 30, words, **kwargs) for i in range(int(word.start * 30), int(word.end * 30) + 2) if word.start <= i / 30 < word.end]
+
+
+def test_lip_sync_reads_at_30_fps_with_voice_timings() -> None:
+    from app.media.voice import _time_words
+
+    line = "Stripe pays interns $58/hr, that is $185k a year and 40k students applied in 2026 for 300 spots."
+    words = _time_words(line, 0.0, len(line.split()) / 2.9, None)  # about the voice's speaking rate
+    for word in words:
+        states = _at_30fps(word, words)
+        if any(ch.isdigit() for ch in word.text):  # money and numbers open wide, not a frozen dot
+            assert any(s in {"open", "wide", "o"} for s in states), (word.text, states)
+            assert "closed" in states, (word.text, states)
+        if M._syllables(word.text) >= 2 and word.end - word.start >= 0.3:  # each syllable visibly shuts
+            assert _runs(states) >= 2, (word.text, states)
+    states = [M.mouth_at(i / 30, _words(("$185k", 0.0, 0.9))) for i in range(27)]
+    assert sum(s in {"open", "wide"} for s in states) >= 4 and states.count("closed") >= 2, states
+
+
+def test_mouth_shapes_follow_the_vowels() -> None:
+    def shapes(text: str, seconds: float = 0.3) -> list[str]:
+        words = _words((text, 0.0, seconds))
+        return [M.mouth_at(i / 1000, words) for i in range(int(seconds * 1000))]
+
+    for text in ("much", "but", "just", "fun", "up"):  # a short u opens without rounding
+        assert "o" not in shapes(text), text
+    for text in ("you", "how", "good", "new", "go"):
+        assert "o" in shapes(text), text
+    for text in ("paid", "money", "be", "people"):  # pressed lips before m, b and p
+        assert shapes(text)[5] == "closed", text
+    assert shapes("they")[5] == "small" and "wide" in shapes("they")
+
+
+def test_pause_in_slot_follows_the_timing_source() -> None:
+    # Forced-aligned timings: each word ends when its sound ends; pauses are gaps.
+    aligned = _words(("Wait,", 0.10, 0.40), ("how", 0.70, 0.90), ("much?", 0.90, 1.30))
+    for word in (aligned[0], aligned[2]):
+        tail = [M.mouth_at(word.end - 0.10 + i / 100, aligned, pause_in_slot=False) for i in range(6)]
+        assert any(s != "closed" for s in tail), (word.text, tail)  # still speaking at the end of the slot
+        trimmed = [M.mouth_at(word.end - 0.10 + i / 100, aligned) for i in range(6)]
+        assert all(s == "closed" for s in trimmed), (word.text, trimmed)  # the default holds the pause
+    assert M.mouth_at(0.5, aligned, pause_in_slot=False) == "closed"  # gaps stay closed
+    assert M.pause_in_slot_for("gemini:gemini-3.8-flash-tts:Puck") is False
+    assert M.pause_in_slot_for("kokoro:af_heart") and M.pause_in_slot_for("none") and M.pause_in_slot_for(None)
+
+
 def test_blinks_every_few_seconds_and_briefly() -> None:
     for seed in range(5):
         assert M.blink_at(0.0, seed) == 0.0

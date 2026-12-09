@@ -1303,25 +1303,63 @@ def _syllables(word: str) -> int:
     return max(1, count)
 
 
-@lru_cache(maxsize=4096)
-def _syllable_shapes(word: str, n: int) -> tuple[str, ...]:
-    """The open mouth shape for each syllable, from its vowel."""
+#: Mouth shapes cycled through the syllables of a spoken number ("one hundred eighty-five thousand").
+_NUMBER_SHAPES = ("open", "wide", "open", "o")
+#: Shortest syllable the mouth animates: at most about 7-8 open-close flaps a second.
+_MIN_SYLLABLE = 0.13
 
+
+def _vowel_shape(group: str, after: str, short: bool, index: int) -> str:
+    """The open mouth shape for one vowel group of a written word.
+
+    ``after`` is the rest of the word after the group. Rounded vowels (you, how,
+    new, true, go, code) give "o"; a short 'u' or 'o' (much, but, job) opens
+    without rounding; "ee"/"ea"/"ai" sounds spread wide; short function words
+    (the, and, is) stay small.
+    """
+
+    nxt = after[:1]
+    single = len(group) == 1
+    rounded = (
+        group.startswith(("oo", "ou", "oa", "oe", "oi", "oy"))
+        or group in {"ue", "ui", "eu"}
+        or (nxt == "w" and group[-1] in "aeo")  # how, new, law
+        or (single and group in "ou" and (not after or re.fullmatch(r"[^aeiouy]e[sd]?", after) is not None))  # go, to, code, rule
+        or (group == "o" and re.fullmatch(r"(st|ld|lt|th)s?", after) is not None)  # most, old, both
+    )
+    if rounded:
+        return "o"
+    if short and single:
+        return "small"
+    if group[0] == "a" and group != "au":
+        return "wide" if index % 2 == 0 else "open"
+    if group in {"ee", "ea", "ei", "ie", "ey"}:
+        return "wide"
+    return "open"
+
+
+@lru_cache(maxsize=4096)
+def _syllable_plan(word: str, n: int) -> tuple[tuple[str, bool], ...]:
+    """For each of ``n`` syllables of a written word: its open mouth shape, and whether
+    it starts on pressed lips (an m, b or p onset, as in "money", "paid", "people")."""
+
+    if re.search(r"\d", word):
+        return tuple((_NUMBER_SHAPES[i % len(_NUMBER_SHAPES)], False) for i in range(n))
     letters = re.sub(r"[^a-z]", "", word.lower())
-    groups = _VOWELS.findall(letters) or ["a"]
     short = len(letters) <= 3
-    shapes = []
-    for i in range(n):
-        vowel = groups[min(i * len(groups) // max(n, 1), len(groups) - 1)]
-        if vowel[0] in "ou" or vowel in {"ew", "oo"}:
-            shapes.append("o")
-        elif short:
-            shapes.append("small")
-        elif vowel[0] == "a" and i % 2 == 0:
-            shapes.append("wide")
-        else:
-            shapes.append("open")
-    return tuple(shapes)
+    groups: list[tuple[str, bool]] = []
+    previous_end = 0
+    for match in _VOWELS.finditer(letters):
+        start, group = match.start(), match.group()
+        if len(group) > 1 and ((start == 0 and group[0] == "y") or (group[0] == "u" and letters[start - 1:start] == "q")):
+            start, group = start + 1, group[1:]  # "you", "year", "quick": the y and the u are consonants
+        onset = letters[previous_end:start].replace("ph", "")
+        shape = _vowel_shape(group, letters[match.end():], short, len(groups))
+        groups.append((shape, any(ch in "mbp" for ch in onset)))
+        previous_end = match.end()
+    if not groups:  # no vowels to go by ("CS", "HR"): spelled out letter by letter
+        return tuple((_NUMBER_SHAPES[i % len(_NUMBER_SHAPES)], False) for i in range(n))
+    return tuple(groups[min(i * len(groups) // max(n, 1), len(groups) - 1)] for i in range(n))
 
 
 def _speaking_fraction(text: str) -> float:
@@ -1334,13 +1372,31 @@ def _speaking_fraction(text: str) -> float:
     return (letters + 1.5) / (letters + 1.5 + pause)
 
 
-def mouth_at(t: float, words: Sequence[TimedWord]) -> str:
+def pause_in_slot_for(engine: str | None) -> bool:
+    """Whether the word timings of a voiceover from this engine hold the pause after a
+    comma or period inside the punctuated word's slot (pass it to mouth_at/draw_mascot).
+
+    Estimated timings (``voice._time_words``: Kokoro, the older engines and voice-free
+    reels) do; forced-aligned timings (``TimedVoiceover.engine`` "gemini:...") end each
+    word when its sound ends, so pauses are gaps between words.
+    """
+
+    return not str(engine or "").strip().lower().startswith("gemini")
+
+
+def mouth_at(t: float, words: Sequence[TimedWord], *, pause_in_slot: bool = True, fps: float = 30.0) -> str:
     """Mouth shape at time ``t`` (seconds) for speech with these word timings.
 
-    Closed outside words and in the pause after a comma or period. While a word
-    is spoken the mouth opens and closes once per estimated syllable: a "small"
-    onset, an open peak shaped by the vowel ("o" for o/u, "wide" for a stressed
-    a, "small" for short words), "small" again and a brief close. Deterministic.
+    Closed outside words. While a word is spoken the mouth opens and closes once
+    per estimated syllable (at most about 7-8 times a second): a "small" onset
+    (lips pressed "closed" before m, b or p), an open peak shaped by the vowel
+    ("o" for rounded vowels like you/how/go, "wide" for a stressed a or ee,
+    "small" for short words, a cycle of big shapes for numbers like $185k), then
+    "small" again and a close that lasts at least one frame at ``fps`` so every
+    syllable visibly shuts. ``pause_in_slot`` (the default, matching
+    ``voice._time_words``) keeps the mouth shut for the pause after a comma or
+    period inside that word's slot; pass False for forced-aligned timings (see
+    pause_in_slot_for). Deterministic.
     """
 
     for word in words:
@@ -1348,21 +1404,24 @@ def mouth_at(t: float, words: Sequence[TimedWord]) -> str:
             break
     else:
         return "closed"
-    span = (word.end - word.start) * _speaking_fraction(word.text)
+    span = word.end - word.start
+    if pause_in_slot:
+        span *= _speaking_fraction(word.text)
     n = _syllables(word.text)
     if n == 0 or span <= 0 or t >= word.start + span:
         return "closed"
-    n = max(1, min(n, int(span / 0.09) or 1))  # at most ~11 mouth flaps a second
-    position = (t - word.start) / span * n
+    n = max(1, min(n, int(span / _MIN_SYLLABLE) or 1))
+    syllable = span / n
+    position = (t - word.start) / syllable
     k = min(int(position), n - 1)
     phase = position - k
-    if phase < 0.16:
-        return "small"
+    shape, lips_pressed = _syllable_plan(word.text, n)[k]
+    if phase < (0.24 if lips_pressed else 0.16):
+        return "closed" if lips_pressed else "small"
     if phase < 0.64:
-        return _syllable_shapes(word.text, n)[k]
-    if phase < 0.86:
-        return "small"
-    return "closed"
+        return shape
+    closing = min(0.3, max(0.14, 1.0 / (max(float(fps), 1.0) * syllable)))
+    return "small" if phase < 1.0 - closing else "closed"
 
 
 BLINK_SECONDS = 0.12
@@ -1461,6 +1520,8 @@ def draw_mascot(
     mouth: str | None = None,
     first_blink: float | None = None,
     mascot: Mascot | None = None,
+    pause_in_slot: bool = True,
+    fps: float = 30.0,
 ) -> Image.Image:
     """Composite the animated mascot onto ``frame`` (RGBA or RGB) in place and return it.
 
@@ -1468,7 +1529,8 @@ def draw_mascot(
     no words and ``mouth`` is None), the eyes blink on the ``seed`` schedule
     (first blink at ``first_blink`` seconds if given), the body breathes, and
     ``pop_at`` (seconds) starts a quick reaction pop. Pass ``words`` only for
-    lines the mascot speaks. ``feet`` may put the sticker partly or entirely off the
+    lines the mascot speaks; ``pause_in_slot`` and ``fps`` go to mouth_at (see
+    pause_in_slot_for). ``feet`` may put the sticker partly or entirely off the
     frame, e.g. for a slide-in: only the visible part is drawn. Lenient on values
     from scripts: loose expression and prop names go through resolve_expression
     and resolve_prop (an unknown prop is dropped), and a None ``look`` or
@@ -1494,7 +1556,7 @@ def draw_mascot(
     if x1 <= x0 or y1 <= y0:
         return frame
     if mouth not in MOUTHS:
-        mouth = mouth_at(t, words) if words else REST_MOUTHS[expression]
+        mouth = mouth_at(t, words, pause_in_slot=pause_in_slot, fps=fps) if words else REST_MOUTHS[expression]
     pose = mascot.render(expression, mouth=mouth, blink=blink_at(t, seed, first_blink), look=look, prop=prop, scale=scale, sweat=sweat, tears=tears)
     if pose.size != (width, height):
         pose = pose.resize((width, height), Image.BILINEAR)
