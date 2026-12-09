@@ -278,7 +278,7 @@ def test_pause_in_slot_follows_the_timing_source() -> None:
         trimmed = [M.mouth_at(word.end - 0.10 + i / 100, aligned) for i in range(6)]
         assert all(s == "closed" for s in trimmed), (word.text, trimmed)  # the default holds the pause
     assert M.mouth_at(0.5, aligned, pause_in_slot=False) == "closed"  # gaps stay closed
-    assert M.pause_in_slot_for("gemini:gemini-3.8-flash-tts:Puck") is False
+    assert M.pause_in_slot_for("gemini:tts:Puck") is False and M.pause_in_slot_for(" Gemini:tts ") is False
     assert M.pause_in_slot_for("kokoro:af_heart") and M.pause_in_slot_for("none") and M.pause_in_slot_for(None)
 
 
