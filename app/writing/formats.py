@@ -426,8 +426,14 @@ def spotlight(jobs: list[JobRecord], used_companies: set[str], rng: random.Rando
     built fresh from whichever company has the most open, paid early-career roles."""
 
     by_company: dict[str, list[JobRecord]] = {}
+    seen: set[tuple[str, str, str]] = set()
     for job in jobs:
         if job.pay and job.usd and job.company and job.company not in used_companies:
+            # The same posting listed twice (two sources, two links) is one role, not two.
+            key = (job.title.strip().lower(), job.pay_headline(), screen_location(job.location).lower())
+            if (job.company, *key) in seen:
+                continue
+            seen.add((job.company, *key))
             by_company.setdefault(job.company, []).append(job)
     candidates = [(company, roles) for company, roles in by_company.items() if len(roles) >= 2]
     if not candidates:
