@@ -133,29 +133,62 @@ def collect_trends(db: Database, settings: Settings) -> dict:
     return stats
 
 
+# Learning v2: weights come from lift, not from a topic's share of the outperformers.
+TREND_BOUNDS = (0.85, 1.2)
+PRIOR_RATE, PRIOR_POSTS = 0.25, 10.0  # about a quarter of niche posts beat their account's median 2x
+SHRINK_POSTS = (10.0, 30.0, 100.0)    # min, default (fewer than 3 topics to compare), max
+MIN_OUTPERFORMERS = 5
+
+
+def _prior_posts(topics: list[tuple[int, int]], base: float) -> float:
+    """Empirical-Bayes prior strength in posts (beta-binomial, method of moments):
+    large when the topics' outperformer rates differ no more than chance would."""
+
+    low, default, high = SHRINK_POSTS
+    total = sum(posts for _, posts in topics)
+    if len(topics) < 3 or total <= 0 or not 0 < base < 1:
+        return default
+    observed = sum(posts * (hits / posts - base) ** 2 for hits, posts in topics) / total
+    chance = base * (1 - base) * len(topics) / total
+    if observed <= chance:
+        return high
+    return max(low, min(high, base * (1 - base) / (observed - chance) - 1))
+
+
 def trend_format_weights(db: Database, days: int = 30) -> dict[str, float]:
-    """Format -> weight (0.75-1.5) from which topics are outperforming in the niche."""
+    """Format -> weight (0.85-1.2): do niche posts on the format's topics outperform more often?
+
+    Over the niche posts of the last ``days``:
+      base = (outperformers + PRIOR_POSTS x PRIOR_RATE) / (posts + PRIOR_POSTS)
+      rate = (outperformers on the format's topics + m x base) / (posts on them + m)
+      weight = rate / base, bounded to TREND_BOUNDS
+    An outperformer beat its own account's median by 2x or more. The shrinkage m (in
+    posts) comes from how much the topics really differ (_prior_posts). Posts with no
+    topic count toward the base only. A format with no tagged posts gets no entry (1.0).
+    """
 
     _ensure_table(db)
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     with db.connect() as conn:
         rows = conn.execute(
-            "SELECT topics FROM trend_posts WHERE ratio >= 2 AND (posted_at IS NULL OR posted_at >= ?)", (since,)
+            "SELECT ratio, topics FROM trend_posts WHERE posted_at IS NULL OR posted_at >= ?", (since,)
         ).fetchall()
-    counts: dict[str, int] = {}
-    for (topics,) in rows:
-        for topic in filter(None, (topics or "").split(",")):
-            counts[topic] = counts.get(topic, 0) + 1
-    if sum(counts.values()) < 5:
+    posts = [(float(ratio or 0) >= 2, set(filter(None, (topics or "").split(",")))) for ratio, topics in rows]
+    if sum(1 for outperformed, topics in posts if outperformed and topics) < MIN_OUTPERFORMERS:
         return {}
-    total = sum(counts.values())
+    base = (sum(outperformed for outperformed, _ in posts) + PRIOR_POSTS * PRIOR_RATE) / (len(posts) + PRIOR_POSTS)
+    by_topic = [[outperformed for outperformed, post_topics in posts if topic in post_topics] for topic in TOPIC_FORMATS]
+    strength = _prior_posts([(sum(tagged), len(tagged)) for tagged in by_topic if tagged], base)
+    low, high = TREND_BOUNDS
     weights: dict[str, float] = {}
-    for topic, count in counts.items():
-        share = count / total
-        for fmt in TOPIC_FORMATS.get(topic, []):
-            weights[fmt] = max(weights.get(fmt, 0.0), share)
-    top = max(weights.values()) or 1
-    return {fmt: round(0.75 + 0.75 * value / top, 3) for fmt, value in weights.items()}
+    for fmt in sorted({fmt for formats in TOPIC_FORMATS.values() for fmt in formats}):
+        topics = {topic for topic, formats in TOPIC_FORMATS.items() if fmt in formats}
+        tagged = [outperformed for outperformed, post_topics in posts if post_topics & topics]
+        if not tagged:
+            continue
+        rate = (sum(tagged) + strength * base) / (len(tagged) + strength)
+        weights[fmt] = round(max(low, min(high, rate / base)), 3)
+    return weights
 
 
 def top_outperformers(db: Database, limit: int = 8, days: int = 14) -> list[dict]:
