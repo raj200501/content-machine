@@ -1,0 +1,384 @@
+"""Optional reel fields Meta refuses are dropped one by one; checks after publishing are best-effort."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+import pytest
+import requests
+
+from app.config import Settings
+from app.publishing.addons import normalize_addon
+from app.publishing.instagram_meta import MAX_COVER_BYTES, InstagramMetaPublisher, MetaAPIError
+
+TOKEN = "tok-SECRET-123"
+POLL, _ = normalize_addon({"type": "poll", "question": "Would you take this offer?", "options": ["Yes", "No"]})
+PROMPT, _ = normalize_addon({"type": "comment_prompt", "prompt": "What would you ask the recruiter?"})
+AUDIO = {"audio_id": "a1", "audio_volume": 15, "video_volume": 100}
+OPTIONAL = ("poll_attachment", "is_comment_prompt_used", "audio_configuration", "audio_name", "cover_url",
+            "thumb_offset", "is_ai_generated")
+
+
+class Reply:
+    def __init__(self, payload: dict | None, status: int = 200) -> None:
+        self._payload = payload
+        self.status_code = status
+        self.text = json.dumps(payload)
+
+    def json(self):
+        return self._payload
+
+
+def meta_error(code: int, message: str, subcode: int | None = None, user_msg: str = "") -> Reply:
+    error: dict = {"type": "OAuthException", "code": code, "message": message}
+    if subcode:
+        error["error_subcode"] = subcode
+    if user_msg:
+        error["error_user_msg"] = user_msg
+    return Reply({"error": error}, 400)
+
+
+class FakeGraph:
+    """Meta's Graph API as far as reel publishing needs it. Records what was sent."""
+
+    def __init__(self, base_url: str, containers=(), publish_reply=None, reads=None) -> None:
+        self.base = base_url + "/"
+        self.container_replies = list(containers)
+        self.publish_reply = publish_reply or {"id": "m1"}
+        self.reads = reads or {}
+        self.sent: list[dict] = []  # container fields, one dict per POST
+        self.calls: list[tuple] = []
+
+    def __call__(self, method, url, timeout, **kwargs):
+        path = url[len(self.base):]
+        self.calls.append((method, path, timeout, kwargs))
+        if method == "POST" and path == "123/media":
+            self.sent.append(dict(kwargs["data"]))
+            return self.container_replies.pop(0) if self.container_replies else Reply({"id": "c1"})
+        if path == "c1":
+            return Reply({"status_code": "FINISHED"})
+        if path == "123/media_publish":
+            return Reply(self.publish_reply)
+        if path in self.reads:
+            reply = self.reads[path]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        raise AssertionError(f"unexpected call {method} {path}")
+
+    def reads_after_publish(self) -> list[str]:
+        paths = [path for _method, path, _timeout, _kw in self.calls]
+        return paths[paths.index("123/media_publish") + 1:]
+
+
+def _publisher(tmp_path: Path, monkeypatch, *, url_mode: bool = True, **graph) -> tuple[InstagramMetaPublisher, FakeGraph]:
+    settings = Settings(
+        dry_run=False, instagram_access_token=TOKEN, instagram_ig_user_id="123",
+        output_dir=tmp_path / "output", assets_dir=tmp_path / "assets", database_path=tmp_path / "db.sqlite",
+        media_staging_dir=tmp_path / "output/published/staged",
+        public_media_base_url="https://media.example.com" if url_mode else "",
+        instagram_upload_mode="url" if url_mode else "resumable",
+        turso_database_url="", turso_auth_token="",
+    )
+    settings.ensure_directories()
+    publisher = InstagramMetaPublisher(settings)
+    fake = FakeGraph(publisher.base_url, **graph)
+    monkeypatch.setattr(publisher.session, "request", fake)
+    monkeypatch.setattr(publisher.session, "post", lambda *a, **k: Reply({"success": True}))
+    return publisher, fake
+
+
+def _files(tmp_path: Path) -> tuple[Path, Path]:
+    video = tmp_path / "reel.mp4"
+    video.write_bytes(b"video" * 20)
+    cover = tmp_path / "cover.jpg"
+    cover.write_bytes(b"\xff\xd8jpeg\xff\xd9")
+    return video, cover
+
+
+def _optional(fields: dict) -> set[str]:
+    return {key for key in OPTIONAL if key in fields}
+
+
+def test_meta_errors_keep_code_and_subcode_without_the_token(tmp_path: Path, monkeypatch) -> None:
+    publisher, _fake = _publisher(tmp_path, monkeypatch)
+    refusal = meta_error(100, "Invalid parameter", subcode=2207103, user_msg="The poll options are too long.")
+    monkeypatch.setattr(publisher.session, "request", lambda *a, **k: refusal)
+
+    with pytest.raises(MetaAPIError) as caught:
+        publisher._request("POST", "123/media", data={"access_token": TOKEN})
+
+    assert caught.value.code == 100 and caught.value.subcode == 2207103
+    assert "(subcode 2207103)" in str(caught.value) and "poll options are too long" in str(caught.value)
+    assert TOKEN not in str(caught.value)
+
+
+def test_a_refused_poll_is_dropped_alone_and_the_caption_goes_back(tmp_path: Path, monkeypatch) -> None:
+    publisher, fake = _publisher(
+        tmp_path, monkeypatch,
+        containers=[meta_error(100, "Invalid parameter", subcode=2207103)],
+        reads={"m1": Reply({"media_audio_type": "MUSIC", "id": "m1"})},
+    )
+    video, cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "Original caption #tag", "1-hook", thumb_offset_ms=300,
+                                    addon=POLL, audio=AUDIO, cover_path=cover)
+
+    first, second = fake.sent
+    assert _optional(first) == {"poll_attachment", "audio_configuration", "cover_url", "thumb_offset", "is_ai_generated"}
+    assert json.loads(first["poll_attachment"]) == {"option_a": "Yes", "option_b": "No"}
+    assert first["caption"] == "Would you take this offer?\n\nOriginal caption #tag"
+    assert first["cover_url"] == "https://media.example.com/reels/1-hook-cover.jpg"
+    assert json.loads(first["audio_configuration"]) == AUDIO
+    assert _optional(second) == {"audio_configuration", "cover_url", "thumb_offset", "is_ai_generated"}
+    assert second["caption"] == "Original caption #tag"
+    assert result["features"] == {"addon": None, "audio_id": "a1", "cover": True, "audio_name": False,
+                                  "dropped": ["addon"], "refused": ["addon"], "audio_verified": True}
+    assert fake.reads_after_publish() == ["m1"]
+
+
+@pytest.mark.parametrize(
+    ("code", "subcode", "message"),
+    [
+        (190, None, "Error validating access token: Session has expired"),
+        (4, None, "Application request limit reached"),
+        (9, 2207042, "You reached the maximum number of posts allowed in 24 hours"),
+        (100, 2207050, "The Instagram account is restricted"),
+    ],
+)
+def test_token_limit_and_account_errors_are_never_retried(tmp_path: Path, monkeypatch, code, subcode, message) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[meta_error(code, message, subcode=subcode)])
+    video, _cover = _files(tmp_path)
+
+    with pytest.raises(MetaAPIError):
+        publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=POLL, audio_name="careerstacked")
+
+    assert len(fake.sent) == 1
+
+
+def test_unnamed_errors_drop_one_guess_then_everything_and_stop_after_two_retries(tmp_path: Path, monkeypatch) -> None:
+    unnamed = meta_error(100, "Invalid parameter")
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[unnamed, unnamed, unnamed])
+    video, cover = _files(tmp_path)
+
+    with pytest.raises(MetaAPIError):
+        publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=PROMPT,
+                               cover_path=cover, audio_name="careerstacked")
+
+    assert len(fake.sent) == 3
+    assert _optional(fake.sent[0]) == {"is_comment_prompt_used", "audio_name", "cover_url", "thumb_offset", "is_ai_generated"}
+    assert _optional(fake.sent[1]) == {"is_comment_prompt_used", "cover_url", "thumb_offset", "is_ai_generated"}
+    assert _optional(fake.sent[2]) == set()  # the last resort, as before: no optional field at all
+
+
+def test_the_least_proven_field_is_the_first_guess(tmp_path: Path, monkeypatch) -> None:
+    publisher, fake = _publisher(
+        tmp_path, monkeypatch, containers=[meta_error(100, "Invalid parameter")],
+        reads={"m1/prompt_response": Reply({"data": []})},
+    )
+    video, cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=PROMPT,
+                                    cover_path=cover, audio_name="careerstacked")
+
+    assert result["features"] == {"addon": "comment_prompt", "audio_id": None, "cover": True, "audio_name": False,
+                                  "dropped": ["audio_name"], "refused": ["audio_name"], "addon_verified": True}
+    assert fake.reads_after_publish() == ["m1/prompt_response"]
+
+
+def test_a_last_resort_drop_blames_no_single_field(tmp_path: Path, monkeypatch) -> None:
+    unnamed = meta_error(100, "Invalid parameter")
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[unnamed, unnamed])
+    video, cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=POLL,
+                                    cover_path=cover, audio_name="careerstacked")
+
+    assert len(fake.sent) == 3 and _optional(fake.sent[2]) == set()
+    assert result["features"] == {"addon": None, "audio_id": None, "cover": False, "audio_name": False,
+                                  "dropped": ["audio_name", "thumb_offset", "ai_label", "cover", "addon"],
+                                  "refused": ["audio_name"]}
+
+
+@pytest.mark.parametrize(
+    ("error", "gone"),
+    [
+        (meta_error(100, "Invalid parameter", subcode=2207057), "thumb_offset"),
+        (meta_error(100, "Invalid parameter", subcode=2207004), "cover_url"),
+        (meta_error(100, "Invalid parameter: audio_configuration"), "audio_configuration"),
+        (meta_error(100, "Invalid parameter", user_msg="The poll could not be created."), "poll_attachment"),
+        (meta_error(100, "Media download has failed: https://media.example.com/reels/1-hook-cover.jpg",
+                    subcode=2207052), "cover_url"),
+    ],
+)
+def test_an_error_that_names_a_field_drops_only_that_field(tmp_path: Path, monkeypatch, error, gone) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[error],
+                                 reads={"m1": Reply({"media_audio_type": "MUSIC"}),
+                                        "m1/poll_attachment": Reply({"poll_attachment": {"option_a": "Yes"}})})
+    video, cover = _files(tmp_path)
+
+    publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=POLL, audio=AUDIO, cover_path=cover)
+
+    assert len(fake.sent) == 2
+    assert _optional(fake.sent[0]) - _optional(fake.sent[1]) == {gone}
+
+
+def test_audio_name_is_sent_only_without_an_instagram_track_and_dropped_alone(tmp_path: Path, monkeypatch) -> None:
+    refusal = meta_error(100, "Invalid parameter", user_msg="audio_name can only be set once")
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[refusal])
+    video, _cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, audio_name="careerstacked • CS career tips")
+
+    assert fake.sent[0]["audio_name"] == "careerstacked • CS career tips"
+    assert _optional(fake.sent[1]) == {"thumb_offset", "is_ai_generated"}
+    assert result["features"]["dropped"] == ["audio_name"]
+
+
+def test_the_resumable_path_drops_only_the_refused_field(tmp_path: Path, monkeypatch) -> None:
+    refusal = meta_error(100, "Invalid parameter", user_msg="The audio could not be attached to this reel.")
+    publisher, fake = _publisher(
+        tmp_path, monkeypatch, url_mode=False,
+        containers=[refusal, Reply({"id": "c1", "uri": "https://rupload.facebook.com/ig-api-upload/v24.0/c1"})],
+        reads={"m1/prompt_response": Reply({"data": []})},
+    )
+    uploads = []
+    monkeypatch.setattr(publisher.session, "post", lambda url, **k: uploads.append(url) or Reply({"success": True}))
+    video, cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=PROMPT, audio=AUDIO,
+                                    cover_path=cover)
+
+    first, second = fake.sent
+    assert first["upload_type"] == second["upload_type"] == "resumable"
+    assert _optional(first) == {"is_comment_prompt_used", "audio_configuration", "thumb_offset", "is_ai_generated"}
+    assert _optional(second) == {"is_comment_prompt_used", "thumb_offset", "is_ai_generated"}  # no cover without a URL
+    assert second["caption"] == "What would you ask the recruiter?\n\ncaption"
+    assert uploads == ["https://rupload.facebook.com/ig-api-upload/v24.0/c1"]
+    assert result["upload"] == "resumable"
+    assert result["features"] == {"addon": "comment_prompt", "audio_id": None, "cover": False, "audio_name": False,
+                                  "dropped": ["audio"], "refused": ["audio"], "addon_verified": True}
+
+
+@pytest.mark.parametrize(("name", "size"), [("cover.png", 10), ("cover.jpg", 0), ("gone.jpg", None),
+                                           ("big.jpg", MAX_COVER_BYTES + 1)])
+def test_unusable_covers_keep_the_thumb_offset_frame(tmp_path: Path, monkeypatch, name, size) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch)
+    video, _cover = _files(tmp_path)
+    cover = tmp_path / name
+    if size is not None:
+        cover.write_bytes(b"x" * size)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, cover_path=cover)
+
+    assert "cover_url" not in fake.sent[0] and fake.sent[0]["thumb_offset"] == "300"
+    assert result["features"]["cover"] is False
+
+
+def test_the_staged_cover_is_cleaned_up_after_publishing(tmp_path: Path, monkeypatch) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch)
+    video, cover = _files(tmp_path)
+
+    publisher.publish_reel(video, "caption", "1-hook", cover_path=cover)
+
+    assert fake.sent[0]["cover_url"].endswith("/reels/1-hook-cover.jpg")
+    assert not (publisher.settings.media_staging_dir / "reels" / "1-hook-cover.jpg").exists()
+    assert cover.exists()  # the render's own file stays
+
+
+def test_meta_reporting_a_failed_add_on_counts_as_not_attached(tmp_path: Path, monkeypatch) -> None:
+    publisher, fake = _publisher(
+        tmp_path, monkeypatch,
+        publish_reply={"id": "m1", "caption_add_on_attachment_status": "POLL_CREATION_FAILURE"},
+        reads={"m1": Reply({"media_audio_type": "ORIGINAL_SOUND"})},
+    )
+    video, _cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", addon=POLL, audio=AUDIO)
+
+    assert result["caption_add_on_attachment_status"] == "POLL_CREATION_FAILURE"
+    assert result["features"]["addon"] == "poll"
+    assert result["features"]["addon_verified"] is False and result["features"]["audio_verified"] is False
+    assert fake.reads_after_publish() == ["m1"]  # Meta already said so; no poll read
+
+
+@pytest.mark.parametrize(
+    ("addon", "reads", "expected"),
+    [
+        (POLL, {"m1/poll_attachment": Reply({"poll_attachment": {"option_a": "Yes", "total_votes": 0}})}, True),
+        (POLL, {"m1/poll_attachment": Reply({"poll_attachment": None})}, False),
+        (POLL, {"m1/poll_attachment": Reply({"error": {"code": 1}}, 500)}, None),
+        (POLL, {"m1/poll_attachment": requests.Timeout("slow")}, None),
+        (PROMPT, {"m1/prompt_response": Reply({"data": []})}, True),
+        (PROMPT, {"m1/prompt_response": Reply({"data": None})}, False),
+        (PROMPT, {"m1/prompt_response": Reply({"error": {"code": 10}}, 400)}, None),
+    ],
+)
+def test_add_on_read_back(tmp_path: Path, monkeypatch, addon, reads, expected) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch, reads=reads)
+
+    checks = publisher.verify_features("m1", {"addon": addon["type"], "audio_id": None}, {"id": "m1"})
+
+    assert checks == {"addon_verified": expected}
+    (method, path, timeout, kwargs), = fake.calls
+    assert method == "GET" and timeout <= 4
+    if addon is PROMPT:
+        assert kwargs["params"]["fields"] == "id"  # never commenters' names or text
+
+
+@pytest.mark.parametrize(("audio_type", "expected"), [("MUSIC", True), ("ORIGINAL_SOUND", False), (None, None)])
+def test_music_read_back(tmp_path: Path, monkeypatch, audio_type, expected) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch, reads={"m1": Reply({"media_audio_type": audio_type, "id": "m1"})})
+
+    checks = publisher.verify_features("m1", {"addon": None, "audio_id": "a1"}, {"id": "m1"})
+
+    assert checks == {"audio_verified": expected}
+    assert fake.calls[0][3]["params"]["fields"] == "media_audio_type"
+
+
+def test_failed_checks_never_fail_the_post_and_never_log_the_token(tmp_path: Path, monkeypatch, caplog) -> None:
+    leaky = requests.ConnectionError(f"https://graph.facebook.com/v24.0/m1?access_token={TOKEN}")
+    publisher, fake = _publisher(
+        tmp_path, monkeypatch,
+        containers=[meta_error(100, "Invalid parameter", subcode=2207103)],
+        reads={"m1": leaky},
+    )
+    video, _cover = _files(tmp_path)
+    caplog.set_level(logging.DEBUG)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", addon=POLL, audio=AUDIO)
+
+    assert result["instagram_media_id"] == "m1"
+    assert result["features"]["audio_verified"] is None
+    assert TOKEN not in caplog.text and "Would you take this offer" not in caplog.text
+    assert "subcode 2207103" in caplog.text
+
+
+def test_trending_music_reads_the_list_once_with_a_short_timeout(tmp_path: Path, monkeypatch) -> None:
+    tracks = [{"audio_id": "1", "title": "Run", "display_artist": "X", "duration_in_ms": 90000}, "junk"]
+    publisher, fake = _publisher(tmp_path, monkeypatch, reads={"ig_audio": Reply({"audio": tracks})})
+
+    assert publisher.trending_music() == tracks[:1]
+    (method, path, timeout, kwargs), = fake.calls
+    assert (method, path, timeout) == ("GET", "ig_audio", 10)
+    assert kwargs["params"] == {"audio_type": "music", "user_id": "123", "access_token": TOKEN}
+
+    fake.reads["ig_audio"] = Reply({"error": {"code": 10, "message": "no permission"}}, 400)
+    assert publisher.trending_music() is None
+    fake.reads["ig_audio"] = requests.ConnectionError("down")
+    assert publisher.trending_music() is None
+
+
+def test_dry_run_makes_no_network_calls(tmp_path: Path, monkeypatch) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch)
+    publisher.settings.dry_run = True
+    video, cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=POLL, audio=AUDIO, cover_path=cover)
+
+    assert fake.calls == []
+    assert result["mode"] == "dry_run"
+    assert result["features"] == {"addon": "poll", "audio_id": "a1", "cover": True, "audio_name": False,
+                                  "dropped": [], "refused": []}

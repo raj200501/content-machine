@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import time
 from pathlib import Path
@@ -12,6 +13,7 @@ from urllib.parse import quote
 import requests
 
 from app.config import Settings
+from app.publishing.addons import addon_params, caption_for_addon
 from app.retry_utils import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 from app.utils import ensure_directory, slugify
 
@@ -26,13 +28,68 @@ def _load_boto3():
 
 LOG = logging.getLogger(__name__)
 
+# Optional reel container features. When Meta refuses one, the container is retried
+# without just that feature (at most twice); thumb_offset, the AI label and the
+# cover are kept whenever possible.
+MAX_FEATURE_RETRIES = 2
+# When Meta's error does not say which field it refused, the first retry leaves out one
+# field, the least proven first (Meta names refused add-ons and covers itself, with
+# their own error subcodes); the last retry leaves out every optional field, as before.
+GUESS_ORDER = ("audio_name", "audio", "cover", "addon")
+ADDON_SUBCODES = range(2207101, 2207108)  # Caption add-ons guide, "Error codes"
+FEATURE_SUBCODES = {2207057: "thumb_offset", 2207004: "cover", 2207005: "cover", 2207009: "cover"}
+FEATURE_WORDS = (
+    (re.compile(r"audio_name"), "audio_name"),
+    (re.compile(r"audio_configuration|audio_id|audio_volume|video_volume|\baudio"), "audio"),
+    (re.compile(r"\bpoll|comment_prompt|\bprompt\b|add-on|add_on"), "addon"),
+    (re.compile(r"\bcover"), "cover"),
+    (re.compile(r"\bthumb"), "thumb_offset"),
+    (re.compile(r"\btrial"), "trial"),
+    (re.compile(r"ai_generated"), "ai_label"),
+)
+# Auth, throttling, the daily limit, a restricted account or a spam block: dropping a
+# field cannot help, so these are never retried.
+NO_RETRY_CODES = {4, 17, 32, 190, 613}
+NO_RETRY_SUBCODES = {2207042, 2207050, 2207051}
+CHECK_TIMEOUT_SECONDS = 4  # each post-publish check; they never hold a post up for long
+AUDIO_LIST_TIMEOUT_SECONDS = 10
+MAX_COVER_BYTES = 8 * 1024 * 1024
+
 
 class MetaAPIError(RuntimeError):
     """A non-retryable 4xx response from the Graph API."""
 
-    def __init__(self, message: str, code: int | None = None) -> None:
+    def __init__(self, message: str, code: int | None = None, subcode: int | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.subcode = subcode
+
+
+def _never_retry(exc: MetaAPIError) -> bool:
+    return exc.code in NO_RETRY_CODES or exc.subcode in NO_RETRY_SUBCODES or " 190" in str(exc)
+
+
+def _features_to_drop(exc: MetaAPIError, features: dict[str, dict[str, str]], first_retry: bool) -> list[str]:
+    """The optional feature Meta refused, from the error's subcode or wording.
+
+    When the error names none: one guess first (GUESS_ORDER), then everything optional.
+    """
+
+    by_code = "addon" if exc.subcode in ADDON_SUBCODES else FEATURE_SUBCODES.get(exc.subcode or 0)
+    if by_code in features:
+        return [by_code]
+    text = str(exc).lower()
+    cover_url = (features.get("cover") or {}).get("cover_url", "")
+    if exc.subcode == 2207052 and cover_url and cover_url.rsplit("/", 1)[-1].lower() in text:
+        return ["cover"]  # "media could not be fetched" names the URL it could not fetch
+    for pattern, name in FEATURE_WORDS:
+        if name in features and pattern.search(text):
+            return [name]
+    if first_retry:
+        for name in GUESS_ORDER:
+            if name in features:
+                return [name]
+    return list(features)
 
 
 def _safe_request_error(exc: requests.RequestException, path: str) -> requests.RequestException:
@@ -114,15 +171,23 @@ class InstagramMetaPublisher:
             raise _safe_request_error(exc, path) from None
         if response.status_code >= 400:
             # Surface Meta's error message (never the token) instead of a bare HTTP code.
-            code = None
+            code = subcode = None
             try:
                 error = response.json().get("error", {})
                 detail = f"{error.get('type', '')} {error.get('code', '')}: {error.get('message', '')}".strip()
                 code = int(error["code"]) if str(error.get("code", "")).isdigit() else None
+                subcode = int(error["error_subcode"]) if str(error.get("error_subcode", "")).isdigit() else None
+                if subcode:
+                    detail += f" (subcode {subcode})"
+                user_message = str(error.get("error_user_msg") or "").strip()
+                if user_message and user_message not in detail:
+                    detail += f" {user_message[:200]}"
             except (ValueError, AttributeError):
                 detail = response.text[:300]
             if response.status_code < 500:
-                raise MetaAPIError(f"Meta API {response.status_code} on {path.split('?')[0]}: {detail}", code=code)
+                raise MetaAPIError(
+                    f"Meta API {response.status_code} on {path.split('?')[0]}: {detail}", code=code, subcode=subcode
+                )
             # Retried by the decorator; the message leaves out the URL (it holds the token).
             raise requests.HTTPError(f"Meta API {response.status_code} on {path.split('?')[0]}: {detail}"[:400])
         return response.json()
@@ -255,6 +320,62 @@ class InstagramMetaPublisher:
         followers = self.followers_count()
         return followers is not None and followers >= self.settings.trial_reels_min_followers
 
+    def _base_features(self, thumb_offset_ms: int | None, trial: bool) -> dict[str, dict[str, str]]:
+        features: dict[str, dict[str, str]] = {}
+        if thumb_offset_ms is not None:
+            # Cover frame: the moment the hook is fully on screen.
+            features["thumb_offset"] = {"thumb_offset": str(int(thumb_offset_ms))}
+        if self.settings.label_ai_generated:
+            # The voice is synthetic; Meta asks for realistic synthetic audio to be disclosed.
+            features["ai_label"] = {"is_ai_generated": "true"}
+        if trial:
+            # Shown to non-followers first; shared to followers automatically if it performs.
+            features["trial"] = {"trial_params": json.dumps({"graduation_strategy": "SS_PERFORMANCE"})}
+        return features
+
+    def _open_container(
+        self, payload: dict[str, str], features: dict[str, dict[str, str]], label: str
+    ) -> tuple[dict, dict[str, dict[str, str]], list[str], list[str]]:
+        """POST a reel container with its optional features.
+
+        When Meta refuses one, the container is retried without just that feature (at
+        most MAX_FEATURE_RETRIES times), so an optional field never blocks the post.
+        A feature's fields may override the payload (an add-on brings its caption).
+        Returns (Meta's reply, the features it accepted, every feature dropped, and
+        those dropped on their own: the field Meta named, or the one guess).
+        """
+
+        token, ig_user_id = self.publish_credentials()
+        features = dict(features)
+        dropped: list[str] = []
+        refused: list[str] = []
+        for retry_number in range(MAX_FEATURE_RETRIES + 1):
+            fields = {key: value for group in features.values() for key, value in group.items()}
+            try:
+                data = self._request("POST", f"{ig_user_id}/media", data={**payload, **fields, "access_token": token})
+                return data, features, dropped, refused
+            except MetaAPIError as exc:
+                if not features or retry_number == MAX_FEATURE_RETRIES or _never_retry(exc):
+                    raise
+                names = _features_to_drop(exc, features, first_retry=retry_number == 0)
+                LOG.warning(
+                    "%s container refused (code %s, subcode %s); retrying without %s",
+                    label, exc.code, exc.subcode, ", ".join(names),
+                )
+                for name in names:
+                    features.pop(name, None)
+                dropped.extend(names)
+                if len(names) == 1:
+                    refused.extend(names)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _upload_uri(self, data: dict) -> tuple[str, str]:
+        container_id = str(data["id"])
+        uri = str(data.get("uri") or "")
+        if not uri.startswith("https://rupload.facebook.com/"):
+            uri = f"https://rupload.facebook.com/ig-api-upload/{self.settings.meta_graph_api_version}/{container_id}"
+        return container_id, uri
+
     def create_media_container(
         self,
         video_url: str,
@@ -262,32 +383,8 @@ class InstagramMetaPublisher:
         thumb_offset_ms: int | None = None,
         trial: bool = False,
     ) -> str:
-        payload = {
-            "media_type": "REELS",
-            "video_url": video_url,
-            "caption": caption,
-            "share_to_feed": "true",
-        }
-        optional: dict[str, str] = {}
-        if thumb_offset_ms is not None:
-            # Cover frame: the moment the hook is fully on screen.
-            optional["thumb_offset"] = str(int(thumb_offset_ms))
-        if self.settings.label_ai_generated:
-            # The voice is synthetic; Meta asks for realistic synthetic audio to be disclosed.
-            optional["is_ai_generated"] = "true"
-        if trial:
-            # Shown to non-followers first; shared to followers automatically if it performs.
-            optional["trial_params"] = json.dumps({"graduation_strategy": "SS_PERFORMANCE"})
-        token, ig_user_id = self.publish_credentials()
-        try:
-            data = self._request("POST", f"{ig_user_id}/media", data={**payload, **optional, "access_token": token})
-        except MetaAPIError as exc:
-            if not optional or " 190" in str(exc):
-                raise
-            # An optional field was rejected (or the account is not eligible for
-            # it); never let that block the post.
-            LOG.warning("Container rejected with optional fields %s (%s); retrying without them", sorted(optional), exc)
-            data = self._request("POST", f"{ig_user_id}/media", data={**payload, "access_token": token})
+        payload = {"media_type": "REELS", "video_url": video_url, "caption": caption, "share_to_feed": "true"}
+        data = self._open_container(payload, self._base_features(thumb_offset_ms, trial), "Reel")[0]
         return str(data["id"])
 
     def create_resumable_container(
@@ -301,27 +398,11 @@ class InstagramMetaPublisher:
         for resumable reels, so anything rejected is dropped rather than blocking.
         """
 
+        # trial_params is not among the fields Meta documents for resumable uploads,
+        # so trials stay on the URL path.
         payload = {"media_type": "REELS", "upload_type": "resumable", "caption": caption}
-        optional: dict[str, str] = {}
-        if thumb_offset_ms is not None:
-            optional["thumb_offset"] = str(int(thumb_offset_ms))
-        if self.settings.label_ai_generated:
-            optional["is_ai_generated"] = "true"
-        # trial_params is not among the fields Meta documents for resumable uploads, and
-        # a rejection would also drop the AI label, so trials stay on the URL path.
-        token, ig_user_id = self.publish_credentials()
-        try:
-            data = self._request("POST", f"{ig_user_id}/media", data={**payload, **optional, "access_token": token})
-        except MetaAPIError as exc:
-            if not optional or " 190" in str(exc):
-                raise
-            LOG.warning("Resumable container rejected with optional fields %s (%s); retrying without them", sorted(optional), exc)
-            data = self._request("POST", f"{ig_user_id}/media", data={**payload, "access_token": token})
-        container_id = str(data["id"])
-        uri = str(data.get("uri") or "")
-        if not uri.startswith("https://rupload.facebook.com/"):
-            uri = f"https://rupload.facebook.com/ig-api-upload/{self.settings.meta_graph_api_version}/{container_id}"
-        return container_id, uri
+        data = self._open_container(payload, self._base_features(thumb_offset_ms, False), "Resumable reel")[0]
+        return self._upload_uri(data)
 
     def _uploaded_bytes(self, container_id: str) -> int:
         token, _ = self.publish_credentials()
@@ -421,9 +502,13 @@ class InstagramMetaPublisher:
             time.sleep(interval_seconds)
         raise TimeoutError(f"Timed out waiting for Meta media container {creation_id}")
 
-    def publish_container(self, creation_id: str) -> str:
+    def publish_container_response(self, creation_id: str) -> dict:
+        """Publish a container; Meta's whole reply. Besides the media ``id`` it may report
+        a partial success: ``config_issue`` (e.g. CAPTION_NOT_ATTACHED) or
+        ``caption_add_on_attachment_status`` (POLL_CREATION_FAILURE, PROMPT_CREATION_FAILURE)."""
+
         token, ig_user_id = self.publish_credentials()
-        data = self._request(
+        return self._request(
             "POST",
             f"{ig_user_id}/media_publish",
             data={
@@ -431,7 +516,71 @@ class InstagramMetaPublisher:
                 "access_token": token,
             },
         )
-        return str(data["id"])
+
+    def publish_container(self, creation_id: str) -> str:
+        return str(self.publish_container_response(creation_id)["id"])
+
+    def _read_once(self, path: str, label: str, timeout: float = CHECK_TIMEOUT_SECONDS, **params: str) -> dict | None:
+        """One short GET without retries, for best-effort reads. Never raises.
+
+        Logs only the error type or HTTP status: the request URL carries the token.
+        """
+
+        try:
+            token, _ = self.publish_credentials()
+            response = self.session.request(
+                "GET", f"{self.base_url}/{path}", params={**params, "access_token": token}, timeout=timeout
+            )
+            if response.status_code >= 400:
+                LOG.info("Meta read %s: HTTP %s", label, response.status_code)
+                return None
+            data = response.json()
+        except Exception as exc:
+            LOG.info("Meta read %s skipped (%s)", label, type(exc).__name__)
+            return None
+        return data if isinstance(data, dict) else None
+
+    def trending_music(self) -> list[dict] | None:
+        """Trending music from the Audio API, called as scripts/probe_publishing.py does.
+
+        None when the list could not be read (one try, short timeout)."""
+
+        try:
+            _token, ig_user_id = self.publish_credentials()
+        except Exception as exc:
+            LOG.info("Meta read ig_audio skipped (%s)", type(exc).__name__)
+            return None
+        data = self._read_once(
+            "ig_audio", "ig_audio", timeout=AUDIO_LIST_TIMEOUT_SECONDS, audio_type="music", user_id=ig_user_id
+        )
+        if data is None:
+            return None
+        tracks = data.get("audio") or data.get("data") or []
+        return [track for track in tracks if isinstance(track, dict)] if isinstance(tracks, list) else []
+
+    def verify_features(self, media_id: str, features: dict, publish_reply: dict) -> dict:
+        """Read back whether the add-on and the Instagram track really attached.
+
+        At most two short reads; a check that cannot run gives None (unknown).
+        """
+
+        checks: dict = {}
+        addon = features.get("addon")
+        if addon:
+            if publish_reply.get("caption_add_on_attachment_status") or publish_reply.get("config_issue") == "CAPTION_NOT_ATTACHED":
+                checks["addon_verified"] = False  # Meta already said it did not attach
+            elif addon == "poll":
+                data = self._read_once(f"{media_id}/poll_attachment", "poll_attachment")
+                checks["addon_verified"] = None if data is None or "poll_attachment" not in data else bool(data["poll_attachment"])
+            else:
+                # fields=id: comment ids only, never commenters' names or text.
+                data = self._read_once(f"{media_id}/prompt_response", "prompt_response", fields="id", limit="1")
+                checks["addon_verified"] = None if data is None or "data" not in data else data["data"] is not None
+        if features.get("audio_id"):
+            data = self._read_once(media_id, "media_audio_type", fields="media_audio_type") or {}
+            kind = str(data.get("media_audio_type") or "").upper()
+            checks["audio_verified"] = True if kind == "MUSIC" else False if kind == "ORIGINAL_SOUND" else None
+        return checks
 
     def publish_carousel(self, slide_paths: list[Path], caption: str, slug: str) -> dict:
         """Publish an image carousel (2-10 JPEG slides)."""
@@ -484,6 +633,21 @@ class InstagramMetaPublisher:
                 result["cleanup_error"] = str(exc)
         return result
 
+    def _stage_cover(self, cover_path: Path | None, slug: str) -> tuple[Path, str, str] | None:
+        """Stage the designed cover where Meta can fetch it. Only with a public media URL
+        (tunnel); direct uploads keep the thumb_offset frame."""
+
+        if not cover_path or not self.settings.public_media_base_url:
+            return None
+        try:
+            path = Path(cover_path)
+            if path.suffix.lower() not in {".jpg", ".jpeg"} or not 0 < path.stat().st_size <= MAX_COVER_BYTES:
+                return None
+            return self.stage_media(path, f"{slug}-cover")
+        except Exception as exc:
+            LOG.info("Cover not staged (%s); the thumb_offset frame stays the cover", type(exc).__name__)
+            return None
+
     def publish_reel(
         self,
         render_path: Path,
@@ -491,8 +655,31 @@ class InstagramMetaPublisher:
         slug: str,
         thumb_offset_ms: int | None = None,
         category: str | None = None,
+        *,
+        addon: dict | None = None,
+        audio: dict | None = None,
+        cover_path: Path | None = None,
+        audio_name: str = "",
     ) -> dict:
+        """Publish one reel.
+
+        Optional extras: a normalized caption add-on (app/publishing/addons.py), an
+        Instagram track (``audio``: audio_id, audio_volume, video_volume), a cover
+        image and a name for the reel's original audio. Each is dropped on its own if
+        Meta refuses it. ``result["features"]`` records what was applied and verified.
+        """
+
         staged_path, media_url, object_key = self.stage_media(render_path, slug)
+        cover = self._stage_cover(cover_path, slug)
+        features: dict[str, dict[str, str]] = {}
+        if cover:
+            features["cover"] = {"cover_url": cover[1]}  # Meta uses it instead of thumb_offset
+        if addon:
+            features["addon"] = {**addon_params(addon), "caption": caption_for_addon(caption, addon)}
+        if audio:
+            features["audio"] = {"audio_configuration": json.dumps(audio)}
+        elif audio_name:
+            features["audio_name"] = {"audio_name": audio_name}
         if self.settings.dry_run:
             return {
                 "mode": "dry_run",
@@ -501,19 +688,30 @@ class InstagramMetaPublisher:
                 "storage_key": object_key,
                 "creation_id": f"dryrun_creation_{slugify(slug)}",
                 "instagram_media_id": f"dryrun_media_{slugify(slug)}",
+                "features": self._applied(features, [], [], audio, addon),
             }
 
         trial = self.use_trial_reel(category)
         upload = "url"
         if media_url:
-            creation_id = self.create_media_container(media_url, caption, thumb_offset_ms, trial=trial)
+            payload = {"media_type": "REELS", "video_url": media_url, "caption": caption, "share_to_feed": "true"}
+            data, accepted, dropped, refused = self._open_container(
+                payload, {**self._base_features(thumb_offset_ms, trial), **features}, "Reel"
+            )
+            creation_id = str(data["id"])
         else:
             upload = "resumable"
             trial = False  # see create_resumable_container
-            creation_id, upload_uri = self.create_resumable_container(caption, thumb_offset_ms)
+            payload = {"media_type": "REELS", "upload_type": "resumable", "caption": caption}
+            data, accepted, dropped, refused = self._open_container(
+                payload, {**self._base_features(thumb_offset_ms, False), **features}, "Resumable reel"
+            )
+            creation_id, upload_uri = self._upload_uri(data)
             self.upload_video_bytes(creation_id, upload_uri, staged_path)
         container_status = self.poll_until_ready(creation_id)
-        media_id = self.publish_container(creation_id)
+        reply = self.publish_container_response(creation_id)
+        media_id = str(reply["id"])
+        applied = self._applied(accepted, dropped, refused, audio, addon)
         result = {
             "mode": "live",
             "staged_path": str(staged_path),
@@ -524,9 +722,31 @@ class InstagramMetaPublisher:
             "trial_reel": trial,
             "upload": upload,
             "instagram_media_id": media_id,
+            "features": applied,
         }
+        for field in ("config_issue", "caption_add_on_attachment_status"):
+            if reply.get(field):
+                result[field] = str(reply[field])  # published, but Meta dropped part of it
         try:
-            self.cleanup_staged_media(staged_path, object_key)
-        except Exception as exc:  # pragma: no cover - cleanup should not void successful publish.
-            result["cleanup_error"] = str(exc)
+            applied.update(self.verify_features(media_id, applied, reply))
+        except Exception as exc:  # pragma: no cover - checks are best-effort by design
+            LOG.info("Feature checks skipped (%s)", type(exc).__name__)
+        for staged in [(staged_path, object_key)] + ([(cover[0], cover[2])] if cover else []):
+            try:
+                self.cleanup_staged_media(*staged)
+            except Exception as exc:  # pragma: no cover - cleanup should not void successful publish.
+                result["cleanup_error"] = str(exc)
         return result
+
+    @staticmethod
+    def _applied(accepted: dict, dropped: list[str], refused: list[str], audio: dict | None, addon: dict | None) -> dict:
+        """The record of optional features: what the container carried and what Meta refused."""
+
+        return {
+            "addon": addon["type"] if addon and "addon" in accepted else None,
+            "audio_id": str(audio["audio_id"]) if audio and "audio" in accepted else None,
+            "cover": "cover" in accepted,
+            "audio_name": "audio_name" in accepted,
+            "dropped": list(dropped),
+            "refused": list(refused),
+        }
