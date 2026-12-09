@@ -1316,10 +1316,17 @@ def _sheet_layout(weak: str) -> tuple[list[str], int]:
 
 
 def _resume_sheet(spec: dict, stage: str, u: float) -> tuple[Image.Image, dict]:
-    """An example resume (not anyone's): name line, section, role, the bullet."""
+    """An example resume (not anyone's): name line, section, role, the bullet.
+    The returned tile is cached and shared: composite it, never draw on it."""
 
-    weak_lines, bullet_bottom = _sheet_layout(str(spec.get("weak", "")))
     strong = str(spec.get("strong", ""))
+    reveal = len(strong) if stage != "strong" else int(len(strong) * clamp((u - 0.35) / 1.4))
+    return _resume_sheet_tile(str(spec.get("weak", "")), strong, stage, reveal)
+
+
+@lru_cache(maxsize=96)
+def _resume_sheet_tile(weak: str, strong: str, stage: str, reveal: int) -> tuple[Image.Image, dict]:
+    weak_lines, bullet_bottom = _sheet_layout(weak)
     strong_face = face("inter", 46, 700)
     strong_lines = wrap(strong, strong_face, 620) if stage in {"strong", "why", "cta"} else []
     height = max(560, bullet_bottom + 40 + (len(strong_lines) * 62 + 70 if strong_lines else 110))
@@ -1343,7 +1350,6 @@ def _resume_sheet(spec: dict, stage: str, u: float) -> tuple[Image.Image, dict]:
             "height": height, "bullet_bottom": bullet_bottom}
     y = bullet_bottom + 36
     if strong_lines:
-        reveal = len(strong) if stage != "strong" else int(len(strong) * clamp((u - 0.35) / 1.4))
         typed = strong[:reveal]
         shown_lines = wrap(typed, strong_face, 620) if typed else []
         for index, text in enumerate(shown_lines):
