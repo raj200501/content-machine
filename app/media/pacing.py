@@ -1,0 +1,223 @@
+"""Re-time a one-take voiceover into the reel's rhythm.
+
+Gemini reads the whole script in one take, with its own pauses (and, on some
+models, the style note read aloud first). Once the aligner has found every
+line, the take is cut into lines at the nearest silence, long silences inside
+a line are shortened, the gaps between lines are rebuilt from the scene plan,
+and a slow read is sped up a little (pitch-preserving, at most 12%) so the reel
+moves at a creator's pace. The result has exactly the structure of the Kokoro
+path: one slot per line, each starting where the previous one ends.
+"""
+
+from __future__ import annotations
+
+import logging
+import subprocess
+from dataclasses import dataclass
+
+import numpy as np
+
+from app.media.align import Alignment
+
+LOG = logging.getLogger(__name__)
+
+SAMPLE_RATE = 24000
+FRAME = 0.01  # seconds per energy frame
+QUIET_BELOW_LOUD_DB = 32.0  # quieter than the take's loud speech by this much = silence
+LEAD_IN = 0.04  # kept before each line's first sound
+TAIL = 0.06  # kept after each line's last sound
+MAX_REACH = 0.35  # how far past the recognizer's word edges a cut may move
+LONG_SILENCE = 0.25  # silences inside a line longer than this ...
+SHORT_SILENCE = 0.18  # ... are shortened to this
+FADE = 0.008
+MAX_STRETCH = 1.12
+# Default gaps between lines (seconds), unless a scene sets pause_after.
+GAP_AFTER_HOOK = 0.16
+GAP_BETWEEN = 0.10
+GAP_BEFORE_REVEAL = 0.30
+GAP_AFTER_LAST = 0.45
+MAX_GAP = 1.5
+
+
+@dataclass
+class Retimed:
+    samples: np.ndarray
+    lines: list[tuple[float, float, float, list[tuple[float, float]]]]  # start, end, speech_end, word spans
+    speech_seconds: float  # spoken time of the lines, before any speed-up
+    wpm_before: float  # words per minute over speech + gaps, before any speed-up
+    stretch: float
+
+
+def line_gaps(scenes: list[dict], count: int) -> list[float]:
+    """Silence after each line: a scene's pause_after, else the defaults."""
+
+    gaps = []
+    for index in range(count):
+        scene = scenes[index] if index < len(scenes) else {}
+        following = scenes[index + 1] if index + 1 < len(scenes) else {}
+        gap = None
+        if scene.get("pause_after") is not None:
+            try:
+                gap = float(scene["pause_after"])
+            except (TypeError, ValueError):
+                gap = None
+        if gap is None:
+            if index == count - 1:
+                gap = GAP_AFTER_LAST
+            elif following.get("role") == "reveal":
+                gap = GAP_BEFORE_REVEAL
+            elif index == 0:
+                gap = GAP_AFTER_HOOK
+            else:
+                gap = GAP_BETWEEN
+        gaps.append(min(max(gap, 0.0), MAX_GAP))
+    return gaps
+
+
+def _energy(samples: np.ndarray) -> np.ndarray:
+    hop = int(FRAME * SAMPLE_RATE)
+    count = samples.size // hop
+    frames = samples[: count * hop].reshape(count, hop)
+    return np.sqrt((frames**2).mean(axis=1) + 1e-12)
+
+
+def _cut(energy: np.ndarray, quiet: float, start: float, end: float, low: float, high: float) -> tuple[float, float]:
+    """Move a line's edges out to the nearest silence, never past low/high."""
+
+    lo = max(int(max(low, start - MAX_REACH) / FRAME), 0)
+    hi = min(int(min(high, end + MAX_REACH) / FRAME), energy.size)
+    a = min(max(int(start / FRAME), lo), hi)
+    b = max(min(int(end / FRAME), hi), a)
+    while a > lo and energy[a - 1] > quiet:
+        a -= 1
+    while b < hi and energy[b] > quiet:
+        b += 1
+    # Trim silence the recognizer included at the edges.
+    while a < b and energy[a] <= quiet:
+        a += 1
+    while b > a and energy[b - 1] <= quiet:
+        b -= 1
+    if b <= a:  # nothing loud found: keep the recognizer's span
+        return max(start, low), min(end, high)
+    return max(a * FRAME - LEAD_IN, low), min(b * FRAME + TAIL, high)
+
+
+def _compress(segment: np.ndarray, quiet: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Shorten long silences inside a line; returns audio and a time map (source -> output)."""
+
+    energy = _energy(segment)
+    keep = np.ones(segment.size, dtype=bool)
+    frames = energy <= quiet
+    index = 0
+    while index < frames.size:
+        if not frames[index]:
+            index += 1
+            continue
+        run_end = index
+        while run_end < frames.size and frames[run_end]:
+            run_end += 1
+        length = (run_end - index) * FRAME
+        if length > LONG_SILENCE and index > 0 and run_end < frames.size:
+            cut = length - SHORT_SILENCE
+            middle = (index + run_end) * FRAME / 2
+            a = int((middle - cut / 2) * SAMPLE_RATE)
+            b = int((middle + cut / 2) * SAMPLE_RATE)
+            keep[a:b] = False
+        index = run_end
+    kept = np.flatnonzero(keep)
+    source = np.arange(segment.size + 1) / SAMPLE_RATE
+    output = np.concatenate([[0.0], np.cumsum(keep)]) / SAMPLE_RATE
+    return segment[kept], source, output
+
+
+def _fade(segment: np.ndarray) -> np.ndarray:
+    count = min(int(FADE * SAMPLE_RATE), segment.size // 2)
+    if count:
+        ramp = np.linspace(0.0, 1.0, count, dtype=np.float32)
+        segment = segment.copy()
+        segment[:count] *= ramp
+        segment[-count:] *= ramp[::-1]
+    return segment
+
+
+def atempo(samples: np.ndarray, factor: float, ffmpeg: str = "ffmpeg") -> np.ndarray | None:
+    """Speed speech up by ``factor`` without changing pitch (ffmpeg atempo)."""
+
+    command = [
+        ffmpeg, "-hide_banner", "-loglevel", "error",
+        "-f", "f32le", "-ar", str(SAMPLE_RATE), "-ac", "1", "-i", "pipe:0",
+        "-filter:a", f"atempo={factor:.4f}",
+        "-f", "f32le", "-ar", str(SAMPLE_RATE), "-ac", "1", "pipe:1",
+    ]
+    try:
+        result = subprocess.run(command, input=samples.astype("<f4").tobytes(), capture_output=True, timeout=60, check=True)
+    except Exception as exc:
+        LOG.warning("Voice time-stretch skipped (%s)", type(exc).__name__)
+        return None
+    out = np.frombuffer(result.stdout, dtype="<f4").astype(np.float32)
+    if abs(out.size - samples.size / factor) > 0.05 * samples.size:
+        LOG.warning("Voice time-stretch skipped (unexpected length)")
+        return None
+    return out
+
+
+def retime(
+    samples: np.ndarray,
+    alignment: Alignment,
+    gaps: list[float],
+    spoken_word_counts: list[int],
+    target_wpm: float,
+    ffmpeg: str = "ffmpeg",
+) -> Retimed:
+    """Cut the take into lines, tighten it, and rebuild the gaps."""
+
+    energy = _energy(samples)
+    loud = float(np.percentile(energy, 90)) if energy.size else 0.0
+    quiet = max(loud * 10 ** (-QUIET_BELOW_LOUD_DB / 20), 1e-4)
+    pieces = []
+    for timing in alignment.lines:
+        low = (timing.before + timing.start) / 2 if timing.before > 0 else 0.0
+        high = (timing.end + timing.after) / 2
+        a, b = _cut(energy, quiet, timing.start, timing.end, low, high)
+        start, end = int(a * SAMPLE_RATE), max(int(b * SAMPLE_RATE), int(a * SAMPLE_RATE) + 1)
+        audio, source, output = _compress(samples[start:end], quiet)
+        words = [
+            (float(np.interp(max(w0 - a, 0.0), source, output)), float(np.interp(max(w1 - a, 0.0), source, output)))
+            for w0, w1 in timing.words
+        ]
+        pieces.append((_fade(audio), words))
+
+    # Speaking rate as the viewer hears it: words over speech plus the gaps between lines.
+    speech = sum(piece.size for piece, _ in pieces) / SAMPLE_RATE
+    between = sum(gaps[: len(pieces) - 1])
+    words = sum(spoken_word_counts)
+    wpm = words / max(speech + between, 0.1) * 60
+    stretch = 1.0
+    if target_wpm > 0 and wpm < target_wpm:
+        # Speed up the speech (not the gaps) so the whole read lands on the target.
+        room = words / target_wpm * 60 - between
+        stretch = MAX_STRETCH if room <= 0 else min(max(speech / room, 1.0), MAX_STRETCH)
+        if stretch < 1.005:
+            stretch = 1.0
+
+    def assemble(factor: float):
+        chunks, lines, cursor = [], [], 0.0
+        for (audio, words), gap in zip(pieces, gaps):
+            length = audio.size / SAMPLE_RATE
+            silence = np.zeros(int(round(gap * factor * SAMPLE_RATE)), dtype=np.float32)
+            lines.append((cursor, cursor + length + silence.size / SAMPLE_RATE, cursor + length, [(cursor + w0, cursor + w1) for w0, w1 in words]))
+            chunks += [audio, silence]
+            cursor += length + silence.size / SAMPLE_RATE
+        return (np.concatenate(chunks) if chunks else np.zeros(SAMPLE_RATE, dtype=np.float32)), lines
+
+    joined, lines = assemble(stretch)
+    if stretch > 1.0:
+        faster = atempo(joined, stretch, ffmpeg)
+        if faster is None:
+            stretch = 1.0
+            joined, lines = assemble(1.0)
+        else:
+            scale = faster.size / joined.size
+            joined = faster
+            lines = [(s * scale, e * scale, p * scale, [(w0 * scale, w1 * scale) for w0, w1 in words]) for s, e, p, words in lines]
+    return Retimed(joined, lines, speech, wpm, stretch)
