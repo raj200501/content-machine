@@ -58,6 +58,11 @@ def decide(db_path: Path, now: datetime) -> tuple[bool, str]:
     ).fetchone()
     if not collected:
         return True, "insights not collected today"
+    # Learning v2: the evening insights run (app/publishing/insights.py, from 19:30).
+    if local.time().replace(tzinfo=None) >= time(19, 30) and not conn.execute(
+        "SELECT 1 FROM daily_metrics WHERE metric_date = ? AND metric_name = 'insights_collected_pm'", (today,)
+    ).fetchone():
+        return True, "evening insights not collected"
     last = conn.execute(
         "SELECT published_at FROM published_posts WHERE instagram_media_id NOT LIKE 'dryrun%' "
         "ORDER BY published_at DESC LIMIT 1"
