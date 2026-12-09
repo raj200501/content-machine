@@ -129,6 +129,19 @@ jobs:
           ./scripts/install_kokoro.sh
           ./scripts/install_piper_voice.sh "$PIPER_VOICE" || echo "Piper fallback voice unavailable; Kokoro will be used."
 
+      # Voice v2: the speech aligner model that times Gemini voiceovers. If it can't
+      # be fetched, reels are voiced with Kokoro exactly as before.
+      - name: Restore speech aligner model
+        if: env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: models/whisper
+          key: whisper-base.en-v1
+
+      - name: Download speech aligner model if missing
+        if: env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true'
+        run: timeout 300 python -m app.cli fetch-whisper || echo "Speech aligner unavailable; reels will use Kokoro."
+
       - name: Restore idea model
         if: env.IDEA_ENGINE == 'true' && env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true' && steps.window.outputs.plan == 'true'
         uses: actions/cache@v4

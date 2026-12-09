@@ -27,6 +27,9 @@ jobs:
       ENABLE_LOCAL_FALLBACK: "true"
       BRAND_HANDLE: "@careerstacked"
       TIMEZONE: America/New_York
+      # Voice v2: LLM_API_KEY is deliberately not passed. Previews run on every
+      # claude/** push, so they voice with Kokoro and never spend the small daily
+      # Gemini TTS quota the live account needs (inspect.yml voice_check tests Gemini).
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
