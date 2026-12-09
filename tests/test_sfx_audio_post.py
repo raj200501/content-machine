@@ -80,6 +80,8 @@ def test_polish_falls_back_to_the_original_voice(tmp_path) -> None:
     assert audio_post.polish_voice(broken, SimpleNamespace(path=original, engine="kokoro:af_heart"), tmp_path) == original
     quiet = SimpleNamespace(path=original, engine="none")
     assert audio_post.polish_voice(Settings(_env_file=None), quiet, tmp_path) == original
+    switched_off = Settings(_env_file=None, voice_polish=False)
+    assert audio_post.polish_voice(switched_off, SimpleNamespace(path=original, engine="kokoro:af_heart"), tmp_path) == original
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")

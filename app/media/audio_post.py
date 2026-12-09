@@ -7,8 +7,9 @@ presence boost doesn't make "s" sounds sharp. The final mix (reel_renderer
 under -1.5 dB.
 
 Every filter is checked against the local ffmpeg first. If one is missing or
-the run fails, the original voice file is used and the mix is exactly what it
-was before. The chain has no look-ahead, so word timings are unchanged.
+the run fails (or VOICE_POLISH=false), the original voice file is used and the
+mix is exactly what it was before. The chain has no look-ahead, so word
+timings are unchanged.
 """
 
 from __future__ import annotations
@@ -64,7 +65,7 @@ def polish_voice(settings: Settings, voice, work_dir: Path) -> Path:
     """Return the polished voice WAV, or the original path if polishing isn't possible."""
 
     original = Path(voice.path)
-    if getattr(voice, "engine", "") in {"none", "silent"}:
+    if not settings.voice_polish or getattr(voice, "engine", "") in {"none", "silent"}:
         return original
     chain = voice_chain(ffmpeg_filters(settings.ffmpeg_binary))
     if chain is None:

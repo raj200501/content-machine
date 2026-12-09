@@ -101,6 +101,7 @@ class Settings(BaseSettings):
     whisper_model: str = "base.en"
     whisper_model_dir: Path = Path("models/whisper")
     voice_target_wpm: float = 185.0
+    voice_polish: bool = True  # highpass/compressor/presence/de-esser on the voice before the mix
     # End Voice v2
     # Soft generated music bed under the voice (no licensed audio needed).
     music_bed: bool = True
