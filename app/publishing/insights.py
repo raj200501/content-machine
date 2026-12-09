@@ -11,6 +11,7 @@ token. Without it, collection is skipped and the default mix is used.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 
 from app.config import Settings
@@ -34,24 +35,44 @@ FULL_METRICS = METRIC_SETS[0]
 CORE_METRICS = METRIC_SETS[-1]
 
 
+# Graph API throttling (app, user, page and Instagram rate limits): stop for today
+# rather than burn the hour's budget right before this run's post goes out.
+THROTTLE_CODES = {4, 17, 32, 613, 80001, 80002}
+
+
+def _code(exc: Exception) -> int | None:
+    code = getattr(exc, "code", None)
+    if code is None:
+        match = re.search(r"(\d+): ", str(exc))
+        code = int(match.group(1)) if match else None
+    return code
+
+
 def _permission_problem(exc: Exception) -> bool:
-    message = str(exc)
-    return "permission" in message.lower() or " 10:" in message or " 200:" in message
+    return "permission" in str(exc).lower() or _code(exc) == 200
 
 
-def _fetch_insights(publisher: InstagramMetaPublisher, media_id: str, token: str) -> dict:
-    """Insights for one post with the richest metric set this post supports."""
+def _metric_unsupported(exc: Exception) -> bool:
+    return _code(exc) == 100 and "metric" in str(exc).lower()
+
+
+def _fetch_insights(publisher: InstagramMetaPublisher, media_id: str, token: str, start: int = 0) -> tuple[dict, int]:
+    """Insights for one post with the richest metric set it supports, from ``start`` down.
+
+    Returns (payload, index of the set used). Only "metric not supported" errors move
+    on to a smaller set; anything else (missing post, throttling) is raised.
+    """
 
     last_error: Exception | None = None
-    for metrics in METRIC_SETS:
+    for index in range(start, len(METRIC_SETS)):
         try:
-            return publisher._request("GET", f"{media_id}/insights", params={"metric": metrics, "access_token": token})
+            payload = publisher._request("GET", f"{media_id}/insights", params={"metric": METRIC_SETS[index], "access_token": token})
+            return payload, index
         except MetaAPIError as exc:
-            if _permission_problem(exc):
+            if not _metric_unsupported(exc):
                 raise
             last_error = exc
-    assert last_error is not None
-    raise last_error
+    raise last_error or MetaAPIError(f"no metric set worked for {media_id}")
 
 
 def _values(payload: dict) -> dict[str, float]:
@@ -77,14 +98,23 @@ def collect_insights(db: Database, settings: Settings, days: int = 14) -> dict[s
     except Exception as exc:
         LOG.warning("Insights skipped: %s", exc)
         return stats
+    # Remember the richest set that works per kind of post, so a run costs at most a
+    # few extra calls (posts come newest first; older reels may lack newer metrics).
+    start = {"carousel": 0, "reel": 0}
     for post in posts:
         media_id = post["instagram_media_id"]
+        kind = "carousel" if post.get("format") == "carousel" else "reel"
         try:
-            payload = _fetch_insights(publisher, media_id, token)
+            payload, start[kind] = _fetch_insights(publisher, media_id, token, start[kind])
         except MetaAPIError as exc:
             if _permission_problem(exc):
                 LOG.warning("Insights need the instagram_manage_insights permission; skipping (%s)", exc)
                 stats["skipped"] = len(posts)
+                return stats
+            if _code(exc) in THROTTLE_CODES:
+                LOG.warning("Insights rate-limited by Meta; stopping until tomorrow (%s)", exc)
+                stats["rate_limited"] = 1
+                stats["skipped"] += len(posts) - stats["updated"] - stats["skipped"]
                 return stats
             LOG.warning("Insights failed for %s: %s", media_id, exc)
             stats["skipped"] += 1

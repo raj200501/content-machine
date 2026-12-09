@@ -84,6 +84,7 @@ start_tunnel() {
   echo "Timed out waiting for cloudflared to provide a public media URL." >&2
   cat "$tunnel_log" >&2
   kill "$tunnel_pid" >/dev/null 2>&1 || true
+  wait "$tunnel_pid" 2>/dev/null || true  # gone before the next attempt reuses its log
   tunnel_pid=""
   public_url=""
   return 1

@@ -52,7 +52,7 @@ def test_one_carousel_no_longer_strips_reel_metrics(monkeypatch, tmp_path: Path)
     db.init_db()
     posts = [
         {"instagram_media_id": "reel_new", "script_id": None, "category": "x"},
-        {"instagram_media_id": "carousel", "script_id": None, "category": "x"},
+        {"instagram_media_id": "carousel", "script_id": None, "category": "x", "format": "carousel"},
         {"instagram_media_id": "reel_old", "script_id": None, "category": "x"},
     ]
     monkeypatch.setattr(db, "posts_for_insights", lambda days: posts)
@@ -64,7 +64,7 @@ def test_one_carousel_no_longer_strips_reel_metrics(monkeypatch, tmp_path: Path)
         metrics = kwargs["params"]["metric"]
         asked.append((media_id, metrics))
         if media_id == "carousel" and "views" in metrics:
-            raise MetaAPIError("Meta API 400 on carousel/insights: OAuthException 100: metric not supported")
+            raise MetaAPIError("Meta API 400 on carousel/insights: OAuthException 100: (#100) metric not supported", code=100)
         data = [{"name": name, "values": [{"value": 50}]} for name in metrics.split(",")]
         return {"data": data}
 
@@ -99,3 +99,70 @@ def test_missing_insights_permission_stops_the_run(monkeypatch, tmp_path: Path) 
     stats = insights.collect_insights(db, settings)
     assert stats["skipped"] == 2 and stats["updated"] == 0
     assert len(calls) == 1
+
+
+def _collect_with(monkeypatch, tmp_path: Path, posts: list[dict], respond):
+    from app.config import Settings
+    from app.publishing import insights
+    from app.publishing.instagram_meta import InstagramMetaPublisher
+
+    db = Database(tmp_path / "db.sqlite")
+    db.init_db()
+    monkeypatch.setattr(db, "posts_for_insights", lambda days: posts)
+    monkeypatch.setattr(InstagramMetaPublisher, "publish_credentials", lambda self: ("token", "123"))
+    asked: list[tuple[str, str]] = []
+
+    def fake_request(self, method, path, **kwargs):
+        media_id, metrics = path.split("/")[0], kwargs["params"]["metric"]
+        asked.append((media_id, metrics))
+        return respond(media_id, metrics)
+
+    monkeypatch.setattr(InstagramMetaPublisher, "_request", fake_request)
+    settings = Settings(dry_run=False, instagram_access_token="token", database_path=tmp_path / "db.sqlite")
+    return insights.collect_insights(db, settings), asked
+
+
+def test_an_unknown_metric_costs_one_extra_call_per_run_not_per_post(monkeypatch, tmp_path: Path) -> None:
+    from app.publishing.instagram_meta import MetaAPIError
+
+    posts = [{"instagram_media_id": f"r{i}"} for i in range(20)]
+
+    def respond(media_id, metrics):
+        if "reels_skip_rate" in metrics:
+            raise MetaAPIError("Meta API 400 on x/insights: OAuthException 100: (#100) metric[7] must be one of ...", code=100)
+        return {"data": [{"name": "reach", "values": [{"value": 5}]}]}
+
+    stats, asked = _collect_with(monkeypatch, tmp_path, posts, respond)
+    assert stats["updated"] == 20
+    assert len(asked) == 21
+
+
+def test_throttling_stops_the_run(monkeypatch, tmp_path: Path) -> None:
+    from app.publishing.instagram_meta import MetaAPIError
+
+    posts = [{"instagram_media_id": f"r{i}"} for i in range(10)]
+
+    def respond(media_id, metrics):
+        if media_id == "r2":
+            raise MetaAPIError("Meta API 400 on r2/insights: OAuthException 4: Application request limit reached", code=4)
+        return {"data": [{"name": "reach", "values": [{"value": 5}]}]}
+
+    stats, asked = _collect_with(monkeypatch, tmp_path, posts, respond)
+    assert stats["rate_limited"] == 1 and stats["updated"] == 2 and stats["skipped"] == 8
+    assert len(asked) == 3
+
+
+def test_a_deleted_post_does_not_downgrade_later_reels(monkeypatch, tmp_path: Path) -> None:
+    from app.publishing import insights
+    from app.publishing.instagram_meta import MetaAPIError
+
+    posts = [{"instagram_media_id": "gone"}, {"instagram_media_id": "r1"}]
+
+    def respond(media_id, metrics):
+        if media_id == "gone":
+            raise MetaAPIError("Meta API 400 on gone/insights: OAuthException 100: Unsupported get request. Object does not exist", code=100)
+        return {"data": [{"name": "reach", "values": [{"value": 5}]}]}
+
+    stats, asked = _collect_with(monkeypatch, tmp_path, posts, respond)
+    assert stats["updated"] == 1 and stats["skipped"] == 1
+    assert asked == [("gone", insights.FULL_METRICS), ("r1", insights.FULL_METRICS)]

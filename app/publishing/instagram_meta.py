@@ -30,6 +30,21 @@ LOG = logging.getLogger(__name__)
 class MetaAPIError(RuntimeError):
     """A non-retryable 4xx response from the Graph API."""
 
+    def __init__(self, message: str, code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _safe_request_error(exc: requests.RequestException, path: str) -> requests.RequestException:
+    """The same kind of error without the URL: Graph API URLs carry the access token
+    in their query string, and error text ends up in public logs and issues."""
+
+    message = f"{type(exc).__name__} calling Meta {path.split('?')[0]}"
+    try:
+        return type(exc)(message)
+    except Exception:
+        return requests.RequestException(message)
+
 
 class InstagramMetaPublisher:
     """Publish reels through the official Content Publishing API."""
@@ -88,22 +103,28 @@ class InstagramMetaPublisher:
         reraise=True,
     )
     def _request(self, method: str, path: str, **kwargs) -> dict:
-        response = self.session.request(
-            method,
-            f"{self.base_url}/{path.lstrip('/')}",
-            timeout=self.settings.request_timeout_seconds,
-            **kwargs,
-        )
+        try:
+            response = self.session.request(
+                method,
+                f"{self.base_url}/{path.lstrip('/')}",
+                timeout=self.settings.request_timeout_seconds,
+                **kwargs,
+            )
+        except requests.RequestException as exc:
+            raise _safe_request_error(exc, path) from None
         if response.status_code >= 400:
             # Surface Meta's error message (never the token) instead of a bare HTTP code.
+            code = None
             try:
                 error = response.json().get("error", {})
                 detail = f"{error.get('type', '')} {error.get('code', '')}: {error.get('message', '')}".strip()
-            except ValueError:
+                code = int(error["code"]) if str(error.get("code", "")).isdigit() else None
+            except (ValueError, AttributeError):
                 detail = response.text[:300]
             if response.status_code < 500:
-                raise MetaAPIError(f"Meta API {response.status_code} on {path.split('?')[0]}: {detail}")
-            response.raise_for_status()
+                raise MetaAPIError(f"Meta API {response.status_code} on {path.split('?')[0]}: {detail}", code=code)
+            # Retried by the decorator; the message leaves out the URL (it holds the token).
+            raise requests.HTTPError(f"Meta API {response.status_code} on {path.split('?')[0]}: {detail}"[:400])
         return response.json()
 
     def exchange_for_long_lived_token(self, short_lived_token: str | None = None) -> dict[str, str]:
@@ -273,7 +294,6 @@ class InstagramMetaPublisher:
         self,
         caption: str,
         thumb_offset_ms: int | None = None,
-        trial: bool = False,
     ) -> tuple[str, str]:
         """Open a reel container whose video is uploaded by us, not fetched from a URL.
 
@@ -287,8 +307,8 @@ class InstagramMetaPublisher:
             optional["thumb_offset"] = str(int(thumb_offset_ms))
         if self.settings.label_ai_generated:
             optional["is_ai_generated"] = "true"
-        if trial:
-            optional["trial_params"] = json.dumps({"graduation_strategy": "SS_PERFORMANCE"})
+        # trial_params is not among the fields Meta documents for resumable uploads, and
+        # a rejection would also drop the AI label, so trials stay on the URL path.
         token, ig_user_id = self.publish_credentials()
         try:
             data = self._request("POST", f"{ig_user_id}/media", data={**payload, **optional, "access_token": token})
@@ -322,6 +342,8 @@ class InstagramMetaPublisher:
         offset = 0
         last_error = ""
         for attempt in range(1, attempts + 1):
+            if offset >= size:
+                return  # Meta already has every byte; only the reply was lost
             try:
                 with video_path.open("rb") as handle:
                     handle.seek(offset)
@@ -342,7 +364,7 @@ class InstagramMetaPublisher:
                 if response.status_code < 500 and info.get("retriable") is not True:
                     break  # a definite refusal; retrying will not help
             except requests.RequestException as exc:
-                last_error = str(exc)[:300]
+                last_error = type(exc).__name__
             if attempt < attempts:
                 time.sleep(3 * attempt)
                 offset = min(self._uploaded_bytes(container_id), size)
@@ -487,7 +509,8 @@ class InstagramMetaPublisher:
             creation_id = self.create_media_container(media_url, caption, thumb_offset_ms, trial=trial)
         else:
             upload = "resumable"
-            creation_id, upload_uri = self.create_resumable_container(caption, thumb_offset_ms, trial=trial)
+            trial = False  # see create_resumable_container
+            creation_id, upload_uri = self.create_resumable_container(caption, thumb_offset_ms)
             self.upload_video_bytes(creation_id, upload_uri, staged_path)
         container_status = self.poll_until_ready(creation_id)
         media_id = self.publish_container(creation_id)

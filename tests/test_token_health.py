@@ -72,3 +72,23 @@ def test_health_check_opens_then_closes_the_access_issue(monkeypatch) -> None:
     calls.clear()
     module.token_alert({"publish": {"published": 1}}, "run")  # runs without the daily check
     assert calls == []
+
+
+def test_soonest_deadline_wins_for_a_sixty_day_token(monkeypatch) -> None:
+    _status(monkeypatch, expires_at=int(datetime(2026, 12, 19, tzinfo=timezone.utc).timestamp()),
+            data_access_expires_at=int(datetime(2027, 2, 27, tzinfo=timezone.utc).timestamp()))
+    health = token_health.token_health(Settings(instagram_access_token="t"), NOW)
+    assert health["deadline"] == "2026-12-19" and health["deadline_kind"] == "token"
+    assert health["days_left"] == 9 and health["warn"] is True
+
+
+def test_issue_names_the_soonest_date(monkeypatch) -> None:
+    module = _health_module()
+    created: list[tuple[str, ...]] = []
+    monkeypatch.setattr(module, "gh", lambda *args: created.append(args) or ("[]" if args[:2] == ("issue", "list") else ""))
+    token = {"warn": True, "deadline": "2026-12-19", "deadline_kind": "token", "days_left": 9,
+             "data_access_expires": "2027-02-27", "valid": True}
+    module.token_alert({"token": token}, "run")
+    issue = next(args for args in created if args[:2] == ("issue", "create"))
+    text = " ".join(issue)
+    assert "before 2026-12-19" in text and "2027-02-27" not in text and "The access token" in text

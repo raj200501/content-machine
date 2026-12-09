@@ -749,6 +749,7 @@ class Database:
             cursor = conn.execute(
                 """
                 SELECT p.instagram_media_id, p.script_id, p.published_at,
+                       json_extract(p.metadata_json, '$.format') AS format,
                        (SELECT t.category FROM scripts s JOIN content_topics t ON t.id = s.topic_id WHERE s.id = p.script_id) AS category
                 FROM published_posts p
                 WHERE datetime(p.published_at) >= datetime('now', ?)

@@ -65,10 +65,14 @@ def token_alert(stats: dict, run_url: str) -> None:
     open_issues = json.loads(gh("issue", "list", "--label", TOKEN_LABEL, "--state", "open", "--json", "number") or "[]")
     if token["warn"] and not open_issues:
         gh("label", "create", TOKEN_LABEL, "--color", "fbca04", "--description", "Instagram access needs renewing", "--force")
-        when = token.get("data_access_expires") or token.get("expires") or "soon"
+        dates = [token.get("deadline"), token.get("expires"), token.get("data_access_expires")]
+        when = min((d for d in dates if d and d != "never"), default="soon")
+        what = "The access token" if token.get("deadline_kind") == "token" else "Meta's data access for the token"
+        if token.get("valid") is False:
+            when, what = "now", "The access token"
         body = "\n\n".join(
             [
-                f"Meta's access for the posting bot runs out on **{when}** "
+                f"{what} used by the posting bot runs out **{'now' if when == 'now' else 'on ' + when}** "
                 f"({token.get('days_left', '?')} days left). After that, posting stops until it is renewed.",
                 "**What to do (3 minutes):** repeat step 4 of FINISH_REPO.md: in the Graph API Explorer, pick the app, "
                 "click Generate Access Token and approve the same permissions, run `python -m app.cli exchange-token`, "

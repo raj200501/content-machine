@@ -96,7 +96,7 @@ def _tick(db: Database, settings: Settings, *, now: datetime | None = None) -> d
             if results["token"].get("days_left") is not None:
                 db.set_metric(metric_date, "token_days_left", float(results["token"]["days_left"]))
         except Exception as exc:  # the check must never block posting
-            results["token"] = {"error": str(exc)[:200]}
+            results["token"] = {"error": type(exc).__name__}
         db.set_metric(metric_date, "token_checked", 1.0)
 
     render_due_only = settings.publish_ready and not settings.dry_run

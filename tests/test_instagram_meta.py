@@ -461,3 +461,61 @@ def test_url_mode_is_unchanged_without_a_tunnel(tmp_path: Path) -> None:
     assert not settings.publish_ready
     tunnel = _direct_settings(tmp_path, public_media_base_url="https://x.trycloudflare.com")
     assert tunnel.publish_ready and not tunnel.direct_upload  # a working tunnel always wins
+
+
+def test_errors_never_carry_the_access_token(monkeypatch, tmp_path: Path) -> None:
+    import pytest
+    import requests
+
+    settings = _direct_settings(tmp_path)
+    publisher = InstagramMetaPublisher(settings)
+
+    class ServerError:
+        status_code = 500
+        text = "oops"
+
+        def json(self):
+            return {"error": {"type": "OAuthException", "code": 2, "message": "Service temporarily unavailable"}}
+
+    once = getattr(InstagramMetaPublisher._request, "__wrapped__", InstagramMetaPublisher._request)  # skip retries
+    monkeypatch.setattr(publisher.session, "request", lambda *a, **k: ServerError())
+    with pytest.raises(requests.RequestException) as caught:
+        once(publisher, "GET", "c1", params={"access_token": "SECRET_TOKEN_123"})
+    assert "SECRET_TOKEN_123" not in str(caught.value) and "500" in str(caught.value)
+
+    def boom(method, url, **kwargs):
+        raise requests.ConnectionError(f"Max retries exceeded with url: {url}?access_token=SECRET_TOKEN_123")
+
+    monkeypatch.setattr(publisher.session, "request", boom)
+    with pytest.raises(requests.ConnectionError) as caught:
+        once(publisher, "GET", "c1", params={"access_token": "SECRET_TOKEN_123"})
+    assert "SECRET_TOKEN_123" not in str(caught.value)
+
+
+def test_complete_upload_is_not_resent(monkeypatch, tmp_path: Path) -> None:
+    import requests
+
+    settings = _direct_settings(tmp_path)
+    publisher = InstagramMetaPublisher(settings)
+    render_path = tmp_path / "sample.mp4"
+    render_path.write_bytes(b"0123456789")
+    monkeypatch.setattr("app.publishing.instagram_meta.time.sleep", lambda _s: None)
+    posts = []
+
+    def cut_off(url, headers, data, timeout):
+        posts.append(headers["offset"])
+        raise requests.ConnectionError("reply lost")
+
+    monkeypatch.setattr(publisher.session, "post", cut_off)
+    monkeypatch.setattr(publisher, "_uploaded_bytes", lambda container_id: 10)
+    publisher.upload_video_bytes("c1", "https://rupload.facebook.com/ig-api-upload/v24.0/c1", render_path)
+    assert posts == ["0"]  # Meta reports all 10 bytes, so nothing is sent again
+
+
+def test_resumable_container_leaves_out_trial_params(monkeypatch, tmp_path: Path) -> None:
+    settings = _direct_settings(tmp_path)
+    publisher = InstagramMetaPublisher(settings)
+    bodies = []
+    monkeypatch.setattr(publisher, "_request", lambda method, path, **kw: bodies.append(kw["data"]) or {"id": "c3"})
+    publisher.create_resumable_container("caption", 500)
+    assert "trial_params" not in bodies[0]
