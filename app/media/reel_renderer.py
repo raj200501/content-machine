@@ -646,8 +646,10 @@ def render_frame(background: Image.Image, scenes: list[Scene], scene: Scene, t: 
 
 
 def mix_audio(settings: Settings, voice: TimedVoiceover, work_dir: Path, seed: int, sfx: Path | None = None) -> Path:
+    from app.media.audio_post import polish_voice  # Voice v2
+
     mixed = work_dir / "mix.m4a"
-    inputs = ["-i", str(voice.path)]
+    inputs = ["-i", str(polish_voice(settings, voice, work_dir))]
     sfx_index = None
     if settings.music_bed:
         bed = generate_music_bed(work_dir / "music_bed.wav", voice.duration + 0.5, seed=seed)
