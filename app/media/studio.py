@@ -1888,6 +1888,39 @@ def reveal_lines(shots: list[Shot]) -> set[int]:
     return found
 
 
+# Until the sound renderer can play a name, a basic sound stands in for it, so a reel
+# never goes quieter than before. Stand-ins stop on their own once a name is playable.
+STAND_IN = {"thud": "pop", "tick": "click", "cash": "pop", "buzzer": "pop", "ding": "pop", "notify": "pop",
+            "stamp": "pop", "boom": "pop", "rejection": "pop", "scratch": "whoosh", "swoosh": "whoosh",
+            "siren": "whoosh", "riser": "whoosh", "typing": "click"}
+
+
+def playable_sounds() -> set[str] | None:
+    """Names the installed sound renderer can play, or None when it does not list them."""
+
+    try:
+        from app.media.sfx import SOUNDS
+    except Exception:  # pragma: no cover - a renderer without a registry plays every name it knows
+        return None
+    return {str(name) for name in SOUNDS}
+
+
+def stand_ins(events: list[tuple[float, str]]) -> list[tuple[float, str]]:
+    playable = playable_sounds()
+    if playable is None:
+        return []
+    extra: list[tuple[float, str]] = []
+    for at, name in events:
+        stand_in = STAND_IN.get(name)
+        if name in playable or stand_in not in playable:
+            continue
+        if name == "typing":
+            extra += [(at + step * 0.13, "click") for step in range(10)]
+        else:
+            extra.append((at, stand_in))
+    return extra
+
+
 def sound_events(shots: list[Shot]) -> list[tuple[float, str]]:
     """(time, name) sound events, names only from motion.SFX_NAMES (CONTRACTS section 3)."""
 
@@ -1950,9 +1983,11 @@ def sound_events(shots: list[Shot]) -> list[tuple[float, str]]:
             events.append((mark.at, mark.sfx))
         elif mark.kind == "shake":
             events.append((mark.at, "buzzer"))
-    # A cut with nothing else on it still gets a soft whoosh.
+    events += stand_ins(events)
+    # A cut with nothing audible on it still gets a soft whoosh.
+    audible = playable_sounds()
     for shot in shots[1:]:
-        if not any(abs(at - shot.line.start) < 0.3 for at, _ in events):
+        if not any(abs(at - shot.line.start) < 0.3 and (audible is None or name in audible) for at, name in events):
             events.append((shot.line.start, "whoosh"))
     seen, unique = set(), []
     for at, name in sorted(events):
