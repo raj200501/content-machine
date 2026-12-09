@@ -72,8 +72,8 @@ REST_MOUTHS: dict[str, str] = {
 }
 
 #: Loose names a script might use, mapped to an expression (see resolve_expression).
+#: Keys are normalized: lower case, with spaces and hyphens as underscores.
 EXPRESSION_ALIASES: dict[str, str] = {
-    "side-eye": "side_eye",
     "sideeye": "side_eye",
     "suspicious": "side_eye",
     "skeptical": "side_eye",
@@ -95,6 +95,19 @@ EXPRESSION_ALIASES: dict[str, str] = {
     "deadpan": "dead_inside",
     "dead": "dead_inside",
     "bored": "dead_inside",
+}
+
+#: Loose prop names a script might use, mapped to a prop (see resolve_prop).
+PROP_ALIASES: dict[str, str] = {
+    "paper": "resume",
+    "cv": "resume",
+    "résumé": "resume",
+    "computer": "laptop",
+    "cellphone": "phone",
+    "mobile": "phone",
+    "smartphone": "phone",
+    "mug": "coffee",
+    "cup": "coffee",
 }
 
 #: Size of every pose image at scale 1. All poses at one scale share a size and a
@@ -221,13 +234,28 @@ def resolve_palette(palette: Palette | str | Mapping[str, object] | None) -> Pal
     return replace(PALETTES[DEFAULT_PALETTE], **overrides)
 
 
+def _name_key(name: object) -> str:
+    """Lower case, trimmed, with runs of spaces and hyphens as one underscore ("Side-Eye" -> "side_eye")."""
+
+    return re.sub(r"[\s\-]+", "_", str(name or "").strip().lower())
+
+
 def resolve_expression(name: str | None) -> str:
     """Map a loose expression name from a script to one of EXPRESSIONS ("neutral" if unknown)."""
 
-    key = str(name or "").strip().lower().replace(" ", "_")
+    key = _name_key(name)
     if key in EXPRESSIONS:
         return key
-    return EXPRESSION_ALIASES.get(key, EXPRESSION_ALIASES.get(key.replace("_", "-"), "neutral"))
+    return EXPRESSION_ALIASES.get(key, "neutral")
+
+
+def resolve_prop(name: str | None) -> str | None:
+    """Map a loose prop name from a script to one of PROPS (None if empty or unknown)."""
+
+    key = _name_key(name)
+    if key in PROPS:
+        return key
+    return PROP_ALIASES.get(key)
 
 
 # ----------------------------------------------------------------- geometry --
@@ -1440,25 +1468,40 @@ def draw_mascot(
     no words and ``mouth`` is None), the eyes blink on the ``seed`` schedule
     (first blink at ``first_blink`` seconds if given), the body breathes, and
     ``pop_at`` (seconds) starts a quick reaction pop. Pass ``words`` only for
-    lines the mascot speaks. Lenient on names from scripts: loose expression
-    names go through resolve_expression, and an unknown prop is dropped.
+    lines the mascot speaks. ``feet`` may put the sticker partly or entirely off the
+    frame, e.g. for a slide-in: only the visible part is drawn. Lenient on values
+    from scripts: loose expression and prop names go through resolve_expression
+    and resolve_prop (an unknown prop is dropped), and a None ``look`` or
+    ``seed`` means the default.
     """
 
     mascot = mascot or default_mascot()
     expression = resolve_expression(expression)
-    prop = prop if prop in PROPS else None
-    if mouth not in MOUTHS:
-        mouth = mouth_at(t, words) if words else REST_MOUTHS[expression]
-    pose = mascot.render(expression, mouth=mouth, blink=blink_at(t, seed, first_blink), look=look, prop=prop, scale=scale, sweat=sweat, tears=tears)
+    prop = resolve_prop(prop)
+    seed = int(seed) if seed is not None else 0
+    look = look if look is not None else (0.0, 0.0)
+    width, height = Mascot.size(scale)
     fx, fy = Mascot.feet(scale)
     k = pop_scale(t - pop_at) if pop_at is not None else 1.0
     if abs(k - 1.0) > 1e-3:
-        pose = pose.resize((max(1, round(pose.width * k)), max(1, round(pose.height * k))), Image.BILINEAR)
+        width, height = max(1, round(width * k)), max(1, round(height * k))
         fx, fy = fx * k, fy * k
     x = int(round(feet[0] - fx))
     y = int(round(feet[1] - fy + idle_offset(t, phase=(seed % 97) / 97)))
+    # The part of the sticker that lands on the frame; nothing to draw if none does.
+    x0, y0 = max(x, 0), max(y, 0)
+    x1, y1 = min(x + width, frame.width), min(y + height, frame.height)
+    if x1 <= x0 or y1 <= y0:
+        return frame
+    if mouth not in MOUTHS:
+        mouth = mouth_at(t, words) if words else REST_MOUTHS[expression]
+    pose = mascot.render(expression, mouth=mouth, blink=blink_at(t, seed, first_blink), look=look, prop=prop, scale=scale, sweat=sweat, tears=tears)
+    if pose.size != (width, height):
+        pose = pose.resize((width, height), Image.BILINEAR)
+    if (x0, y0, x1, y1) != (x, y, x + width, y + height):
+        pose = pose.crop((x0 - x, y0 - y, x1 - x, y1 - y))
     if frame.mode == "RGBA":
-        frame.alpha_composite(pose, (max(x, 0), max(y, 0)), (max(-x, 0), max(-y, 0)))
+        frame.alpha_composite(pose, (x0, y0))
     else:
-        frame.paste(pose, (x, y), pose)
+        frame.paste(pose, (x0, y0), pose)
     return frame

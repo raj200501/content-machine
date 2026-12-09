@@ -78,11 +78,41 @@ def test_render_rejects_unknown_names_but_draw_mascot_is_lenient() -> None:
         assert frame.crop(M.STANDARD_BOX).tobytes() != before.crop(M.STANDARD_BOX).tobytes()
 
 
+def test_draw_mascot_clips_placements_off_any_edge() -> None:
+    mascot = M.Mascot()
+    pad = 900
+    placements = [(-400, 1400), (-196, 1400), (-60, 1400), (1050, 1400), (1500, 1400), (300, -900), (300, -200), (300, 300),
+                  (300, 1950), (300, 2700), (-300, -300), (1300, 2500)]
+    for mode, fill in (("RGBA", (10, 10, 10, 255)), ("RGB", (246, 241, 231))):
+        for feet in placements:
+            frame = Image.new(mode, (1080, 1920), fill)
+            M.draw_mascot(frame, 0.4, feet=feet, mascot=mascot, pop_at=0.35)
+            # Same pixels as drawing on a canvas big enough to hold the whole sticker, then cropping.
+            canvas = Image.new(mode, (1080 + 2 * pad, 1920 + 2 * pad), fill)
+            M.draw_mascot(canvas, 0.4, feet=(feet[0] + pad, feet[1] + pad), mascot=mascot, pop_at=0.35)
+            assert frame.tobytes() == canvas.crop((pad, pad, pad + 1080, pad + 1920)).tobytes(), (mode, feet)
+    # A slide-in from off the left edge renders every frame.
+    frame = Image.new("RGBA", (1080, 1920), (10, 10, 10, 255))
+    for i in range(12):
+        u = 1 - (1 - i / 11) ** 3
+        M.draw_mascot(frame, i / 30, feet=(-260 + 560 * u, 1400), mascot=mascot)
+
+
 def test_resolve_expression_and_palette() -> None:
-    assert M.resolve_expression("side-eye") == "side_eye"
+    assert M.resolve_expression("side-eye") == "side_eye" and M.resolve_expression("Side Eye") == "side_eye"
     assert M.resolve_expression("Surprised") == "shocked"
-    assert M.resolve_expression("dead inside") == "dead_inside"
+    assert M.resolve_expression("dead inside") == "dead_inside" and M.resolve_expression("dead-inside") == "dead_inside"
+    assert M.resolve_expression(" DEAD_INSIDE ") == "dead_inside"
     assert M.resolve_expression("no such face") == "neutral" and M.resolve_expression(None) == "neutral"
+    assert M.resolve_prop("Laptop") == "laptop" and M.resolve_prop(" phone ") == "phone" and M.resolve_prop("CV") == "resume"
+    assert M.resolve_prop("skateboard") is None and M.resolve_prop(None) is None and M.resolve_prop("") is None
+    mascot = M.Mascot()
+    frames = {}
+    for prop in ("Laptop", None):
+        frame = Image.new("RGB", (1080, 1920), (246, 241, 231))
+        M.draw_mascot(frame, 0.0, prop=prop, look=None, seed=None, mascot=mascot)
+        frames[prop] = frame.tobytes()
+    assert frames["Laptop"] != frames[None]
     custom = M.resolve_palette({"hoodie": [20, 160, 120]})
     assert custom.hoodie == (20, 160, 120) and custom.hoodie_shade != M.Palette().hoodie_shade
     assert M.resolve_palette("mint") is M.PALETTES["mint"] and M.resolve_palette(None) == M.Palette()
