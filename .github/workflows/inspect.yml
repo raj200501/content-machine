@@ -8,6 +8,11 @@ on:
         description: "YYYY-MM-DD (default today, New York time)"
         required: false
         default: ""
+      probe:
+        description: "Also test publishing features (polls, trending audio, direct upload) WITHOUT posting anything"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -32,3 +37,28 @@ jobs:
           INSTAGRAM_APP_ID: ${{ secrets.INSTAGRAM_APP_ID }}
           INSTAGRAM_APP_SECRET: ${{ secrets.INSTAGRAM_APP_SECRET }}
         run: python3 scripts/check_token.py
+      - name: Set up Python (probe)
+        if: inputs.probe
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install tools (probe)
+        if: inputs.probe
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+          curl -fsSL -o cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i cloudflared.deb
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Probe publishing features (creates test containers, never publishes)
+        if: inputs.probe
+        env:
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_IG_USER_ID: ${{ secrets.INSTAGRAM_IG_USER_ID }}
+          INSTAGRAM_APP_ID: ${{ secrets.INSTAGRAM_APP_ID }}
+          INSTAGRAM_APP_SECRET: ${{ secrets.INSTAGRAM_APP_SECRET }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          DRY_RUN: "false"
+          MEDIA_TUNNEL_FALLBACK: resumable
+        run: ./scripts/run_with_public_media_tunnel.sh python scripts/probe_publishing.py
