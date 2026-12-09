@@ -41,3 +41,61 @@ def test_generated_share_starts_even_and_has_bounds(tmp_path: Path) -> None:
     db.init_db()
     assert generated_share(db) == 0.5
     assert hook_examples(db) == ([], [])
+
+
+def test_one_carousel_no_longer_strips_reel_metrics(monkeypatch, tmp_path: Path) -> None:
+    from app.config import Settings
+    from app.publishing import insights
+    from app.publishing.instagram_meta import InstagramMetaPublisher, MetaAPIError
+
+    db = Database(tmp_path / "db.sqlite")
+    db.init_db()
+    posts = [
+        {"instagram_media_id": "reel_new", "script_id": None, "category": "x"},
+        {"instagram_media_id": "carousel", "script_id": None, "category": "x"},
+        {"instagram_media_id": "reel_old", "script_id": None, "category": "x"},
+    ]
+    monkeypatch.setattr(db, "posts_for_insights", lambda days: posts)
+    monkeypatch.setattr(InstagramMetaPublisher, "publish_credentials", lambda self: ("token", "123"))
+    asked: list[tuple[str, str]] = []
+
+    def fake_request(self, method, path, **kwargs):
+        media_id = path.split("/")[0]
+        metrics = kwargs["params"]["metric"]
+        asked.append((media_id, metrics))
+        if media_id == "carousel" and "views" in metrics:
+            raise MetaAPIError("Meta API 400 on carousel/insights: OAuthException 100: metric not supported")
+        data = [{"name": name, "values": [{"value": 50}]} for name in metrics.split(",")]
+        return {"data": data}
+
+    monkeypatch.setattr(InstagramMetaPublisher, "_request", fake_request)
+    settings = Settings(dry_run=False, instagram_access_token="token", database_path=tmp_path / "db.sqlite")
+    stats = insights.collect_insights(db, settings)
+
+    assert stats["updated"] == 3
+    assert [m for media, m in asked if media == "reel_old"] == [insights.FULL_METRICS]
+    with db.connect() as conn:
+        rows = dict(conn.execute("SELECT instagram_media_id, skip_rate FROM post_insights").fetchall())
+    assert rows["reel_new"] == 50 and rows["reel_old"] == 50 and rows["carousel"] is None
+
+
+def test_missing_insights_permission_stops_the_run(monkeypatch, tmp_path: Path) -> None:
+    from app.config import Settings
+    from app.publishing import insights
+    from app.publishing.instagram_meta import InstagramMetaPublisher, MetaAPIError
+
+    db = Database(tmp_path / "db.sqlite")
+    db.init_db()
+    monkeypatch.setattr(db, "posts_for_insights", lambda days: [{"instagram_media_id": "a"}, {"instagram_media_id": "b"}])
+    monkeypatch.setattr(InstagramMetaPublisher, "publish_credentials", lambda self: ("token", "123"))
+    calls = []
+
+    def refuse(self, method, path, **kwargs):
+        calls.append(path)
+        raise MetaAPIError("Meta API 403 on a/insights: OAuthException 10: Application does not have permission")
+
+    monkeypatch.setattr(InstagramMetaPublisher, "_request", refuse)
+    settings = Settings(dry_run=False, instagram_access_token="token", database_path=tmp_path / "db.sqlite")
+    stats = insights.collect_insights(db, settings)
+    assert stats["skipped"] == 2 and stats["updated"] == 0
+    assert len(calls) == 1

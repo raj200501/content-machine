@@ -20,8 +20,38 @@ from app.utils import json_dumps
 
 LOG = logging.getLogger(__name__)
 
-FULL_METRICS = "reach,views,saved,shares,likes,comments,ig_reels_avg_watch_time,reels_skip_rate"
-CORE_METRICS = "reach,saved,shares,likes,comments"
+# Richest set first. Reels report watch time and skip rate; photos and carousels
+# do not, and older API versions lack some names. Each post falls back on its own:
+# one carousel used to strip views, watch time and skip rate from every older reel
+# fetched after it in the same run, which left the learning loop nearly blind.
+METRIC_SETS = (
+    "reach,views,saved,shares,likes,comments,ig_reels_avg_watch_time,reels_skip_rate",
+    "reach,views,saved,shares,likes,comments,ig_reels_avg_watch_time",
+    "reach,views,saved,shares,likes,comments",
+    "reach,saved,shares,likes,comments",
+)
+FULL_METRICS = METRIC_SETS[0]
+CORE_METRICS = METRIC_SETS[-1]
+
+
+def _permission_problem(exc: Exception) -> bool:
+    message = str(exc)
+    return "permission" in message.lower() or " 10:" in message or " 200:" in message
+
+
+def _fetch_insights(publisher: InstagramMetaPublisher, media_id: str, token: str) -> dict:
+    """Insights for one post with the richest metric set this post supports."""
+
+    last_error: Exception | None = None
+    for metrics in METRIC_SETS:
+        try:
+            return publisher._request("GET", f"{media_id}/insights", params={"metric": metrics, "access_token": token})
+        except MetaAPIError as exc:
+            if _permission_problem(exc):
+                raise
+            last_error = exc
+    assert last_error is not None
+    raise last_error
 
 
 def _values(payload: dict) -> dict[str, float]:
@@ -47,29 +77,18 @@ def collect_insights(db: Database, settings: Settings, days: int = 14) -> dict[s
     except Exception as exc:
         LOG.warning("Insights skipped: %s", exc)
         return stats
-    metrics = FULL_METRICS
     for post in posts:
         media_id = post["instagram_media_id"]
         try:
-            payload = publisher._request("GET", f"{media_id}/insights", params={"metric": metrics, "access_token": token})
+            payload = _fetch_insights(publisher, media_id, token)
         except MetaAPIError as exc:
-            message = str(exc)
-            if "permission" in message.lower() or " 10:" in message or " 200:" in message:
-                LOG.warning("Insights need the instagram_manage_insights permission; skipping (%s)", message)
+            if _permission_problem(exc):
+                LOG.warning("Insights need the instagram_manage_insights permission; skipping (%s)", exc)
                 stats["skipped"] = len(posts)
                 return stats
-            if metrics == FULL_METRICS:
-                metrics = CORE_METRICS  # a newer metric is not available on this API version
-                try:
-                    payload = publisher._request("GET", f"{media_id}/insights", params={"metric": metrics, "access_token": token})
-                except Exception as retry_exc:
-                    LOG.warning("Insights failed for %s: %s", media_id, retry_exc)
-                    stats["skipped"] += 1
-                    continue
-            else:
-                LOG.warning("Insights failed for %s: %s", media_id, message)
-                stats["skipped"] += 1
-                continue
+            LOG.warning("Insights failed for %s: %s", media_id, exc)
+            stats["skipped"] += 1
+            continue
         except Exception as exc:
             LOG.warning("Insights failed for %s: %s", media_id, exc)
             stats["skipped"] += 1
