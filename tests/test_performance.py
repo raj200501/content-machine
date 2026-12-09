@@ -137,7 +137,7 @@ def test_render_time_variant_keys_join_the_script_variant(tmp_path: Path) -> Non
 def test_render_time_choices_saved_beside_the_variant_count_as_arms(tmp_path: Path) -> None:
     db = new_db(tmp_path)
     add_reel(db, "a", variant={"voice_speed": 1.0}, render_meta={"music_source": "ig_audio", "voice_mode": "none",
-                                                                  "tts_engine": "kokoro:af_heart"})
+                                                                  "tts_engine": "engine:voice-a"})
     add_reel(db, "b", render_variant={"music_source": "bed"}, render_meta={"music_source": "none"})
     reels = {reel.media_id: reel for reel in load_reels(db)}
     assert reels["a"].variant == {"voice_speed": 1.0, "music_source": "ig_audio", "voice_mode": "none"}
