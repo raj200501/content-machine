@@ -307,7 +307,8 @@ def test_music_meta_refuses_counts_as_a_miss_and_the_reel_goes_out_without_it(tm
 
     assert _optional(fake.sent[1]) == {"thumb_offset", "is_ai_generated"}  # no music, no audio name either
     features = _records(db, script_id)[0]["features"]
-    assert features["audio_id"] is None and features["dropped"] == ["audio"] and features["music_source"] == "ig_audio"
+    # Rendered without the bed for the track, so it went out with neither.
+    assert features["audio_id"] is None and features["dropped"] == ["audio"] and features["music_source"] == "none"
     assert _health(db) == {"ig_audio": (1, "miss")}
 
 
@@ -383,6 +384,29 @@ def test_a_rate_limited_container_is_not_retried_and_blames_no_feature(tmp_path:
                                         (script_id,)).fetchone()
     assert status == "ready" and json.loads(metadata) == {"publish_failures": 1}
     assert _health(db) == {}
+
+
+@pytest.mark.parametrize(
+    ("case", "source"),
+    [("attached", "ig_audio"), ("refused", "none"), ("missing_on_the_reel", "none"), ("left_out_after_failures", "none")],
+)
+def test_the_experiment_arm_is_the_music_the_reel_went_out_with(tmp_path: Path, monkeypatch, case, source) -> None:
+    refusal = Reply({"error": {"type": "OAuthException", "code": 100, "message": "Invalid parameter",
+                               "error_user_msg": "The audio is not available."}}, 400)
+    settings, db = _setup(tmp_path, monkeypatch)
+    _meta(monkeypatch, containers=[refusal] if case == "refused" else [],
+          reads={"m1": Reply({"media_audio_type": "ORIGINAL_SOUND" if case == "missing_on_the_reel" else "MUSIC"})})
+    failures = 2 if case == "left_out_after_failures" else 0
+    script_id = _job(db, tmp_path, 1, {"format": "chat", "variant": {"music_source": "ig_audio", "voice_speed": 1.0}},
+                     {"format": "chat", "thumb_offset_ms": 300, "music_plan": MUSIC, "music_source": "ig_audio"},
+                     attempts=failures, failures=failures)
+
+    assert _publish(db, settings)["published"] == 1
+
+    job_meta, _caption, post_meta = _records(db, script_id)
+    assert job_meta["features"]["music_source"] == post_meta["features"]["music_source"] == source
+    # Rendered without the bed: a reel whose track did not attach is scored as neither arm.
+    assert json.loads(db.script_by_id(script_id)["metadata_json"])["variant"] == {"music_source": source, "voice_speed": 1.0}
 
 
 def test_voice_free_reels_get_loud_music(tmp_path: Path, monkeypatch) -> None:

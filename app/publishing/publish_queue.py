@@ -11,6 +11,7 @@ from app.config import Settings
 from app.db import Database
 from app.publishing.addons import caption_for_addon, normalize_addon
 from app.publishing.feature_health import feature_enabled, record_result
+from app.publishing.ig_audio import set_music_source
 from app.publishing.instagram_meta import InstagramMetaPublisher
 from app.utils import json_dumps, json_loads
 from app.publishing.post_history import script_hash, too_similar
@@ -119,6 +120,10 @@ def _features_record(job: dict, result: dict, extras: dict, notes: dict) -> tupl
         if not isinstance(features, dict):
             return job["caption"], {}
         features.update(notes)
+        if features.get("music_source") == "ig_audio" and (
+            not features.get("audio_id") or features.get("audio_verified") is False
+        ):
+            features["music_source"] = "none"  # rendered without the bed, and the track did not attach
         caption = job["caption"]
         if features.get("addon") and extras.get("addon"):
             caption = caption_for_addon(job["caption"], extras["addon"])
@@ -247,10 +252,12 @@ def publish_due_jobs(
             )
             recent_posts.insert(0, {"caption": posted_caption, "hook": job["hook"]})
             stats["published"] += 1
-            if isinstance(result.get("features"), dict) and result.get("mode") == "live":
-                try:
-                    _record_health(db, extras, result["features"], run_now)
-                except Exception as exc:  # bookkeeping only; the post is out
+            if isinstance(result.get("features"), dict):
+                try:  # bookkeeping only; the post is out
+                    if result.get("mode") == "live":
+                        _record_health(db, extras, result["features"], run_now)
+                    set_music_source(db, job["script_id"], result["features"].get("music_source"))
+                except Exception as exc:
                     LOG.warning("Feature health not recorded for job %s (%s)", job["id"], type(exc).__name__)
         except Exception as exc:
             # Meta error messages never include the access token (see MetaAPIError).

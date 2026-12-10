@@ -396,6 +396,21 @@ def test_switching_music_off_resets_a_stale_label_and_brings_the_bed_level_back(
     assert "music_db_planned" not in _script_meta(db, script_id)
 
 
+def test_the_label_after_publishing_changes_only_planned_scripts(tmp_path: Path) -> None:
+    from app.publishing.ig_audio import set_music_source
+
+    _settings, db = _setup(tmp_path)
+    planned = _script(db, 1, variant={"music_source": "ig_audio", "voice_speed": 1.0})["id"]
+    unplanned = _script(db, 2, variant={"voice_speed": 1.0})["id"]
+    plain = _script(db, 3)["id"]
+
+    for script_id in (planned, unplanned, plain):
+        set_music_source(db, script_id, "none")
+
+    assert _variant(db, planned) == {"music_source": "none", "voice_speed": 1.0}
+    assert _variant(db, unplanned) == {"voice_speed": 1.0} and _variant(db, plain) is None
+
+
 def test_the_render_is_unchanged_when_music_is_off_or_planning_fails(tmp_path: Path, monkeypatch) -> None:
     settings, db = _setup(tmp_path, ig_audio_mode="off")
     calls = _music_list(monkeypatch)

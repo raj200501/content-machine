@@ -40,13 +40,14 @@ What gets recorded after publishing
      "refused": [feature, ...],                   # those Meta refused: named in its error, or the one guess its retry confirmed
      "addon_skipped": str,                        # only when a script's add-on was not sent
      "audio_skipped": str,                        # only when a planned track was not sent
-     "music_source": "ig_audio" | "bed" | "none"} # the render's music plan, when there was one
+     "music_source": "ig_audio" | "bed" | "none"} # the music the reel went out with, when it was planned
 
-The script's ``metadata.variant.music_source`` holds the same plan, so the
-experiments summary compares Instagram music with the generated bed. A failed
-publish adds one to ``publish_jobs.metadata_json["publish_failures"]`` (a requeue
-because the rendered file is not on the runner does not); after one, the cover and
-audio name are left out, after two the add-on and the Instagram track too.
+The script's ``metadata.variant.music_source`` holds the same value, so the
+experiments summary compares Instagram music with the generated bed; a reel
+rendered for a track that did not attach went out with neither and counts as
+"none". A failed publish adds one to ``publish_jobs.metadata_json["publish_failures"]``
+(a requeue because the rendered file is not on the runner does not); after one, the
+cover and audio name are left out, after two the add-on and the Instagram track too.
 
 Caption semantics (IG User Media reference and the Caption add-ons guide): an
 add-on needs a non-empty caption, and "the caption is the poll question or the

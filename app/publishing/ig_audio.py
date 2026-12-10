@@ -16,7 +16,8 @@ music tracks would clash) and publishing attaches the track with
 or no usable track mean "bed", exactly as before, and so does a reel whose publish
 already failed twice (publishing then leaves new features out). If attaching fails
 at publish time the reel goes out with voice and sound effects only, and that is
-recorded.
+recorded: its experiment arm (``variant.music_source``) becomes "none"
+(``set_music_source``).
 """
 
 from __future__ import annotations
@@ -323,3 +324,16 @@ def apply_music_plan(
     if source == "ig_audio":
         settings = settings.model_copy(update={"music_bed": False})
     return {**script_row, "metadata_json": metadata_json}, settings, plan
+
+
+def set_music_source(db: Database, script_id: int, source: str | None) -> None:
+    """Make a planned script's experiment arm (``variant.music_source``) what its reel
+    really carried: "none" when the track did not attach to a reel rendered without
+    the bed (voice and sound effects only)."""
+
+    if not source:
+        return
+    meta = json_loads((db.script_by_id(int(script_id)) or {}).get("metadata_json"), default={}) or {}
+    variant = meta.get("variant")
+    if isinstance(variant, dict) and "music_source" in variant and variant["music_source"] != source:
+        _save_meta(db, int(script_id), {**meta, "variant": {**variant, "music_source": source}})
