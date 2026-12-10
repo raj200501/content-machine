@@ -217,6 +217,7 @@ def to_package(topic: PlannedTopic, script: FormatScript, evidence_items: list[d
         caption=caption,
         evidence=evidence,
         metadata={
+            **(getattr(script, "meta", None) or {}),  # segment keys first: the core keys below win
             "format": script.format,
             "scenes": script.scenes,
             "hook_id": script.hook_id,

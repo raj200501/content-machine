@@ -382,6 +382,8 @@ NO_CAPTION_STAGES = {"weak", "strong", "question", "bad", "good", "edit"}
 
 
 def wants_captions(shot: Shot) -> bool:
+    if shot.spec.get("captions") is False:
+        return False  # the scene shows its own words (a code card, a quote)
     if has_hook(shot) or str(shot.spec.get("headline") or "").strip() and shot.index > 0:
         return False  # the headline is on screen; never the same words twice
     if is_close(shot):
@@ -2094,6 +2096,21 @@ DRAWERS = {
 HOOKS = {"alert_hook", "spotlight_intro", "countdown_intro", "tier_board", "redline", "chat", "hack"}
 
 
+def register_drawer(kind: str, fn, *, hook: bool = False) -> None:
+    """Add a scene drawer from a module in ``app/media/drawers/``. ``hook=True`` draws the
+    kind's first scene as a designed frame-0 hook. A kind gets one drawer: registering a
+    different function for a kind that already has one is an error."""
+
+    if not kind:
+        raise ValueError("scene kind must be non-empty")
+    existing = DRAWERS.get(kind)
+    if existing is not None and existing is not fn:
+        raise ValueError(f"scene kind {kind!r} already has a drawer")
+    DRAWERS[kind] = fn
+    if hook:
+        HOOKS.add(kind)
+
+
 def background(seed: int, t: float, world: World | str = "classic") -> Image.Image:
     return world_background(world, seed, t)
 
@@ -2541,3 +2558,9 @@ def render_studio(settings: Settings, script_row: dict, output_root: Path) -> Re
         metadata=metadata,
         fallback_used=False,
     )
+
+
+# Show segments add their scene drawers from app/media/drawers/ (imported last: they use the names above).
+from app.media import drawers as _drawers  # noqa: E402
+
+_drawers.load_all()

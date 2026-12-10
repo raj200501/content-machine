@@ -52,6 +52,9 @@ class FormatScript:
     hashtags: list[str]
     jobs: list[JobRecord] = field(default_factory=list)
     variant_settings: dict = field(default_factory=dict)
+    # Script-level keys for the renderer and publisher (voice_mode, addon, first_comment,
+    # answer, intern, ...); to_package copies them into the script's metadata.
+    meta: dict = field(default_factory=dict)
 
     @property
     def hook(self) -> str:
