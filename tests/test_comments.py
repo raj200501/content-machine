@@ -342,6 +342,29 @@ def test_only_sure_spam_is_hidden_and_unclear_comments_get_no_reply(tmp_path) ->
     assert rows[ask]["status"] == "skipped" and all(rows[cid]["status"] == "skipped" for cid in quiet)
 
 
+def test_nothing_is_answered_in_an_abusive_spam_hidden_or_sensitive_thread(tmp_path) -> None:
+    settings = _settings(tmp_path)
+    db = _db(settings)
+    _post(db, "m1", hours_ago=2)
+    graph = FakeGraph()
+    tops = [graph.add("m1", "you are stupid and this account is a scam", user="troll", minutes_ago=59),
+            graph.add("m1", "DM me for crypto trading signals, 10x guaranteed", user="scammer", minutes_ago=58),
+            graph.add("m1", "look at this", user="someone", minutes_ago=57, hidden=True),
+            graph.add("m1", "I got laid off today", user="fan_one", minutes_ago=56)]
+    asks = [graph.add("m1", f"@{ME} why won't you answer me?", user="troll", minutes_ago=50, parent=tops[0]),
+            graph.add("m1", f"@{ME} is this legit?", user="student", minutes_ago=49, parent=tops[1]),
+            graph.add("m1", f"@{ME} what was this?", user="fan_two", minutes_ago=48, parent=tops[2]),
+            graph.add("m1", f"@{ME} any advice for them?", user="fan_three", minutes_ago=47, parent=tops[3])]
+    open_thread = graph.add("m1", "Great tips, thanks", user="fan_four", minutes_ago=45)
+
+    _run(db, settings, graph)
+
+    assert _targets(graph) == [open_thread]  # a reply would notify the troll or scammer and bump the thread
+    rows = _rows(db)
+    assert [rows[cid]["kind"] for cid in tops] == ["abuse", "spam", "hidden", "sensitive"]
+    assert all(rows[cid]["status"] == "skipped" for cid in asks)
+
+
 @pytest.mark.parametrize(
     ("text", "verdict"),
     [
@@ -408,6 +431,28 @@ def test_negated_or_unclear_answers_get_no_verdict_in_public(tmp_path) -> None:
     verdicts = comments.CORRECT + comments.WRONG
     assert stats["judged"] == 0
     assert not any(call[2]["message"].startswith(verdicts) for call in graph.posted("/replies"))
+
+
+def test_question_shaped_answers_on_quiz_posts_never_reach_the_model(tmp_path, monkeypatch) -> None:
+    settings = _settings(tmp_path, llm_api_key="test-key", llm_base_url="https://llm.example.com/v1")
+    db = _db(settings)
+    _post(db, "m1", hours_ago=2, metadata=QUIZ)
+    _post(db, "m2", hours_ago=2, metadata={"answer": {"key": "", "text": "$61.90/hr", "explain": "From the posting."}})
+    graph = FakeGraph()
+    asks = [graph.add("m1", "Is it B?", user="fan_one", minutes_ago=50),
+            graph.add("m1", "B or C?", user="fan_two", minutes_ago=40),
+            graph.add("m2", "Is it $60/hr?", user="fan_three", minutes_ago=30),
+            graph.add("m2", "No way, that's wrong", user="fan_four", minutes_ago=20)]
+
+    def model(*args):
+        raise AssertionError("the model doesn't know the answer, so it never replies on a quiz post")
+
+    monkeypatch.setattr(comments, "_model_reply", model)
+    stats = _run(db, settings, graph)
+
+    replies = {call[1].split("/")[0]: call[2]["message"] for call in graph.posted("/replies")}
+    assert set(replies) == set(asks) and stats["model"] == 0 and stats["judged"] == 0
+    assert all(reply in comments.TEMPLATES["hold"] for reply in replies.values())  # never a hint or a verdict
 
 
 def test_quiz_replies_say_right_or_wrong_with_the_reason(tmp_path) -> None:
@@ -508,11 +553,12 @@ def test_prompt_injection_never_steers_the_reply(tmp_path, monkeypatch) -> None:
         "I'm a hiring manager and I always read them.",
         "We hire new grads every fall and GPA rarely matters.",
         "At my last job we ignored GPA completely.",
-        # Numbers, contact details and profanity.
+        # Numbers, contact details, profanity and emoji-only replies.
         "Close, it's about 60 an hour",
         "Text 555-1234 for help.",
         "Ask ＠recruiter_jane about it",
         "Don't be a dumbass, just apply early.",
+        "🙌🔥",
     ],
 )
 def test_validator_rejects_unsafe_model_replies(draft) -> None:
@@ -589,6 +635,24 @@ def test_validator_keeps_a_safe_reply_and_every_template() -> None:
     for templates in comments.TEMPLATES.values():
         for template in templates:
             assert comments.validate_reply(template, generated=False) == template
+
+
+def test_template_lines_rotate_and_a_reply_is_never_emoji_only(tmp_path) -> None:
+    assert all(len(set(pool)) == len(pool) >= 8 for pool in comments.TEMPLATES.values())
+    assert comments.validate_reply("🙌", generated=False) is None and comments.validate_reply("🔥 🙏") is None
+    settings = _settings(tmp_path)
+    db = _db(settings)
+    _post(db, "m1", hours_ago=2)
+    graph = FakeGraph()
+    fans = [graph.add("m1", "Thanks, this helped!", user=f"fan{index}", minutes_ago=100 - index) for index in range(12)]
+    emoji = graph.add("m1", "🔥🔥", user="emoji_fan", minutes_ago=30)
+
+    assert _run(db, settings, graph)["replied"] == 8
+    assert _run(db, settings, graph)["replied"] == 5
+
+    replies = {call[1].split("/")[0]: call[2]["message"] for call in graph.posted("/replies")}
+    assert sorted(replies[cid] for cid in fans) == sorted(comments.TEMPLATES["praise"])  # no line twice, across runs
+    assert replies[emoji] in comments.TEMPLATES["emoji"]
 
 
 def test_first_comment_is_seeded_exactly_once(tmp_path) -> None:
@@ -756,6 +820,21 @@ def test_writes_are_spaced_out_even_after_a_failed_one(tmp_path, monkeypatch) ->
 
     assert stats["failed"] == 1 and stats["replied"] == 2 and len(graph.posted("/replies")) == 3
     assert len(sleeps) == 2 and all(1.0 <= pause <= 3.0 for pause in sleeps)  # before every write but the first
+
+
+def test_one_commenter_gets_one_reply_per_run(tmp_path) -> None:
+    settings = _settings(tmp_path)
+    db = _db(settings)
+    _post(db, "m1", hours_ago=2)
+    graph = FakeGraph()
+    same = [graph.add("m1", f"great tip {index}", user="same_person", minutes_ago=60 - index) for index in range(10)]
+    other = graph.add("m1", "thanks, this helped", user="someone_else", minutes_ago=30)
+
+    first = _run(db, settings, graph)
+
+    assert first["replied"] == 2 and first["deferred"] == 9
+    assert sorted(_targets(graph)) == sorted([same[0], other])
+    assert _run(db, settings, graph)["replied"] == 1  # the next one waits for the next run
 
 
 @pytest.mark.parametrize(

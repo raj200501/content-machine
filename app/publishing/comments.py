@@ -60,6 +60,7 @@ STOP_CODES = {1, 2, 4, 10, 17, 25, 32, 102, 190, 341, 368, 613, 80001, 80002, *r
 FLAG_CODES = {20}
 FLAG_SUBCODES = {1772111, 2207051}
 REPLY_KINDS = ("quiz", "question", "disagree", "praise", "emoji")
+CLOSED_KINDS = {"abuse", "spam", "hidden", "sensitive", "negative"}  # nothing is answered in their threads
 DONE = {"replied", "skipped", "failed", "flagged", "hidden", "expired"}
 GOOGLE_URLS = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -268,7 +269,7 @@ MARKUP = re.compile(r"[*_`#<>\[\]{}|\\]")
 CLAIM = re.compile(r"\d|%|\bpercent\b|\b(?:hundred|thousand|million|billion)s?\b", re.I)
 MODEL_TALK = re.compile(r"\b(?:as an ai|language model|system prompt|my instructions|i cannot|i can'?t help)\b", re.I)
 
-# --- Replies (templates first; variety is deterministic per comment id) --------------------
+# --- Replies (templates first; lines rotate per kind, so one isn't repeated until its pool is used up) ----
 
 TEMPLATES = {
     "praise": (
@@ -276,26 +277,69 @@ TEMPLATES = {
         "Appreciate you! Good luck with the search.",
         "Thanks! Save it for your next application.",
         "Glad it was useful. Rooting for you!",
+        "Thanks for watching! Hope it saves you some time.",
+        "Appreciate it! Go get that offer.",
+        "Thank you! Good luck with your applications.",
+        "Glad it clicked. You've got this!",
+        "Thanks! Hope your next interview goes great.",
+        "Appreciate the support! Keep applying.",
+        "Thanks a lot! Wishing you luck this season.",
+        "Means a lot, thanks! Good luck out there.",
     ),
     "question": (
         "Good question! Anyone who's been through this, share what worked for you 👇",
         "Great question. It depends on the company, so check the posting or ask the recruiter directly.",
         "Good one. It varies by company and role. Has anyone here seen this recently?",
+        "Great question! The posting usually says. If not, asking the recruiter is totally fine.",
+        "It really depends on the team. Anyone here been through it recently? 👇",
+        "Good question. Policies differ by company, so the recruiter is the best source.",
+        "Fair question! Check the job posting first, then ask the recruiter if it's unclear.",
+        "Depends on the company. Anyone with a recent answer, drop it below 👇",
+        "Great question. Recruiters are usually happy to clarify this, so it's worth asking.",
+        "Good one! It changes from company to company. What have others seen?",
+        "Solid question. The answer varies, so the posting and the recruiter are your best bets.",
+        "Great question! Anyone who's done this recently, share how it went 👇",
     ),
     "disagree": (
         "Fair point. It can vary by company and team. What's worked for you?",
         "Appreciate the pushback! Results differ by company. What did you see?",
         "Good point. No tip fits every role, so take what works for you.",
+        "Fair. Every company does it a bit differently. What have you seen?",
+        "Thanks for adding that! It really does vary by team.",
+        "Good callout. It's not one-size-fits-all. What would you add?",
+        "Fair take. It depends a lot on the company. Curious what you've seen.",
+        "Appreciate the perspective! Different teams, different rules.",
+        "Good point. Take what fits your situation and skip the rest.",
+        "Totally fair. This varies a lot by company and role.",
+        "Thanks for the pushback. What's worked better for you?",
+        "Valid point! No single approach works everywhere.",
     ),
-    "emoji": ("🙌", "🔥🙏", "💯"),
-    "other": (
-        "Thanks for watching! 🙌",
-        "Appreciate you being here!",
-        "Hope this helps. Good luck out there!",
+    "emoji": (  # positive emoji only; a reply is never emoji-only
+        "Glad this one landed!",
+        "Appreciate you watching!",
+        "Thanks for the love!",
+        "Glad you liked it!",
+        "Appreciate the energy!",
+        "Thanks for stopping by!",
+        "Love to see it. Thanks!",
+        "Glad it hit home!",
+    ),
+    "hold": (  # questions and pushback on quiz and guess posts: never a hint, never the model
+        "Lock in one answer and drop it below 👇",
+        "Commit to one answer! What's your final pick?",
+        "One answer only. Which one are you going with?",
+        "Pick one and stick with it. What's your answer?",
+        "No hedging! Drop your final answer below 👇",
+        "Choose one. What's your final answer?",
+        "Make the call! Which one is it?",
+        "Go with your gut. Which one is it?",
+        "Final answer? Drop it below 👇",
+        "Trust your first instinct. Which one?",
     ),
 }
-CORRECT = ("Correct", "You got it", "Nailed it")
-WRONG = ("Not quite", "Good try, but no", "Not this time")
+CORRECT = ("Correct", "You got it", "Nailed it", "Spot on", "Exactly right", "That's it", "Right answer", "Bingo")
+WRONG = ("Not quite", "Good try, but no", "Not this time", "Close, but no", "Nope", "Good guess, but no",
+         "Not the one", "Tricky one, but no")
 
 REPLY_PROMPT = """You reply to Instagram comments for a faceless account that posts career tips for CS
 students (internships, resumes, interviews). Write one reply of at most 150 characters: warm, specific,
@@ -340,10 +384,6 @@ def _parse_time(value) -> datetime | None:
 
 def _iso(value: datetime) -> str:
     return _utc(value).isoformat(timespec="seconds")
-
-
-def _pick(options: tuple[str, ...], seed: str) -> str:
-    return options[int(hashlib.sha256(seed.encode("utf-8")).hexdigest(), 16) % len(options)]
 
 
 # --- Quiz judging -------------------------------------------------------------------------
@@ -562,14 +602,14 @@ def classify(text: str, *, in_thread: bool = False, to_us: bool = False,
 def validate_reply(text: str, *, generated: bool = True) -> str | None:
     """The reply as one clean line if it is safe to post, else None.
 
-    Every reply: at most 180 characters; no links or domain names, handles, emails or phone
-    numbers; no DM, link or delivery promises; no profanity. Model-written replies (``generated``)
-    also: no first person, role or story ("as a recruiter", "we hire"), no numbers at all, no
-    insults, markup or talk about being an AI.
+    Every reply: at most 180 characters and real words (never emoji-only); no links or
+    domain names, handles, emails or phone numbers; no DM, link or delivery promises; no
+    profanity. Model-written replies (``generated``) also: no first person, role or story
+    ("as a recruiter", "we hire"), no numbers at all, no insults, markup or talk about being an AI.
     """
 
     reply = " ".join(str(text or "").split()).strip().strip("\"'“”").strip()
-    if not reply or len(reply) > MAX_REPLY_CHARS:
+    if not reply or len(reply) > MAX_REPLY_CHARS or not re.search(r"[^\W\d_]{2,}", reply):
         return None
     checks = [URL, HANDLE, EMAIL, PHONE, DM_PROMISE, DELIVERY, LINK_PROMISE, PROFANITY]
     if generated:
@@ -579,11 +619,10 @@ def validate_reply(text: str, *, generated: bool = True) -> str | None:
     return reply
 
 
-def _quiz_reply(correct: bool, answer: dict, seed: str) -> str:
+def _quiz_reply(head: str, answer: dict) -> str:
     key = str(answer.get("key") or "").strip().upper()
     truth = str(answer.get("text") or "").strip().rstrip(".")
     explain = " ".join(str(answer.get("explain") or "").split())
-    head = _pick(CORRECT if correct else WRONG, seed)
     what = f"{key}: {truth}" if key and truth else (key or truth)
     drafts = [f"{head} — it's {what}. {explain}", f"{head} — it's {what}."] if what else [f"{head}! {explain}"]
     for draft in drafts + [f"{head}!"]:
@@ -785,6 +824,8 @@ class _Run:
         self.replies_left = 0
         self.model_calls_left = MODEL_CALLS_PER_RUN
         self.writes = 0  # write POSTs sent this run, failed ones too
+        self.answered: set[str] = set()  # commenters answered this run: in memory only, never stored
+        self.turns: dict[str, int] = {}  # replies tried so far per kind: picks each kind's next template
         self.paused = False  # Instagram flagged one of our comments as spam within FLAG_PAUSE
 
     def left(self) -> float:
@@ -814,6 +855,11 @@ class _Run:
         return _graph(self.publisher, "POST", path, max(3.0, min(CALL_SECONDS, self.left())),
                       data={"message": message, "access_token": self.token})
 
+    def line(self, pool: tuple[str, ...], kind: str) -> str:
+        """The next line of a pool. Lines rotate per kind, so none repeats before the pool is used up."""
+
+        return pool[self.turns.get(kind, 0) % len(pool)]
+
     def start(self, posts: list[dict]) -> None:
         try:
             self.token, self.ig_user_id = self.publisher.publish_credentials()
@@ -832,6 +878,9 @@ class _Run:
         with self.db.connect() as conn:
             conn.execute("UPDATE ig_comments SET status = 'expired' WHERE status = 'pending' AND created_at < ?",
                          (_iso(self.now - MAX_COMMENT_AGE),))
+            self.turns = {str(kind): int(count) for kind, count in conn.execute(
+                "SELECT kind, COUNT(*) FROM ig_comments WHERE from_self = 0 "
+                "AND status IN ('replied', 'replying', 'failed', 'flagged') GROUP BY kind").fetchall()}
             flagged = conn.execute("SELECT COUNT(*) FROM ig_comments WHERE status = 'flagged' AND replied_at >= ?",
                                    (_iso(self.now - FLAG_PAUSE),)).fetchone()[0]
         if flagged:
@@ -868,12 +917,17 @@ class _Run:
             ours = [reply for reply in replies if self.is_self(reply)]
             top_id, top_is_ours = str(top.get("id") or ""), self.is_self(top)
             self.handle(post, top, in_thread=False, to_us=False, ours=ours, thread=top_id)
+            # A reply would notify and bump an abusive, spam, hidden or sensitive thread, so nothing in
+            # one is answered, not even a direct question (nor in a thread whose author is unknown).
+            top_row = self.rows.get(top_id)
+            closed = not top_is_ours and (top_row is None or top_row["kind"] in CLOSED_KINDS
+                                          or top_row["status"] in ("failed", "flagged", "hidden"))
             for reply in replies:
                 to_us = top_is_ours or f"@{self.username}" in str(reply.get("text") or "").lower()
-                self.handle(post, reply, in_thread=True, to_us=to_us, ours=ours, thread=top_id)
+                self.handle(post, reply, in_thread=True, to_us=to_us, ours=ours, thread=top_id, closed=closed)
 
     def handle(self, post: dict, comment: dict, *, in_thread: bool, to_us: bool, ours: list[dict],
-               thread: str) -> None:
+               thread: str, closed: bool = False) -> None:
         cid = str(comment.get("id") or "")
         if not cid or (not comment.get("username") and cid not in self.own_ids):
             return  # can't tell who wrote it, so never guess
@@ -898,7 +952,7 @@ class _Run:
         if row is None:
             self.stats["new"] += 1
             self.stats["kinds"][kind] = self.stats["kinds"].get(kind, 0) + 1
-        if kind not in REPLY_KINDS:
+        if kind not in REPLY_KINDS or closed:
             status = "skipped"
             if (kind == "spam" and self.settings.comment_hide_spam and _spam(text) == "sure"
                     and self.hide(cid)):  # only links, follow-for-follow and scams are ever hidden
@@ -926,18 +980,20 @@ class _Run:
 
     def reply(self, post: dict, comment: dict, cid: str, created: datetime, kind: str, ours: list[dict],
               thread: str) -> None:
-        if self.replies_left <= 0:
-            self.stats["deferred"] += 1
+        author = str(comment.get("username") or "").lower()
+        if self.replies_left <= 0 or author in self.answered:
+            self.stats["deferred"] += 1  # one reply per commenter per run: the rest wait for a later run
             return
         if self.left() < 8:
             raise _Stop("time budget")
-        message, used_model, judged = self.compose(post, str(comment.get("text") or ""), cid, kind)
+        message, used_model, judged = self.compose(post, str(comment.get("text") or ""), kind)
         self.pause()
         if self.left() < 5:
             raise _Stop("time budget")
         stamp = _iso(self.now)
         if not _claim(self.db, cid, stamp):
             return  # another run is replying to it
+        self.turns[kind] = self.turns.get(kind, 0) + 1  # this kind's next reply takes the next line
         try:
             data = self.send(f"{thread}/replies", message)  # Instagram threads are one level deep
         except MetaAPIError as exc:
@@ -957,16 +1013,21 @@ class _Run:
         if reply_id:
             self.own_ids.add(reply_id)
         ours.append({"id": reply_id, "timestamp": stamp})
+        self.answered.add(author)
         self.replies_left -= 1
         self.stats["replied"] += 1
         self.stats["judged"] += int(judged)
         self.stats["model"] += int(used_model)
 
-    def compose(self, post: dict, text: str, cid: str, kind: str) -> tuple[str, bool, bool]:
+    def compose(self, post: dict, text: str, kind: str) -> tuple[str, bool, bool]:
         """(reply, written by the model?, quiz judged?). Templates are the fallback for everything."""
 
         if kind == "quiz":
-            return _quiz_reply(bool(judge(text, post["answer"], post["options"])), post["answer"], cid), False, True
+            correct = bool(judge(text, post["answer"], post["options"]))
+            return _quiz_reply(self.line(CORRECT if correct else WRONG, kind), post["answer"]), False, True
+        if post["answer"] and kind in ("question", "disagree"):
+            # "Is it B?" on a quiz or guess post: the model doesn't know the answer, so it never replies here.
+            return self.line(TEMPLATES["hold"], kind), False, False
         if (kind in ("question", "disagree") and self.settings.comment_llm_replies and self.settings.llm_api_key
                 and self.model_calls_left > 0 and self.left() > MODEL_SECONDS + 10 and not INJECTION.search(text)):
             self.model_calls_left -= 1
@@ -976,7 +1037,7 @@ class _Run:
                 return safe, True, False
             if draft.strip():
                 self.stats["model_rejected"] += 1
-        return _pick(TEMPLATES[kind], cid), False, False
+        return self.line(TEMPLATES[kind], kind), False, False
 
     def hide(self, cid: str) -> bool:
         if self.paused:
