@@ -15,27 +15,12 @@
     "audio_mood": "tense"
   },
   {
-    "id": "leetcode-out-loud",
-    "first_frame_text": "Silent LeetCode is fake practice.",
-    "lines": [
-      {"text": "Stop doing LeetCode in silence.", "role": "hook"},
-      {"text": "You solve it fine alone, at 1 AM, with music on.", "role": "context"},
-      {"text": "Then a live round asks you to explain, and your brain empties.", "role": "pre_reveal"},
-      {"text": "Narrate every practice problem out loud. Even alone. Especially alone.", "role": "reveal"}
-    ],
-    "payoff": {"title": "Practice like it's live", "lines": ["Say the brute force first", "Name the pattern out loud", "State the Big O before coding", "Talk through one test case"]},
-    "engagement": {"type": "poll", "question": "Do you practice out loud?", "options": ["Always", "Only in mocks", "Never", "To my rubber duck"]},
-    "send_line": "Send this to the friend who solves problems in total silence.",
-    "opinion": true,
-    "audio_mood": "upbeat"
-  },
-  {
     "id": "problem-500-wont-save-you",
     "first_frame_text": "Problem 500 won't save you.",
     "lines": [
       {"text": "Problem 500 won't save you.", "role": "hook"},
-      {"text": "Change one detail in a problem you've solved, and it's brand new again.", "role": "context"},
-      {"text": "That's memorizing answers. Learn the pattern under them instead.", "role": "reveal"},
+      {"text": "Tweak one detail in a problem you've solved. Stuck again?", "role": "context"},
+      {"text": "Then you memorized answers. Learn the pattern under them instead.", "role": "reveal"},
       {"text": "A dozen patterns beat 500 answers.", "role": "close"}
     ],
     "payoff": {"title": "Learn patterns, not problems", "lines": ["Two pointers · sliding window", "BFS, DFS · binary search", "Heaps · intervals · DP", "Tag every solve with its pattern"]},
@@ -51,9 +36,9 @@
       {"text": "Fifty hards? Wrong flex.", "role": "hook"},
       {"text": "That hard took you four hours. An interview gives you maybe forty minutes.", "role": "context"},
       {"text": "I'd rather be fast on mediums than slow on hards.", "role": "reveal"},
-      {"text": "Fast mediums look like talent. Slow hards look like panic.", "role": "close"}
+      {"text": "Clean mediums in twenty-five minutes. That's the flex.", "role": "close"}
     ],
-    "payoff": {"title": "Where your hours should go", "lines": ["Mediums until you hit 25 min", "Then one hard a week", "Easy ones only to warm up"]},
+    "payoff": {"title": "Where your hours should go", "lines": ["Mediums until you're under 25 min", "Then one hard a week", "Easy ones only to warm up"]},
     "engagement": {"type": "poll", "question": "What do you grind most?", "options": ["Easy", "Medium", "Hard", "I don't grind"]},
     "send_line": "Send this to the friend who spent all weekend on one hard.",
     "opinion": true,
@@ -84,7 +69,7 @@
       {"text": "It's an experiment. Run it like one.", "role": "close"}
     ],
     "payoff": {"title": "Run it like an experiment", "lines": ["Log: applied → OA → interview", "Change one thing per 25 apps", "Keep whatever raises your OA rate"]},
-    "engagement": {"type": "poll", "question": "How many apps have you sent this season?", "options": ["Under 50", "50–200", "200–500", "Don't make me count"]},
+    "engagement": {"type": "poll", "question": "How often does your resume change?", "options": ["Every week", "Every month", "Once a season", "It never has"]},
     "send_line": "Send this to the friend whose job spreadsheet has 500 rows.",
     "opinion": true,
     "audio_mood": "tense"
@@ -108,10 +93,10 @@
     "first_frame_text": "AI can build your project. Not users.",
     "lines": [
       {"text": "AI can't fake real users.", "role": "hook"},
-      {"text": "A weather app used to show effort. Now one prompt builds it.", "role": "context"},
+      {"text": "A weather app used to show effort. Now one prompt can build it.", "role": "context"},
       {"text": "So prove what a prompt can't: users, ugly bugs, choices you can defend.", "role": "reveal"}
     ],
-    "payoff": {"title": "Make it un-promptable", "lines": ["Get 20 people using it", "Write up one bug you hunted down", "Explain one tradeoff you made"]},
+    "payoff": {"title": "Make it un-promptable", "lines": ["Real people using it, not just you", "One bug you hunted down, written up", "One tradeoff you can defend"]},
     "engagement": {"type": "poll", "question": "Is a portfolio project still worth it with AI around?", "options": ["Yes, with real users", "Only to learn", "Not anymore"]},
     "send_line": "Send this to the friend who vibe-coded their portfolio in one night.",
     "opinion": true,
@@ -128,44 +113,16 @@
     ],
     "payoff": {"title": "Win the OA honestly", "lines": ["Timed practice, no autocomplete", "Read the constraints first", "Be able to explain every line"]},
     "engagement": {"type": "poll", "question": "Should OAs just allow AI?", "options": ["Yes, it's the job now", "No, test the basics", "Make every round live"]},
-    "send_line": "Send this to the friend with an OA due Sunday night.",
+    "send_line": "Send this to the friend who says everyone uses AI on OAs now.",
     "opinion": true,
     "audio_mood": "tense"
-  },
-  {
-    "id": "juniors-read-more-than-you-write",
-    "first_frame_text": "AI writes the code. Can you read it?",
-    "lines": [
-      {"text": "Juniors: read more than you write.", "role": "hook"},
-      {"text": "Writing code got cheap. Reading it fast and critically didn't.", "role": "context"},
-      {"text": "So practice on code you didn't write. That's where juniors stand out now.", "role": "reveal"}
-    ],
-    "payoff": {"title": "Get fast at reading code", "lines": ["Review one open-source PR a week", "Trace one bug to its root cause", "Explain a stranger's code out loud"]},
-    "engagement": {"type": "poll", "question": "How worried are you about AI and entry-level jobs?", "options": ["Very", "A little", "Not at all"]},
-    "send_line": "Send this to the friend who's never opened someone else's repo.",
-    "opinion": true,
-    "audio_mood": "neutral"
-  },
-  {
-    "id": "gpa-expires-after-one-job",
-    "first_frame_text": "Your GPA expires after one job.",
-    "lines": [
-      {"text": "GPA expires. Proof doesn't.", "role": "hook"},
-      {"text": "It helps with your first internship. After that, they ask what you shipped.", "role": "context"},
-      {"text": "So don't skip building things to protect a 3.9.", "role": "reveal"}
-    ],
-    "payoff": {"title": "Spend your hours like this", "lines": ["Clear the GPA bar you need", "Then build instead of polishing", "One shipped thing > +0.1 GPA"]},
-    "engagement": {"type": "poll", "question": "What got you more interviews?", "options": ["My GPA", "My projects", "Neither yet"]},
-    "send_line": "Send this to the friend skipping hackathons to protect a 3.9.",
-    "opinion": true,
-    "audio_mood": "hype"
   },
   {
     "id": "dont-list-a-2-9",
     "first_frame_text": "Don't put a 2.9 on your resume.",
     "lines": [
       {"text": "Don't list a 2.9.", "role": "hook"},
-      {"text": "A blank line can't be filtered out. A 2.9 can.", "role": "context"},
+      {"text": "A 2.9 can screen you out before anyone reads your projects.", "role": "context"},
       {"text": "If a form asks, answer honestly. Your resume doesn't have to volunteer it.", "role": "reveal"}
     ],
     "payoff": {"title": "Low GPA, smart resume", "lines": ["Leave it off the resume", "Relevant courses with A's? List those", "Answer every form honestly", "Let projects fill the space"]},
@@ -205,20 +162,6 @@
     "audio_mood": "hype"
   },
   {
-    "id": "to-whom-it-may-concern-no",
-    "first_frame_text": "'I am writing to apply.' Delete it.",
-    "lines": [
-      {"text": "'To whom it may concern'? No.", "role": "hook"},
-      {"text": "Same with 'I am writing to apply.' They know. You applied.", "role": "context"},
-      {"text": "Open with proof: the thing you built that's closest to what they make.", "role": "reveal"}
-    ],
-    "payoff": {"title": "A first line that works", "lines": ["'I built [thing] for [N] users.'", "'It's close to what your team does.'", "Then one line on why them"]},
-    "engagement": {"type": "comment_prompt", "prompt": "What's the first line of your cover letter right now?"},
-    "send_line": "Send this to the friend still opening with 'To whom it may concern.'",
-    "opinion": true,
-    "audio_mood": "upbeat"
-  },
-  {
     "id": "guess-what-a-referral-does",
     "first_frame_text": "A referral won't get you hired.",
     "lines": [
@@ -227,22 +170,8 @@
       {"text": "So the resume still has to win. Fix it before you ask.", "role": "reveal"}
     ],
     "payoff": {"title": "Ask for a referral when", "lines": ["Your resume fits that exact role", "You've practiced for their OA", "You can say why this team, in a line"]},
-    "engagement": {"type": "poll", "question": "Has a referral ever gotten you an interview?", "options": ["Yes", "No", "Never had one"]},
+    "engagement": {"type": "poll", "question": "What does a referral really get you?", "options": ["The job", "An interview", "A closer look", "Nothing much"]},
     "send_line": "Send this to the friend who thinks a referral is a golden ticket.",
-    "opinion": true,
-    "audio_mood": "neutral"
-  },
-  {
-    "id": "can-you-refer-me-not-yet",
-    "first_frame_text": "'Can you refer me?' First message? No.",
-    "lines": [
-      {"text": "'Can you refer me?' Not yet.", "role": "hook"},
-      {"text": "To a stranger, that's asking them to bet their name on you.", "role": "context"},
-      {"text": "Ask about their team first. Show what you built. Then ask.", "role": "reveal"}
-    ],
-    "payoff": {"title": "The order I'd use", "lines": ["Start with alumni from your school", "One specific question about the team", "Link a project if they reply", "Ask for the referral after that"]},
-    "engagement": {"type": "comment_prompt", "prompt": "What's one question you'd ask an engineer on your dream team?"},
-    "send_line": "Send this to the friend who sent 40 'can you refer me' messages.",
     "opinion": true,
     "audio_mood": "neutral"
   },
@@ -252,7 +181,7 @@
     "lines": [
       {"text": "A master's won't fix your resume.", "role": "hook"},
       {"text": "When the search is rough, two more years of school feels safe.", "role": "context"},
-      {"text": "Then you graduate with the same resume. Plus tuition.", "role": "pre_reveal"},
+      {"text": "Build nothing there, and you graduate with the same resume. Plus tuition.", "role": "pre_reveal"},
       {"text": "Do it for a field you love, or because it's funded. Not to hide.", "role": "reveal"}
     ],
     "payoff": {"title": "A master's makes sense if", "lines": ["You'd still do it with an offer", "It's funded, or close to it", "You want ML or research roles", "You'll build real projects there"]},
@@ -315,24 +244,10 @@
       {"text": "So every Friday, three lines: what shipped, what's next, where you're stuck.", "role": "reveal"}
     ],
     "payoff": {"title": "The Friday update", "lines": ["Done: what shipped this week", "Next: what you're starting", "Stuck: where you need help"]},
-    "engagement": {"type": "comment_prompt", "prompt": "What do you wish you'd known in week one of your internship?"},
+    "engagement": {"type": "poll", "question": "What really gets the return offer?", "options": ["Great code", "Clear updates", "Both, equally", "Luck"]},
     "send_line": "Send this to the intern who's gone quiet since week two.",
     "opinion": true,
     "audio_mood": "neutral"
-  },
-  {
-    "id": "return-offer-ask-in-week-2",
-    "first_frame_text": "Return offer? Ask in week 2.",
-    "lines": [
-      {"text": "Return offer? Ask in week 2.", "role": "hook"},
-      {"text": "By week 10, it's too late to learn what they wanted.", "role": "context"},
-      {"text": "Ask your manager now: what does a great summer look like here?", "role": "reveal"}
-    ],
-    "payoff": {"title": "Ask these in week 2", "lines": ["What does a great summer look like?", "How is the return decision made?", "Who else weighs in on it?"]},
-    "engagement": {"type": "poll", "question": "Would you ask your manager this in week 2?", "options": ["Already did", "Too scary", "I will now"]},
-    "send_line": "Send this to the friend starting an internship next summer.",
-    "opinion": true,
-    "audio_mood": "upbeat"
   },
   {
     "id": "stop-collecting-connections",
@@ -344,23 +259,9 @@
     ],
     "payoff": {"title": "This week, instead", "lines": ["Pick 5 people one step ahead", "Ask each one a real question", "Tell them what you did with it"]},
     "engagement": {"type": "poll", "question": "How many of your connections have you actually talked to?", "options": ["Most", "A few", "Basically none"]},
-    "send_line": "Send this to the friend with 500 connections and zero conversations.",
+    "send_line": "Send this to the friend who connects with everyone, talks to no one.",
     "opinion": true,
     "audio_mood": "chill"
-  },
-  {
-    "id": "career-fair-bring-one-question",
-    "first_frame_text": "The career fair is for one question.",
-    "lines": [
-      {"text": "Career fair? Bring one question.", "role": "hook"},
-      {"text": "Forty resumes in a folder won't make anyone remember you.", "role": "context"},
-      {"text": "Ask what their interns built last summer. Then mention it when you apply.", "role": "reveal"}
-    ],
-    "payoff": {"title": "Career fair script", "lines": ["'Hi, I'm [name], a [year] in CS.'", "'What did interns build last summer?'", "'Can I mention you when I apply?'"]},
-    "engagement": {"type": "comment_prompt", "prompt": "What would you ask a recruiter if you knew they'd answer honestly?"},
-    "send_line": "Send this to the friend with a career fair tomorrow and no plan.",
-    "opinion": true,
-    "audio_mood": "upbeat"
   },
   {
     "id": "startup-or-big-tech-first",
@@ -392,20 +293,6 @@
     "audio_mood": "tense"
   },
   {
-    "id": "bootcamp-is-a-gym-membership",
-    "first_frame_text": "A bootcamp is a gym membership.",
-    "lines": [
-      {"text": "If you're eyeing a bootcamp, wait.", "role": "hook"},
-      {"text": "It's a gym membership. Great if you show up. It won't do the reps.", "role": "context"},
-      {"text": "Before you pay, ask for audited job outcomes. Not testimonials.", "role": "reveal"}
-    ],
-    "payoff": {"title": "Ask before you enroll", "lines": ["Who audited your job numbers?", "Hired within how many months?", "Can I talk to the last cohort?"]},
-    "engagement": {"type": "poll", "question": "Would you do a bootcamp today?", "options": ["Yes", "No", "Already did one", "Thinking about it"]},
-    "send_line": "Send this to the friend about to pay for a bootcamp.",
-    "opinion": true,
-    "audio_mood": "neutral"
-  },
-  {
     "id": "sophomores-stop-panicking",
     "first_frame_text": "Sophomore with no internship? Fine.",
     "lines": [
@@ -420,20 +307,6 @@
     "audio_mood": "emotional"
   },
   {
-    "id": "senior-with-zero-internships",
-    "first_frame_text": "Graduating with zero internships?",
-    "lines": [
-      {"text": "Senior with zero internships?", "role": "hook"},
-      {"text": "It's harder. It's not over. An internship is one path, not the only one.", "role": "context"},
-      {"text": "Your projects do the talking now. So give them real users.", "role": "reveal"}
-    ],
-    "payoff": {"title": "No internship? Stack these", "lines": ["An app strangers actually use", "Open-source PRs that merged", "A campus or part-time tech job"]},
-    "engagement": {"type": "poll", "question": "Senior year with no internship?", "options": ["That's me", "Was me, got a job", "Not me"]},
-    "send_line": "Send this to the senior who thinks it's over without an internship.",
-    "opinion": true,
-    "audio_mood": "emotional"
-  },
-  {
     "id": "spot-the-class-project",
     "first_frame_text": "Your whole class built that project.",
     "lines": [
@@ -441,7 +314,7 @@
       {"text": "Easy. It's the one every classmate has, with the same bullet.", "role": "context"},
       {"text": "Add one thing the assignment never asked for. That's your bullet.", "role": "reveal"}
     ],
-    "payoff": {"title": "Make it yours", "lines": ["Deploy it somewhere real", "Add a feature nobody assigned", "Get one user outside your class"]},
+    "payoff": {"title": "Make it yours", "lines": ["Add a feature nobody assigned", "Swap the sample data for real data", "Call it what it does, not 'Lab 4'"]},
     "engagement": {"type": "comment_prompt", "prompt": "Which class project is on your resume right now?"},
     "send_line": "Send this to the friend whose top project was graded.",
     "opinion": true,
@@ -469,7 +342,7 @@
       {"text": "A weekend of work, a demo, a group photo. Then nobody opens it again.", "role": "context"},
       {"text": "Keep one alive for a month. Get ten users. Now it's a project.", "role": "reveal"}
     ],
-    "payoff": {"title": "Hackathon to real project", "lines": ["Rip out the demo-only hacks", "Deploy it for real", "Find 10 users in a week"]},
+    "payoff": {"title": "Hackathon to real project", "lines": ["Rip out the hardcoded demo data", "Finish the one feature you faked", "Get 10 people to try it"]},
     "engagement": {"type": "poll", "question": "Has a hackathon project ever outlived the weekend?", "options": ["Yes", "No", "Never done one"]},
     "send_line": "Send this to your hackathon teammate. You know which project.",
     "opinion": true,
@@ -484,8 +357,8 @@
       {"text": "So build the thing the course taught you. Then list that first.", "role": "reveal"},
       {"text": "Cloud or security roles? Certs can matter more there.", "role": "close"}
     ],
-    "payoff": {"title": "Turn a cert into proof", "lines": ["Build one thing with what it taught", "Deploy it", "Put the project above the cert"]},
-    "engagement": {"type": "poll", "question": "How many online certificates do you have?", "options": ["0", "1–3", "4+", "Too many to admit"]},
+    "payoff": {"title": "Turn a cert into proof", "lines": ["Build one thing with what it taught", "Put the project above the cert", "Keep the certs your target jobs ask for"]},
+    "engagement": {"type": "poll", "question": "Do certs help a CS resume?", "options": ["Yes", "Only cloud or security", "No", "Not sure"]},
     "send_line": "Send this to the friend with 11 certificates and no projects.",
     "opinion": true,
     "audio_mood": "neutral"
@@ -527,84 +400,11 @@
       {"text": "A second page doesn't add proof. It adds scrolling.", "role": "context"},
       {"text": "If it doesn't fit, cut your weakest bullet. Not the margins.", "role": "reveal"}
     ],
-    "payoff": {"title": "Getting to one page", "lines": ["Cut the weakest bullet first", "Merge tiny projects into one", "Drop the course list", "Keep the font readable"]},
+    "payoff": {"title": "Getting to one page", "lines": ["Cut the weakest bullet first", "Merge tiny projects into one", "Trim coursework to your top 3", "Keep the font readable"]},
     "engagement": {"type": "poll", "question": "How long is your resume?", "options": ["One page", "Two pages", "One and a half, sadly"]},
     "send_line": "Send this to the friend with a 9-point font and zero margins.",
     "opinion": true,
     "audio_mood": "hype"
-  },
-  {
-    "id": "skill-bars-are-made-up",
-    "first_frame_text": "Python: 4/5 stars. Says who?",
-    "lines": [
-      {"text": "Python: four out of five stars?", "role": "hook"},
-      {"text": "Skill bars and star ratings are numbers you made up.", "role": "context"},
-      {"text": "List the skill. Prove it in a bullet. Let the bullet do the rating.", "role": "reveal"}
-    ],
-    "payoff": {"title": "Skills section, fixed", "lines": ["Plain list. No bars, no stars", "Group it: languages, tools, cloud", "Prove your top 3 in your bullets"]},
-    "engagement": {"type": "poll", "question": "Skill bars on a resume?", "options": ["Love them", "Delete them", "Never seen one"]},
-    "send_line": "Send this to the friend whose resume rates their Java 4 out of 5.",
-    "opinion": true,
-    "audio_mood": "upbeat"
-  },
-  {
-    "id": "tell-them-about-your-deadline",
-    "first_frame_text": "Offer due Friday? Tell the others.",
-    "lines": [
-      {"text": "Never hide an offer deadline.", "role": "hook"},
-      {"text": "Offer due Friday, two interviews still going? Tell those two companies.", "role": "context"},
-      {"text": "Some can speed things up. They can't if they don't know.", "role": "reveal"}
-    ],
-    "payoff": {"title": "Say it like this", "lines": ["'I have an offer due on [date].'", "'I'd still love to finish with you.'", "'Is there any way to move faster?'"]},
-    "engagement": {"type": "poll", "question": "Would you tell other companies about an offer deadline?", "options": ["Yes, always", "Feels pushy", "Never had one"]},
-    "send_line": "Send this to the friend sitting on an exploding offer.",
-    "opinion": true,
-    "audio_mood": "tense"
-  },
-  {
-    "id": "your-interviewer-wants-a-yes",
-    "first_frame_text": "Your interviewer is rooting for you.",
-    "lines": [
-      {"text": "They're not trying to fail you.", "role": "hook"},
-      {"text": "Your interviewer has a seat to fill. They're hoping it's you.", "role": "context"},
-      {"text": "So when they drop a hint, it's not a trap.", "role": "pre_reveal"},
-      {"text": "Take it. Say it back in your words, then build on it.", "role": "reveal"}
-    ],
-    "payoff": {"title": "When you get a hint", "lines": ["Pause. Take it seriously", "Repeat it back in your own words", "Say how it changes your plan", "Keep talking while you code"]},
-    "engagement": {"type": "comment_prompt", "prompt": "What's the best hint an interviewer ever gave you?"},
-    "send_line": "Send this to the friend who treats every interview like a trap.",
-    "opinion": true,
-    "audio_mood": "emotional"
-  },
-  {
-    "id": "five-dollars-is-a-bad-tiebreaker",
-    "first_frame_text": "Two offers, $5/hr apart?",
-    "lines": [
-      {"text": "$5/hr more? Wrong tiebreaker.", "role": "hook"},
-      {"text": "Over a 12-week summer, that's about $2,400 before tax.", "role": "context"},
-      {"text": "If the gap is that small, pick the team that'll teach you more.", "role": "reveal"},
-      {"text": "Unless you need that money. Then take the money.", "role": "close"}
-    ],
-    "payoff": {"title": "Better tiebreakers", "lines": ["Will someone review your code?", "Will you ship to real users?", "Do interns there get return offers?"]},
-    "engagement": {"type": "poll", "question": "Higher pay or better team?", "options": ["Higher pay", "Better team", "Depends on the gap"]},
-    "send_line": "Send this to the friend picking an internship by hourly rate.",
-    "opinion": true,
-    "source": "Arithmetic: $5/hr × 40 hours/week × 12 weeks = $2,400 before tax.",
-    "audio_mood": "neutral"
-  },
-  {
-    "id": "remote-intern-dont-go-quiet",
-    "first_frame_text": "Remote intern? Nobody sees you.",
-    "lines": [
-      {"text": "Remote intern? Don't go quiet.", "role": "hook"},
-      {"text": "In an office, people see you stuck. Remote, you just look quiet.", "role": "context"},
-      {"text": "Ask in the team channel, not in DMs. Show work before it's done.", "role": "reveal"}
-    ],
-    "payoff": {"title": "Be visible, remotely", "lines": ["Questions in team channels, not DMs", "Demo half-done work on calls", "Camera on when the team's is", "Thank people in public, by name"]},
-    "engagement": {"type": "poll", "question": "Is a remote internship easier or harder?", "options": ["Easier", "Harder", "Never had one"]},
-    "send_line": "Send this to the remote intern whose camera's been off since June.",
-    "opinion": true,
-    "audio_mood": "chill"
   },
   {
     "id": "one-mock-beats-fifty-problems",
@@ -614,7 +414,7 @@
       {"text": "Solo practice never tests the hard part: thinking out loud while someone watches.", "role": "context"},
       {"text": "Trade mock interviews with a friend. Forty-five minutes each, then swap seats.", "role": "reveal"}
     ],
-    "payoff": {"title": "Free mock interview", "lines": ["Pick a medium they haven't seen", "35 min: they solve it out loud", "10 min: honest feedback", "Next week, swap seats"]},
+    "payoff": {"title": "Free mock interview", "lines": ["Pick a medium they haven't seen", "35 min: they solve it out loud", "10 min: honest feedback", "Then swap seats"]},
     "engagement": {"type": "poll", "question": "Have you ever done a mock interview?", "options": ["Yes, it helped", "Yes, it hurt", "Never"]},
     "send_line": "Send this to the friend you'd trade mock interviews with.",
     "opinion": true,
@@ -631,7 +431,7 @@
     ],
     "payoff": {"title": "Getting into a lab", "lines": ["Read one recent paper from the lab", "Email: what you liked + your skills", "Ask about summer or for-credit spots", "No reply in a week? Follow up once"]},
     "engagement": {"type": "poll", "question": "Research or internship, if you could pick one?", "options": ["Research", "Internship", "Both, somehow"]},
-    "send_line": "Send this to the friend who thinks research is only for PhD people.",
+    "send_line": "Send this to the friend who thinks research is only for PhD students.",
     "opinion": true,
     "audio_mood": "upbeat"
   },
@@ -656,7 +456,7 @@
     "lines": [
       {"text": "Take the no-name internship.", "role": "hook"},
       {"text": "Small company, nobody's heard of it. You might ship more code there, not less.", "role": "context"},
-      {"text": "Next year, what you built matters more than whose logo was on it.", "role": "reveal"}
+      {"text": "Next year, real work on your resume beats a blank summer.", "role": "reveal"}
     ],
     "payoff": {"title": "Make a small internship count", "lines": ["Own one feature, start to finish", "Measure it: users, speed, hours saved", "Ask for a written reference"]},
     "engagement": {"type": "poll", "question": "Unknown company's internship, or keep looking?", "options": ["Take it", "Keep looking", "Depends on the work"]},
@@ -683,11 +483,11 @@
     "first_frame_text": "CS isn't cooked. The old playbook is.",
     "lines": [
       {"text": "CS isn't cooked.", "role": "hook"},
-      {"text": "Spam 500 apps, grind problems, and wait? That playbook is what's cooked.", "role": "context"},
+      {"text": "Same resume, 500 times, then wait? That playbook is what's cooked.", "role": "context"},
       {"text": "What works now is slower. Honestly, it's less fun.", "role": "pre_reveal"},
-      {"text": "Fewer, better applications. Projects people use. People who know your name.", "role": "reveal"}
+      {"text": "Find where you're stuck. Build things people use. Talk to actual humans.", "role": "reveal"}
     ],
-    "payoff": {"title": "The new playbook", "lines": ["30 targeted apps > 500 random", "One project with real users", "Five real conversations a month"]},
+    "payoff": {"title": "The new playbook", "lines": ["Find the stage you're failing", "One project people actually use", "Five real conversations a month"]},
     "engagement": {"type": "poll", "question": "Is CS cooked?", "options": ["Fully cooked", "Just harder now", "Never was"]},
     "send_line": "Send this to the friend who says CS is cooked every single day.",
     "opinion": true,
@@ -717,23 +517,9 @@
     ],
     "payoff": {"title": "Get it off localhost", "lines": ["Deploy it: free tiers are fine", "Add a guest login with sample data", "Put a 30-second demo in the README"]},
     "engagement": {"type": "poll", "question": "Is your best project live right now?", "options": ["Yes, it's live", "It was, once", "Localhost forever"]},
-    "send_line": "Send this to the friend whose project only works on their laptop.",
+    "send_line": "Send this to the friend whose portfolio links all say localhost.",
     "opinion": true,
     "audio_mood": "upbeat"
-  },
-  {
-    "id": "dream-company-last-not-first",
-    "first_frame_text": "Interview at your dream company first?",
-    "lines": [
-      {"text": "Dream company last, not first.", "role": "hook"},
-      {"text": "Your first interview of the season is the rusty one.", "role": "context"},
-      {"text": "Book two warm-up interviews first. Save the dream one for when you're sharp.", "role": "reveal"}
-    ],
-    "payoff": {"title": "Order your interviews", "lines": ["First: companies you'd still join", "Then: solid fits", "Last: your top choices", "Ask for a later slot if you need it"]},
-    "engagement": {"type": "poll", "question": "Have you ever bombed your first interview of the season?", "options": ["Yes", "No", "Every season"]},
-    "send_line": "Send this to the friend who booked their dream interview for Monday.",
-    "opinion": true,
-    "audio_mood": "tense"
   },
   {
     "id": "rejected-dont-cross-them-off",
@@ -779,7 +565,7 @@
   },
   {
     "id": "take-a-day-off-recruiting",
-    "first_frame_text": "Rest is part of the search.",
+    "first_frame_text": "Applying 7 days a week? Stop.",
     "lines": [
       {"text": "Seven days a week? Stop.", "role": "hook"},
       {"text": "Applying every day turns into autopilot: same resume, no notes, no energy.", "role": "context"},
