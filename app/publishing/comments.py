@@ -15,7 +15,7 @@ Graph API calls (Facebook Login; the token has instagram_manage_comments):
 - GET  /{media-id}/comments?fields=...replies{...} newest 50 top-level comments with replies
 - POST /{comment-id}/replies  message=...         always on the top-level comment of the thread
 - POST /{media-id}/comments   message=...         the seeded first comment
-- POST /{comment-id}          hide=true           spam, only with COMMENT_HIDE_SPAM
+- POST /{comment-id}          hide=true           sure spam (links, follow bait, scams), only with COMMENT_HIDE_SPAM
 Private replies (POST /{ig-user-id}/messages) stay dormant behind ``messaging_capable``.
 """
 
@@ -52,7 +52,7 @@ MAX_SEED_CHARS = 300
 COMMENT_FIELDS = "id,timestamp,text,username,hidden,replies{id,timestamp,text,username,hidden}"
 # Throttling, missing permission or a bad token: stop this run and try again next tick.
 STOP_CODES = {4, 10, 17, 32, 190, 200, 613, 80001, 80002}
-REPLY_KINDS = ("quiz", "question", "disagree", "praise", "emoji", "other")
+REPLY_KINDS = ("quiz", "question", "disagree", "praise", "emoji")
 DONE = {"replied", "skipped", "failed", "hidden", "expired"}
 GOOGLE_URLS = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -62,24 +62,94 @@ GOOGLE_URLS = (
 # --- What a comment is -------------------------------------------------------------
 
 ABUSE = re.compile(
-    r"\b(?:f+u+c+k\w*|sh[i1]t(?:ty|s)?|b[i1]tch\w*|cunt\w*|asshole\w*|bastards?|motherf\w*|wtf|stfu|kys|"
-    r"kill (?:yo)?urself|go die|retard\w*|f[a@]gg?[o0]t\w*|n[i1]gg\w*|tr[a@]nn(?:y|ies)|sex\w*|nudes?|naked|"
-    r"porn\w*|horny|boobs?|tits|cock|onlyfans|thot)\b"
-    r"|\b(?:you|u|ur|you'?re|this|that|channel|account|page|content)\s+(?:is\s+|are\s+)?(?:so\s+)?"
-    r"(?:stupid|dumb|idiots?|trash|garbage|morons?|losers?|clowns?|scam|fake|cringe|useless|pathetic)\b",
+    r"\b(?:f+u+c+k\w*|f[*@#]+c?k\w*|cunt\w*|motherf\w*|stfu|kys|kill (?:yo)?urself|go die|retard\w*|"
+    r"f[a@]gg?[o0]t\w*|n[i1]gg\w*|tr[a@]nn(?:y|ies)|b[i1]tch\w*|asshole\w*|bastards?|dumbass\w*|"
+    r"sexy|sexting|nudes?|naked|porn\w*|horny|boobs?|tits|cock|dick ?pics?|onlyfans|thot)\b"
+    r"|\b(?:you|u|ya|you'?re|youre|ur)\s+(?:are\s+|r\s+)?(?:so\s+|such\s+)?(?:an?\s+)?"
+    r"(?:stupid|dumb|idiots?|trash|garbage|morons?|losers?|clowns?|scam(?:mers?)?|frauds?|fake|cringe|useless|pathetic)\b"
+    r"|\b(?:this|that|it|your|ur)(?:\s+(?:channel|account|page|content|video|reel|post|guy|bot|advice))?"
+    r"(?:'s|\s+is|\s+are)\s+(?:so\s+|such\s+)?(?:an?\s+)?(?:stupid|dumb|trash|garbage|scam|fake|cringe|pathetic)\b",
     re.I,
 )
-SPAM = re.compile(
-    r"https?://|www\.|\b[a-z0-9-]+\.(?:com|net|org|io|co|xyz|info|biz|link|site|online|store|shop|club|live|top|ly|me|gg|to)\b"
-    r"|\b(?:dm|dms|inbox|message|msg|text|whatsapp|telegram|snap(?:chat)?|kik)\s+(?:me|us)\b|\bdm (?:for|me)\b"
-    r"|\bcheck (?:out )?(?:my|our) (?:bio|page|profile|account|channel|story|stories)\b|\blink in (?:my |our )?bio\b"
-    r"|\b(?:follow (?:for|4) follow|follow ?back|follow me|f4f|s4s|l4l|sub4sub|like for like|shout ?out|collab)\b"
-    r"|\b(?:crypto|bitcoin|btc|ethereum|forex|nft|airdrop|binance|usdt|trading signals?|passive income|cash ?app|"
-    r"venmo|paypal|giveaway|sugar (?:daddy|mommy)|free followers|grow your (?:page|account|followers)|"
-    r"recover (?:your )?account)\b"
-    r"|\b(?:earn|make) \$?\d",
+# Spam. A URL, a short link or a domain with a path is surely a link; a bare domain probably is one,
+# unless it's a site or tool students name all the time ("socket.io", "LinkedIn.com").
+LINK = re.compile(
+    r"https?://|\bwww\.|\b(?:linktr\.ee|bit\.ly|tinyurl\.com|t\.me|wa\.me|youtu\.be|forms\.gle|goo\.gl|t\.co|rb\.gy|"
+    r"cutt\.ly|is\.gd|lnk\.bio|linkin\.bio|beacons\.ai|tr\.ee|stan\.store|shorturl\.at|rebrand\.ly|ow\.ly|buff\.ly|"
+    r"discord\.gg|chat\.whatsapp\.com)\b",
     re.I,
 )
+DOMAIN = re.compile(
+    r"\b((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|net|org|io|co|ly|gg|tv|xyz|info|biz|site|online|store|shop|"
+    r"club|fyi|edu|gov|app|vip|cc|ws))\b(/\S*)?",
+    re.I,
+)
+KNOWN_SITES = {
+    "linkedin.com", "leetcode.com", "github.com", "levels.fyi", "glassdoor.com", "indeed.com", "joinhandshake.com",
+    "hackerrank.com", "codesignal.com", "neetcode.io", "socket.io", "asp.net", "ado.net", "vb.net",
+    "google.com", "youtube.com", "reddit.com", "teamblind.com", "wellfound.com", "ycombinator.com", "usajobs.gov",
+    "coursera.org", "freecodecamp.org", "stackoverflow.com", "geeksforgeeks.org", "kaggle.com", "devpost.com",
+}
+CONTACT = re.compile(
+    r"\b(?:dm|dms|inbox|message|msg|text|email|whatsapp|telegram|snap(?:chat)?|kik|wechat)\s+(?:me|us)\b"
+    r"|\bdm (?:for|me|us)\b|\b(?:dms?|inbox) (?:is |are )?open\b"
+    r"|\b(?:on|via) (?:whatsapp|telegram|wechat|kik|snap(?:chat)?)\b"
+    r"|\bcheck (?:out )?(?:my|our) (?:bio|page|profile|account|channel|story|stories|reels?|videos?|posts?)\b"
+    r"|\b(?:visit|follow) (?:my|our) (?:page|profile|account|channel)\b|\blink in (?:my |our )?bio\b"
+    r"|\bfollow me\b|\bgiveaway\b",
+    re.I,
+)
+FOLLOW_BAIT = re.compile(
+    r"\b(?:follow ?(?:for|4) ?follow|follow ?back|f4f|s4s|l4l|sub ?4 ?sub|like ?(?:for|4) ?like|"
+    r"shout ?out ?(?:for|4) ?shout ?out|free (?:followers|likes|views)|"
+    r"(?:gain|grow|boost) (?:your )?(?:followers|likes|page|account|reach|engagement)|"
+    r"promote (?:your|ur) (?:page|account|profile))\b",
+    re.I,
+)
+SCAM = re.compile(
+    r"\b(?:crypto|bitcoin|btc|ethereum|forex|nft|binance|usdt)\b.{0,40}"
+    r"\b(?:signals?|profits?|returns?|invest\w*|guaranteed|mentor|account manager|expert|10x|100x|withdraw\w*)\b"
+    r"|\b(?:signals?|profits?|returns?|invest\w*|guaranteed|mentor|10x|100x|withdraw\w*)\b.{0,40}"
+    r"\b(?:crypto|bitcoin|btc|ethereum|forex|nft|binance|usdt)\b"
+    r"|\b(?:dm|dms|inbox|message|text|whatsapp|telegram)\b.{0,40}"
+    r"\b(?:crypto|bitcoin|btc|forex|nft|invest\w*|profits?|cash|money|earn\w*)\b"
+    r"|\bpassive income\b|\bairdrop\b|\bsugar (?:daddy|mommy|baby)\b"
+    r"|\brecover (?:your |my )?(?:hacked )?(?:account|page|instagram)\b|\b(?:hacked|disabled) (?:account|page)\b"
+    r"|\b(?:earn|earning|earned|make|making|made)\b[^.!?\n]{0,25}\$\s?\d[\d,.]*k?\+?\s*"
+    r"(?:(?:/|per|a|an|every|each)\s*(?:day|week)\b|daily|weekly)",
+    re.I,
+)
+# Not for a template or a model: cheating and fraud, distress, harassment and discrimination.
+SENSITIVE = re.compile(
+    r"\bcheat(?!\s*-?\s*sheets?)\w*|\bwithout (?:getting )?(?:caught|detected|noticed)\b|\bget away with\b"
+    r"|\b(?:take|do|write|pass|clear)\s+(?:my|the|this|an?)\s+(?:\w+\s+){0,2}?"
+    r"(?:test|oa|exam|assessment|interview|quiz|homework|assignment)s?\s+for\s+me\b"
+    r"|\bproxy (?:interview|test|exam)\w*|\bpay(?:ing)? (?:someone|somebody|anyone)\b"
+    r"|[.,!?]\s*(?:paying|(?:i'?ll|i\s+will|will)\s+pay)\W*$"
+    r"|\b(?:fake|forged?|lie on|lying on|lied on)\s+(?:my\s+|a\s+|the\s+)?"
+    r"(?:resume|cv|degree|experience|references?|transcript|offer)\b"
+    r"|\bleak(?:ed|s)?\s+(?:\w+\s+)?(?:questions|answers|oa|test)\b|\banswer key\b"
+    r"|\blaid off\b|\blayoffs?\b|\b(?:got|been|was|were|get|getting) fired\b|\bfired me\b"
+    r"|\blost (?:my|our) (?:job|internship|offer)\b|\brescind\w*|\bdepress\w*|\bsuicid\w*|\bkill (?:my ?self|me)\b"
+    r"|\bself[- ]?harm\b|\bwant(?:ed)? to die\b|\bhopeless\b|\bpanic attacks?\b|\bharass\w*|\bassault\w*"
+    r"|\bdiscriminat\w*|\bracis[mt]\w*|\bsexis[mt]\w*|\bsexual\w*|\babuse[ds]?\b",
+    re.I,
+)
+# Negative or sarcastic: never thanked, never answered ("not helpful at all", "great, another useless reel").
+NEGATIVE = re.compile(
+    r"\b(?:not|never|isn'?t|wasn'?t|aren'?t|ain'?t|don'?t|doesn'?t|didn'?t|hardly|barely|zero|nothing)\s+"
+    r"(?:(?:very|that|so|really|super|even|at\s+all|remotely|particularly|a)\s+)*"
+    r"(?:helpful|useful|great|good|new|true|valuable|worth\w*|accurate|amazing|nice|cool|smart|interesting|"
+    r"informative|it)\b"
+    r"|\b(?:useless|pointless|waste of (?:time|my time)|boring|cringe|trash|garbage|worst|terrible|awful|horrible|"
+    r"hate|hated|annoying|lame|meh|nonsense|bullsh\w*|shitty|unhelpful|wtf|smh|ugh|who asked)\b"
+    r"|\byeah,? right\b|\bsaid no one\b|\b(?:great|wow|oh|nice|cool),? (?:another|more)\b|\bgroundbreaking\b"
+    r"|\bcaptain obvious\b|🙄|👎|🤡|🤮|😒|😑|💩|🖕|(?<!\w)/s\b",
+    re.I,
+)
+POSITIVE_EMOJI = set("🔥🙌💯👏😍🙏👍💪🤩✨⭐🌟🥰😊🫶✅🎯🚀🏆🤝👌🤯😮🥳🎉💡📌🔖😂🤣❤🧡💛💚💙💜🤍🖤🤎💖💗💓💞💕♥")
+NEGATIVE_EMOJI = set("🙄👎🤡🤮😒😑💩🖕😡🤬😤😠")
+EMOJI_PARTS = re.compile("[‍︎️\U0001F3FB-\U0001F3FF\\s]")  # joiners, variation selectors, skin tones
 QUESTION = re.compile(
     r"\?|^\W*(?:how|what|why|when|where|which|who|whose)\b"
     r"|^\W*(?:can|could|should|would|will|do|does|did|is|are|am)\s+(?:i|you|we|they|u|someone|anyone|anybody)\b"
@@ -89,9 +159,17 @@ QUESTION = re.compile(
 )
 DISAGREE = re.compile(
     r"\b(?:disagree|not true|isn'?t true|bad advice|terrible advice|horrible advice|worst advice|misleading|"
-    r"this is wrong|that'?s wrong|that is wrong|you'?re wrong|completely wrong|so wrong|doesn'?t work|"
-    r"does not work|clickbait|that'?s false|this is false|myth|overrated|not how (?:it|this) works)\b"
-    r"|^\W*(?:nope|wrong|false)\b",
+    r"this is wrong|that'?s wrong|that is wrong|you'?re wrong|completely wrong|so wrong|"
+    r"(?:this|that|it) (?:doesn'?t|does not|didn'?t|did not|won'?t) work|that'?s false|this is false|"
+    r"not how (?:it|this) works)\b"
+    r"|^\W*(?:nope|wrong|false|(?:doesn'?t|does not|didn'?t|won'?t) work)\b",
+    re.I,
+)
+# "Myth", "overrated" or "clickbait" disagree only as a verdict on the post itself ("this is a myth",
+# "clickbait"), never as its topic ("great myth buster", "I believed this myth for years").
+DOUBT = re.compile(
+    r"^\W*(?:(?:this|that|it)(?:'s|\s+is|\s+was)\s+)?(?:(?:a|just|such|so|total(?:ly)?|complete(?:ly)?)\s+)*"
+    r"(?:myths?|overrated|clickbait)\W*$",
     re.I,
 )
 PRAISE = re.compile(
@@ -374,31 +452,61 @@ def judge(text: str, answer: dict, options: list[str] | None = None) -> bool | N
     return abs(value - real) <= 0.10 * abs(real) if real else value == real
 
 
+def _spam(text: str) -> str:
+    """How surely a comment is spam: "sure" for a link, follow-for-follow or a scam (safe to hide),
+    "maybe" for other promotion (a bare domain, "DM me", "check my page": skipped, never hidden),
+    and "" for none."""
+
+    if LINK.search(text) or FOLLOW_BAIT.search(text) or SCAM.search(text):
+        return "sure"
+    for match in DOMAIN.finditer(text):
+        if match.group(2):
+            return "sure"  # a domain with a path
+    if CONTACT.search(text) or any(match.group(1).lower() not in KNOWN_SITES for match in DOMAIN.finditer(text)):
+        return "maybe"
+    return ""
+
+
+def _emoji_kind(text: str) -> str:
+    marks = set(EMOJI_PARTS.sub("", text))
+    if marks and marks <= POSITIVE_EMOJI:
+        return "emoji"
+    return "negative" if marks & NEGATIVE_EMOJI else "other"
+
+
 def classify(text: str, *, in_thread: bool = False, to_us: bool = False,
              answer: dict | None = None, options: list[str] | None = None) -> str:
-    """What a comment is: quiz, question, disagree, praise, emoji or other get a reply;
-    abuse, spam and thread chatter are skipped. (Our own and hidden comments are
-    recognised before this, from the API's fields.)"""
+    """What a comment is: quiz, question, disagree, praise and (positive) emoji get a reply;
+    abuse, spam, sensitive, negative, thread chatter and anything else are skipped. (Our own
+    and hidden comments are recognised before this, from the API's fields.)"""
 
     text = " ".join(str(text or "").split())
     if ABUSE.search(text):
         return "abuse"
-    if SPAM.search(text):
+    if _spam(text):
         return "spam"
+    if SENSITIVE.search(text):
+        return "sensitive"
     if in_thread:
         # Replies inside someone's thread are chatter unless they ask the account directly.
+        if NEGATIVE.search(text):
+            return "negative"
         return "question" if to_us and QUESTION.search(text) else "thread"
     if answer and judge(text, answer, options) is not None:
         return "quiz"
     if DISAGREE.search(text):
         return "disagree"
+    if NEGATIVE.search(text):
+        return "negative"
     if QUESTION.search(text):
         return "question"
+    if DOUBT.search(text):
+        return "disagree"
     if not re.search(r"[^\W_]", text):
-        return "emoji"  # emoji, stickers, GIFs: nothing to read
+        return _emoji_kind(text)  # emoji, stickers, GIFs: nothing to read
     if PRAISE.search(text):
         return "praise"
-    return "other"
+    return "other"  # a generic reply could read wrong ("I got laid off" -> "Thanks for watching!")
 
 
 def validate_reply(text: str, *, generated: bool = True) -> str | None:
@@ -714,7 +822,8 @@ class _Run:
             self.stats["kinds"][kind] = self.stats["kinds"].get(kind, 0) + 1
         if kind not in REPLY_KINDS:
             status = "skipped"
-            if kind == "spam" and self.settings.comment_hide_spam and self.hide(cid):
+            if (kind == "spam" and self.settings.comment_hide_spam and _spam(text) == "sure"
+                    and self.hide(cid)):  # only links, follow-for-follow and scams are ever hidden
                 status = "hidden"
             self.save(cid, post, created, kind=kind, status=status)
             return

@@ -128,6 +128,7 @@ class Settings(BaseSettings):
     comment_reply_max_per_day: int = 40
     # Post a script's "first_comment" once on its new reel.
     seed_first_comment: bool = True
+    # Hide sure spam (links, follow-for-follow, scams); other promotion is only skipped.
     comment_hide_spam: bool = False
     # Private-reply DMs: also need instagram_manage_messages on the token and message access
     # allowed on the account. Formats never promise a DM unless comments.messaging_capable().

@@ -281,6 +281,66 @@ def test_spam_is_skipped_and_hidden_only_when_enabled(tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        # Links on any domain are spam, shorteners included.
+        ("Free resume templates 👉 linktr.ee/resumehub", "spam"), ("watch this first youtu.be/dQw4w9WgXcQ", "spam"),
+        ("get referrals: forms.gle/abc123", "spam"), ("DM me for crypto signals", "spam"),
+        # This niche's own talk is not: pay, employers, tech names, sites students use.
+        ("I make $25/hr as a SWE intern, is that low?", "question"), ("They make $60/hr there?? insane", "question"),
+        ("Is the Cash App OA hard?", "question"), ("Got a return offer from PayPal!", "other"),
+        ("Is this internship paying?", "question"),
+        ("I built a chat app with socket.io, should it go on my resume?", "question"),
+        ("ASP.NET or Spring Boot for backend internships?", "question"),
+        ("Apply on LinkedIn.com or the company site?", "question"), ("Any shoutout to state school kids?", "question"),
+        ("Would love a collab on resumes", "other"), ("holy shit this is so helpful", "praise"),
+        ("this scam got my friend last year, thanks for the warning", "praise"),
+        ("Is it legal to ask about sexual orientation in an interview?", "sensitive"),
+        # Negative and sarcastic comments are never thanked.
+        ("Not useful, nothing new", "negative"), ("not helpful at all", "negative"),
+        ("this is not great advice", "negative"), ("Great, another useless reel", "negative"),
+        ("I hate this", "negative"), ("🤡", "negative"), ("🔥🔥", "emoji"),
+        # "Myth" is a topic here; disagreement is a verdict on the post.
+        ("Great myth buster!", "praise"), ("the GPA myth is so real", "praise"),
+        ("I believed this myth for years", "other"), ("this is a myth", "disagree"),
+        ("My old resume doesn't work, this fixed it. Thanks!", "praise"), ("this doesn't work", "disagree"),
+        # Cheating, fraud and distress get no canned reply.
+        ("how do I use AI during the OA without getting caught?", "sensitive"),
+        ("can someone take my HackerRank test for me? paying", "sensitive"), ("I got laid off today", "sensitive"),
+        ("I applied to 300 internships and got nothing", "other"),
+    ],
+)
+def test_comments_are_classified_for_this_niche(text, kind) -> None:
+    assert comments.classify(text) == kind
+
+
+def test_a_pay_guess_is_judged_before_any_money_rule() -> None:
+    assert comments.classify("I'd say they make 55", answer={"key": "", "text": "$61.90/hr"}) == "quiz"
+
+
+def test_only_sure_spam_is_hidden_and_unclear_comments_get_no_reply(tmp_path) -> None:
+    settings = _settings(tmp_path, comment_hide_spam=True)
+    db = _db(settings)
+    _post(db, "m1", hours_ago=2)
+    graph = FakeGraph()
+    link = graph.add("m1", "Free resume templates 👉 linktr.ee/resumehub", user="bot_one", minutes_ago=59)
+    ask = graph.add("m1", "Can you message me the list?", user="fan_one", minutes_ago=58)
+    pay = graph.add("m1", "I make $25/hr as a SWE intern, is that low?", user="fan_two", minutes_ago=57)
+    quiet = [graph.add("m1", text, user=f"fan{index}", minutes_ago=50 - index) for index, text in enumerate([
+        "not helpful at all", "🤡", "how do I use AI during the OA without getting caught?",
+        "can someone take my HackerRank test for me? paying", "I got laid off today",
+        "I applied to 300 internships and got nothing"])]
+
+    stats = _run(db, settings, graph)
+
+    assert _targets(graph) == [pay]
+    hides = [call[1] for call in graph.calls if call[0] == "POST" and call[2].get("hide") == "true"]
+    assert hides == [link] and stats["hidden"] == 1  # a link is hidden; "message me" is only skipped
+    rows = _rows(db)
+    assert rows[ask]["status"] == "skipped" and all(rows[cid]["status"] == "skipped" for cid in quiet)
+
+
+@pytest.mark.parametrize(
     ("text", "verdict"),
     [
         ("B", True), ("b) because the list is shared", True), ("I think it's B", True), ("Definitely B", True),
