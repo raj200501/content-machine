@@ -260,11 +260,15 @@ def _learning_section(db: Database) -> list[str]:
                       "outperformer rate): " + ", ".join(f"{k} x{v:.2f}" for k, v in sorted(trend.items(), key=lambda kv: -kv[1]))]
         tests = summary(db)
         if tests:
+            start = learning_start(db)
             lines += [
                 "", "## Style A/B tests", "",
                 "Primary outcome: the share of viewers still watching at 3 seconds (1 - skip rate); engagement per reach "
                 f"is shown beside it. A value wins only once each value has {MIN_RETENTION_REELS} reels with a skip rate "
-                f"and the difference is clear (permutation test, p < {ALPHA}); it is then used {EXPLOIT:.0%} of the time.",
+                f"and the difference is clear (permutation test, p < {ALPHA}); it is then used {EXPLOIT:.0%} of the time. "
+                "Only reels planned after the day retention-first learning went live"
+                + (f" ({start:%b %d})" if start else "") + " count toward a winner: earlier reels got their values from "
+                "the old bandit, which tied them to calendar weeks, so they are shown for reference only.",
                 "",
             ]
             lines += [f"- {line}" for line in tests]

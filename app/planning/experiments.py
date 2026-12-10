@@ -12,6 +12,12 @@ every other one in a permutation test on the 3-second hold (1 - skip rate) at
 p < ALPHA. Only then is the winner used EXPLOIT of the time, and the other
 values share the rest, so a change in the audience can still show up.
 
+Only reels planned after the day retention-first learning went live (see
+app.insight.performance.learning_start) count toward a winner and toward the
+MIN_RETENTION_REELS. Older reels got their values from the old bandit, which
+tied them to calendar weeks, so a drift in the whole account's skip rate could
+crown a value. They are still described in the summary, as observed only.
+
 Engagement (sends, saves, likes, comments per reach) is reported while no
 retention data exists, but it never picks a winner: at this account's reach it
 would take about 240 reels per value to see a real difference.
@@ -87,10 +93,23 @@ def _verdict(reels: list, dim: str, values: list) -> dict:
     return verdict
 
 
+def _assigned(db: Database, reels: list) -> list:
+    """The reels whose values this balanced scheme assigned: planned after the day
+    retention-first learning went live (that day's plan may still be the old
+    bandit's). None while that day is unknown."""
+
+    from app.insight.performance import learning_start
+
+    start = learning_start(db)
+    if start is None:
+        return []
+    return [reel for reel in reels if reel.planned_on is not None and reel.planned_on > start]
+
+
 def _winners(db: Database) -> dict[str, object]:
     from app.insight.performance import load_reels
 
-    reels = load_reels(db)
+    reels = _assigned(db, load_reels(db))
     winners = {}
     for dim, values in DIMENSIONS.items():
         verdict = _verdict(reels, dim, values)
@@ -143,11 +162,18 @@ def choose_variant(db: Database | None, rng: random.Random, *, slot: int | None 
 
 def summary(db: Database) -> list[str]:
     """Lines for the weekly report: every dimension and every variant key found in the
-    data (including keys added at render time, such as music_source), honest about winners."""
+    data (including keys added at render time, such as music_source), honest about winners.
 
-    from app.insight.performance import load_reels, score_groups
+    The numbers per value describe every reel; the test itself (the counts toward
+    MIN_RETENTION_REELS, the p-value and any winner) uses only the reels the balanced
+    scheme planned."""
+
+    from app.insight.performance import learning_start, load_reels, score_groups
 
     reels = load_reels(db)
+    assigned = _assigned(db, reels)
+    start = learning_start(db)
+    planned = f"planned after {start:%b %d}" if start else "planned once retention-first learning is live"
     lines = []
     for dim in sorted(set(DIMENSIONS) | {dim for reel in reels for dim in reel.variant}):
         groups = score_groups(_reels_for(reels, dim), lambda reel: _key(reel.variant.get(dim)))
@@ -163,14 +189,14 @@ def summary(db: Database) -> list[str]:
         if values is None:
             status = "observed only (not assigned by the planner)"
         else:
-            verdict = _verdict(reels, dim, values)
+            verdict = _verdict(assigned, dim, values)
             counts = {_key(value): len(verdict["holds"][_key(value)]) for value in values}
             if verdict["winner"] is not None:
                 status = f"winner {_key(verdict['winner'])} (p={verdict['p']:.3f}), now used {EXPLOIT:.0%} of the time"
             elif not counts or min(counts.values()) < MIN_RETENTION_REELS:
                 status = (
                     f"no winner yet; balanced test until each value has {MIN_RETENTION_REELS} reels with retention "
-                    f"(now {', '.join(f'{value}: {count}' for value, count in counts.items()) or 'none'})"
+                    f"{planned} (now {', '.join(f'{value}: {count}' for value, count in counts.items()) or 'none'})"
                 )
             else:
                 status = f"no winner yet; no clear difference (p={verdict['p']:.2f}), still balanced"

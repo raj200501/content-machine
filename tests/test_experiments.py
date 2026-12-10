@@ -5,11 +5,15 @@ from __future__ import annotations
 import json
 import random
 from collections import Counter
+from datetime import timedelta
 from pathlib import Path
 
+from app.insight.performance import mark_learning_start
 from app.planning import experiments
 from app.planning.experiments import DIMENSIONS, choose_variant, permutation_p, summary
-from tests.learning_data import add_reel, new_db
+from tests.learning_data import NOW, add_reel, new_db
+
+START = (NOW - timedelta(days=10)).date()  # retention-first learning went live
 
 
 def _keys(values: list) -> list[str]:
@@ -37,24 +41,56 @@ def test_the_order_changes_from_day_to_day_but_repeats_for_the_same_day() -> Non
     assert choose_variant(None, random.Random(42), slot=3) == day_a[3]
 
 
-def _arm(db, dim: str, value, skip: float, count: int, **extra) -> None:
+def _arm(db, dim: str, value, skip: float, count: int, age: float = 1, **extra) -> None:
+    """``count`` reels with ``dim`` = ``value``, published (and planned) from ``age`` days ago on."""
+
     for i in range(count):
-        add_reel(db, f"{dim}-{value}-{i}", variant={dim: value}, skip_rate=skip + (i % 5) - 2, avg_watch_ms=3000,
-                 reach=100, likes=3, age_days=1 + i / 4, **extra)
+        add_reel(db, f"{dim}-{value}-{age}-{i}", variant={dim: value}, skip_rate=skip + (i % 5) - 2, avg_watch_ms=3000,
+                 reach=100, likes=3, age_days=age + i / 4, **extra)
 
 
 def test_no_winner_before_twenty_reels_with_retention(tmp_path: Path) -> None:
     db = new_db(tmp_path)
+    mark_learning_start(db, START)
     _arm(db, "voice_speed", 1.0, 88, 19)
     _arm(db, "voice_speed", 1.08, 60, 19)
     assert experiments._winners(db) == {}
     (line,) = [line for line in summary(db) if line.startswith("voice_speed")]
-    assert "no winner yet; balanced test until each value has 20 reels with retention (now 1.0: 19, 1.08: 19)" in line
+    assert (f"no winner yet; balanced test until each value has 20 reels with retention planned after {START:%b %d}"
+            " (now 1.0: 19, 1.08: 19)") in line
     assert "1.08: 19 reels (19 with retention), median skip 60%" in line
+
+
+def test_reels_from_before_the_balanced_test_never_decide(tmp_path: Path) -> None:
+    # The old bandit tied values to calendar weeks; its reels are described, never judged.
+    # Reels planned on the start day itself may still be the old bandit's, so they wait too.
+    db = new_db(tmp_path)
+    mark_learning_start(db, START)
+    _arm(db, "voice_speed", 1.0, 88, 25, age=11)
+    _arm(db, "voice_speed", 1.08, 60, 25, age=11)
+    add_reel(db, "start-day", variant={"voice_speed": 1.08}, skip_rate=60, avg_watch_ms=3000, age_days=10)
+    assert experiments._winners(db) == {}
+    (line,) = [line for line in summary(db) if line.startswith("voice_speed")]
+    assert "1.08: 26 reels (26 with retention), median skip 60%" in line
+    assert "(now 1.0: 0, 1.08: 0)" in line
+
+    _arm(db, "voice_speed", 1.0, 88, 20)
+    _arm(db, "voice_speed", 1.08, 60, 20)
+    assert experiments._winners(db) == {"voice_speed": 1.08}
+
+
+def test_no_winner_before_retention_first_learning_goes_live(tmp_path: Path) -> None:
+    db = new_db(tmp_path)
+    _arm(db, "voice_speed", 1.0, 88, 25)
+    _arm(db, "voice_speed", 1.08, 60, 25)
+    assert experiments._winners(db) == {}
+    (line,) = [line for line in summary(db) if line.startswith("voice_speed")]
+    assert "with retention planned once retention-first learning is live (now 1.0: 0, 1.08: 0)" in line
 
 
 def test_a_clear_winner_is_used_eighty_percent_of_the_time(tmp_path: Path) -> None:
     db = new_db(tmp_path)
+    mark_learning_start(db, START)
     _arm(db, "voice_speed", 1.0, 88, 25)
     _arm(db, "voice_speed", 1.08, 60, 25)
     assert experiments._winners(db) == {"voice_speed": 1.08}
@@ -77,9 +113,13 @@ def test_engagement_alone_never_picks_a_winner(tmp_path: Path) -> None:
 
 def test_job_tip_is_judged_on_job_alerts_only(tmp_path: Path) -> None:
     db = new_db(tmp_path)
+    mark_learning_start(db, START)
     _arm(db, "job_tip", True, 60, 25, fmt="chat")
     _arm(db, "job_tip", False, 88, 25, fmt="chat")
     assert experiments._winners(db) == {}
+    _arm(db, "job_tip", True, 60, 25, age=2, fmt="job_alert")
+    _arm(db, "job_tip", False, 88, 25, age=2, fmt="job_alert")
+    assert experiments._winners(db) == {"job_tip": True}
 
 
 def test_summary_reports_keys_added_at_render_time(tmp_path: Path) -> None:

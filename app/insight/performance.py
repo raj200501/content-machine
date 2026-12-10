@@ -107,6 +107,7 @@ class Reel:
     comments: float = 0.0
     skip_rate: float | None = None
     avg_watch_ms: float | None = None
+    planned_on: date | None = None  # the day its script was planned (scripts.script_date)
 
     @property
     def hold(self) -> float | None:
@@ -156,6 +157,13 @@ def _when(value) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def _day(value) -> date | None:
+    try:
+        return date.fromisoformat(str(value)[:10]) if value else None
+    except ValueError:
+        return None
+
+
 def _meta(value) -> dict:
     meta = json_loads(value, default={}) if value else {}
     return meta if isinstance(meta, dict) else {}
@@ -183,7 +191,7 @@ def is_reel(post_meta: dict, script_meta: dict, render_meta: dict, category: str
 _REELS_SQL = """
     SELECT i.instagram_media_id, i.fetched_at, i.reach, i.views, i.saved, i.shares, i.likes, i.comments,
            i.avg_watch_ms, i.skip_rate, COALESCE(i.category, t.category), p.published_at, p.metadata_json,
-           COALESCE(s.hook, p.hook), s.metadata_json, r.duration_seconds, r.metadata_json
+           COALESCE(s.hook, p.hook), s.metadata_json, r.duration_seconds, r.metadata_json, s.script_date
     FROM post_insights i
     LEFT JOIN published_posts p ON p.instagram_media_id = i.instagram_media_id
     LEFT JOIN scripts s ON s.id = COALESCE(i.script_id, p.script_id)
@@ -206,7 +214,7 @@ def load_reels(db: Database, days: int | None = None, min_age_hours: float = FRE
     reels: list[Reel] = []
     seen: set[str] = set()
     for (media_id, fetched_at, reach, views, saved, shares, likes, comments, watch_ms, skip_rate,
-         category, published_at, post_json, hook, script_json, duration, render_json) in rows:
+         category, published_at, post_json, hook, script_json, duration, render_json, script_date) in rows:
         if media_id in seen:
             continue
         seen.add(media_id)
@@ -223,6 +231,7 @@ def load_reels(db: Database, days: int | None = None, min_age_hours: float = FRE
         reel = Reel(
             media_id=str(media_id),
             published_at=_when(published_at),
+            planned_on=_day(script_date),
             fetched_at=_when(fetched_at),
             hook=str(hook or ""),
             hook_id=str(script_meta.get("hook_id") or ""),

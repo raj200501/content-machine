@@ -60,6 +60,8 @@ def test_report_shows_reach_retention_followers_and_gates(tmp_path: Path) -> Non
 
     assert "| hack | 2 | 2 |" in report and "| redline | 1 | 0 |" in report
     assert "## Style A/B tests" in report and "no winner yet" in report
+    start = today - timedelta(days=20)
+    assert f"Only reels planned after the day retention-first learning went live ({start:%b %d}) count toward a winner" in report
     assert f'<!-- {{"generated_at": "{today.isoformat()}' in report
 
 
