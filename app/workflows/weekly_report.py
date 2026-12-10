@@ -242,7 +242,7 @@ def _learning_section(db: Database) -> list[str]:
             ranked = sorted(weights.items(), key=lambda item: item[1], reverse=True)
             lines.append("Posting mix for next week (more of what works): " + ", ".join(f"{k} x{v:.2f}" for k, v in ranked))
         else:
-            lines.append("Not enough data yet to change the posting mix.")
+            lines.append("No category differs clearly from the others yet, so the default posting mix stays.")
         winners, losers = hook_examples(db)
         if winners:
             lines += ["", "Hooks that worked best (shared score):"] + [f"- {_cell(row['hook'])}" for row in winners[:5]]

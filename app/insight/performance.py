@@ -51,7 +51,10 @@ score = 0.5 x retention + 0.3 x engagement + 0.2 x reach_lift
 Every group carries n, how many of its reels had retention data, and the
 approximate standard error of its score from the same model (wide when data is
 thin). Consumers turn scores into bounded multipliers, clamp(exp(score), low,
-high): no group ever drops to 0, so the planner keeps exploring.
+high): no group ever drops to 0, so the planner keeps exploring. A consumer can
+also ask for clear evidence first (min_z): groups closer to 0 than that many
+standard errors of what they measured (``noise``, which leaves out the prior
+uncertainty of a term without data) then keep 1.0.
 """
 
 from __future__ import annotations
@@ -276,6 +279,9 @@ class GroupScore:
     saved: float
     likes: float
     comments: float
+    # Standard error from the terms this group has data for. A term without data is
+    # exactly 0 and adds no noise; its share of ``uncertainty`` is ignorance, not noise.
+    noise: float = 0.0
 
     def multiplier(self, low: float, high: float) -> float:
         return max(low, min(high, math.exp(self.score)))
@@ -393,13 +399,16 @@ def _score(members: list[Reel], base: _Baseline, prior: float) -> GroupScore:
     reach_lift = sum(lifts) / (len(lifts) + K_REACH)
     reach_se = base.lift_sd / math.sqrt(len(lifts) + K_REACH)
     w = WEIGHTS
+    terms = (  # (weight, standard error, does this group have data for the term?)
+        (w["retention"], retention_se, measured > 0),
+        (w["engagement"], engagement_se, base.rate > 0),
+        (w["reach"], reach_se, bool(lifts)),
+    )
     return GroupScore(
         n=len(members),
         n_retention=measured,
         score=w["retention"] * retention + w["engagement"] * engagement + w["reach"] * reach_lift,
-        uncertainty=math.sqrt(
-            (w["retention"] * retention_se) ** 2 + (w["engagement"] * engagement_se) ** 2 + (w["reach"] * reach_se) ** 2
-        ),
+        uncertainty=math.sqrt(sum((weight * se) ** 2 for weight, se, _ in terms)),
         retention=retention,
         engagement=engagement,
         reach_lift=reach_lift,
@@ -411,6 +420,7 @@ def _score(members: list[Reel], base: _Baseline, prior: float) -> GroupScore:
         saved=sum(reel.saved for reel in members),
         likes=sum(reel.likes for reel in members),
         comments=sum(reel.comments for reel in members),
+        noise=math.sqrt(sum((weight * se) ** 2 for weight, se, has_data in terms if has_data)),
     )
 
 
@@ -430,12 +440,19 @@ def score_groups(reels: list[Reel], key: Callable[[Reel], str | None], min_posts
     return {name: _score(members, base, prior) for name, members in groups.items()}
 
 
-def multipliers(groups: dict[str, GroupScore], low: float, high: float) -> dict[str, float]:
-    """Bounded planner multipliers; {} until at least two groups can be compared."""
+def multipliers(groups: dict[str, GroupScore], low: float, high: float, min_z: float = 0.0) -> dict[str, float]:
+    """Bounded planner multipliers; {} until at least two groups can be compared.
+
+    With ``min_z``, a group whose score is within min_z standard errors (``noise``: what
+    it measured, not what it has no data for) of the account average keeps 1.0.
+    """
 
     if len(groups) < 2:
         return {}
-    return {name: round(group.multiplier(low, high), 3) for name, group in groups.items()}
+    return {
+        name: 1.0 if abs(group.score) <= min_z * group.noise else round(group.multiplier(low, high), 3)
+        for name, group in groups.items()
+    }
 
 
 def library_source(hook_id: str) -> str | None:

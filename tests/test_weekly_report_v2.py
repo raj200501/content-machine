@@ -99,6 +99,7 @@ def test_report_without_any_data_still_renders(tmp_path: Path) -> None:
     assert "- Followers: **57**" in report
     assert "Summed reach of this week's reels: **0**" in report and "Median skip rate: **-**" in report
     assert "The gates start counting on the first live run" in report
+    assert "No category differs clearly from the others yet, so the default posting mix stays." in report
     assert "(no reels with insights yet)" in report and "generated_at" in report
 
 

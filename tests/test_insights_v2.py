@@ -296,6 +296,23 @@ def test_category_weights_need_two_categories(tmp_path: Path) -> None:
     assert weights["openings_job_alert"] > 1 > weights["interview_prep"] >= 0.6
 
 
+def test_noise_between_categories_leaves_the_daily_mix_alone(tmp_path: Path) -> None:
+    # Five categories from the same kind of reels; job alerts happen to skip a point or two
+    # more. At 5 posts a day the second job alert and the market slot tie exactly, so any
+    # tilt from noise would swap them every day.
+    from app.planning.taxonomy import scaled_daily_buckets
+
+    db = new_db(tmp_path)
+    categories = ["openings_job_alert", "application_strategy", "interview_prep", "resume_portfolio", "market_context"]
+    for c, category in enumerate(categories):
+        for i in range(6):
+            wobble = (i + c) % 3 - 1
+            add_reel(db, f"{category}-{i}", category=category, reach=90 + 5 * wobble, likes=1 + (i + c) % 2,
+                     skip_rate=82 + wobble + (1.5 if c == 0 else 0), avg_watch_ms=3000 + 100 * wobble, age_days=1 + i)
+    assert insights.category_weights(db) == {}
+    assert scaled_daily_buckets(5, insights.category_weights(db)) == scaled_daily_buckets(5)
+
+
 def test_old_reels_age_out_of_category_weights(tmp_path: Path) -> None:
     db = new_db(tmp_path)
     for i in range(3):

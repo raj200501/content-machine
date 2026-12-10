@@ -33,6 +33,18 @@ def test_format_ranking_follows_retention(tmp_path: Path) -> None:
     assert all(group.n == 8 and group.n_retention == 8 for group in groups.values())
 
 
+def test_noise_leaves_out_terms_a_group_has_no_data_for(tmp_path: Path) -> None:
+    db = new_db(tmp_path)
+    for i in range(4):
+        add_reel(db, f"m{i}", fmt="hack", reach=100, likes=2, skip_rate=80, avg_watch_ms=3000)
+        add_reel(db, f"u{i}", fmt="chat", reach=100, likes=2)  # retention never returned
+    groups = score_groups(load_reels(db), _by_format)
+    chat, hack = groups["chat"], groups["hack"]
+    assert hack.noise > 0 and chat.noise > 0
+    assert chat.noise < chat.uncertainty  # the unmeasured retention is ignorance, not noise
+    assert chat.uncertainty - chat.noise > hack.uncertainty - hack.noise
+
+
 def test_missing_retention_is_never_imputed(tmp_path: Path) -> None:
     db = new_db(tmp_path)
     for i in range(4):
@@ -86,6 +98,14 @@ def test_multipliers_are_bounded_and_never_zero(tmp_path: Path) -> None:
     assert weights["hack"] == 1.6 and weights["chat"] == 0.6
     assert multipliers({"hack": groups["hack"]}, 0.6, 1.6) == {}  # nothing to compare yet
     assert score_groups([], _by_format) == {}
+
+
+def test_multipliers_can_ask_for_clear_evidence() -> None:
+    clear = performance.GroupScore(10, 10, 0.3, 0.3, 0, 0, 0, 1000, 100, 80, 3, 1, 1, 5, 0, noise=0.1)
+    unclear = performance.GroupScore(10, 10, -0.15, 0.3, 0, 0, 0, 1000, 100, 80, 3, 1, 1, 5, 0, noise=0.1)
+    groups = {"clear": clear, "unclear": unclear}
+    assert multipliers(groups, 0.6, 1.6) == {"clear": 1.35, "unclear": 0.861}
+    assert multipliers(groups, 0.6, 1.6, min_z=2) == {"clear": 1.35, "unclear": 1.0}
 
 
 def test_watch_time_is_a_fraction_of_the_reels_duration(tmp_path: Path) -> None:

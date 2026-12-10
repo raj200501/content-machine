@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import statistics
 import time as clock
 from datetime import datetime, time, timezone
 
@@ -352,10 +353,19 @@ def category_weights(db: Database, min_posts: int = 3) -> dict[str, float]:
     Scored by app/insight/performance.py: retention first, then sends, saves, likes
     and comments per reach, then reach lift. Bounded so no category is ever dropped
     completely: the account keeps exploring.
+
+    The daily mix is rounded to whole posts, so a tilt of 1% can move a slot (at 5
+    posts a day the second job alert and the market slot tie exactly), and categories
+    mix formats, so their differences are mostly noise. A category therefore moves the
+    mix only when its score is clearly away from the account average: further than the
+    z that keeps the chance of any false tilt among the compared categories at 5%
+    (Bonferroni). Until one is, this is {} and the default mix stays.
     """
 
     groups = score_groups(load_reels(db, days=30), lambda reel: reel.category or None, min_posts)
-    return multipliers(groups, 0.6, 1.6)
+    clear = statistics.NormalDist().inv_cdf(1 - 0.05 / (2 * max(len(groups), 1)))
+    weights = multipliers(groups, 0.6, 1.6, min_z=clear)
+    return {name: value for name, value in weights.items() if value != 1.0}
 
 
 def hook_weights(db: Database, min_posts: int = 2) -> dict[str, float]:
