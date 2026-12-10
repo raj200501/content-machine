@@ -97,8 +97,9 @@ def _speak_money(match: re.Match) -> str:
 _ACRONYMS = {
     # Gemini reads dotted letters cleanly ("SWE" alone comes out as "swee").
     "gemini": {"SWE": "S.W.E.", "OA": "O.A."},
-    # Kokoro adds a long pause per dot, so it gets spaced letters.
-    "kokoro": {"SWE": "S W E", "OA": "O A", "ML": "M L", "AI": "A I", "PM": "P M", "SRE": "S R E"},
+    # Kokoro adds a long pause per dot, so it gets spaced letters. "OA" stays as
+    # written: Kokoro already says the letters, while "O A" turns into "oh uh".
+    "kokoro": {"SWE": "S W E", "ML": "M L", "AI": "A I", "PM": "P M", "SRE": "S R E"},
 }
 _DETERMINERS = {"your", "my", "a", "the", "this", "that", "his", "her", "their"}
 _TIME_NUMBER = re.compile(r"^\d{1,2}(?::\d{2})?$")

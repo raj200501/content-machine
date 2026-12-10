@@ -23,7 +23,9 @@ def test_short_money_reads_like_a_creator() -> None:
 def test_lexicon_terms() -> None:
     line = "LeetCode, OA, system design, behavioral."
     assert spoken_text(line, "gemini") == "leet code, O.A., system design, behavioral."
-    assert spoken_text(line, "kokoro") == "leet code, O A, system design, behavioral."
+    # Kokoro says "OA" as letters; "O A" came out as "oh uh round" (before Voice v2 it was left as is).
+    assert spoken_text(line, "kokoro") == "leet code, OA, system design, behavioral."
+    assert _spoken_form("The OA round is next.") == "The OA round is next."
     assert spoken_text("What does SWE stand for?", "gemini") == "What does S.W.E. stand for?"
     assert spoken_text("What does SWE stand for?", "kokoro") == "What does S W E stand for?"
     assert spoken_text("Still on LeetCode at 2 a.m.") == "Still on leet code at 2 AM."
