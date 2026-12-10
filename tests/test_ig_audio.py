@@ -349,6 +349,53 @@ def test_the_render_drops_the_bed_only_for_reels_planned_for_instagram_music(tmp
     assert settings.music_bed is True  # the shared settings are untouched
 
 
+def _script_meta(db: Database, script_id: int) -> dict:
+    return json.loads(db.script_by_id(script_id)["metadata_json"])
+
+
+def _fail_publishes(db: Database, script_id: int, failures: int) -> None:
+    db.create_publish_job(script_id, datetime(2026, 12, 9, 10, 0).isoformat(), "cap")
+    with db.connect() as conn:
+        conn.execute("UPDATE publish_jobs SET metadata_json = ? WHERE script_id = ?",
+                     (json.dumps({"publish_failures": failures}), script_id))
+
+
+def test_the_bed_level_comes_back_when_a_reel_is_rendered_with_the_bed_again(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path)
+    _music_list(monkeypatch, listing=[r for r in RAW if r["audio_id"] == "6"])
+    seen = _fake_render(monkeypatch)
+    script_id = _script(db, 1, variant={"music_db": -30, "voice_speed": 1.0})["id"]
+
+    run_render_batch(db, settings, count=1, run_date=DAY)
+    assert seen[script_id] == {"music_bed": False, "variant": {"music_source": "ig_audio", "voice_speed": 1.0}}
+    assert _script_meta(db, script_id)["music_db_planned"] == -30  # out of the scored variant, not lost
+
+    _fail_publishes(db, script_id, 2)  # publishing now leaves the track out: rendered again with the bed
+    _row, render_settings, plan = apply_music_plan(settings, db, db.script_by_id(script_id))
+
+    assert plan["source"] == "bed" and render_settings.music_bed is True
+    meta = _script_meta(db, script_id)
+    assert meta["variant"] == {"music_db": -30, "music_source": "bed", "voice_speed": 1.0}  # the bandit's level
+    assert "music_db_planned" not in meta
+
+
+def test_switching_music_off_resets_a_stale_label_and_brings_the_bed_level_back(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path)
+    _music_list(monkeypatch, listing=[r for r in RAW if r["audio_id"] == "6"])
+    seen = _fake_render(monkeypatch)
+    script_id = _script(db, 1, variant={"music_db": -30})["id"]
+    apply_music_plan(settings, db, db.script_by_id(script_id))  # planned for a track on an earlier run
+    assert _variant(db, script_id) == {"music_source": "ig_audio"}
+
+    settings.ig_audio_mode = "off"
+    run_render_batch(db, settings, count=1, run_date=DAY)  # rendered again on a fresh runner
+
+    assert seen[script_id] == {"music_bed": True, "variant": {"music_db": -30, "music_source": "bed"}}
+    assert "music_plan" not in _render_meta(db, script_id)
+    assert _variant(db, script_id) == {"music_db": -30, "music_source": "bed"}
+    assert "music_db_planned" not in _script_meta(db, script_id)
+
+
 def test_the_render_is_unchanged_when_music_is_off_or_planning_fails(tmp_path: Path, monkeypatch) -> None:
     settings, db = _setup(tmp_path, ig_audio_mode="off")
     calls = _music_list(monkeypatch)

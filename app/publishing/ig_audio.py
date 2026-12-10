@@ -35,6 +35,9 @@ LOG = logging.getLogger(__name__)
 
 FEATURE = "ig_audio"
 RECENT_REELS = 10
+# Script-level key holding the variant's bed level while the reel has no bed: the
+# experiments score every variant key, and that level is never heard.
+STASHED_MUSIC_DB = "music_db_planned"
 MOODS = ("hype", "upbeat", "chill", "tense", "emotional", "neutral")
 # Default mood by format: pay and job formats lift, tips stay calm, quizzes and myths build tension.
 FORMAT_MOODS = {
@@ -270,6 +273,16 @@ def music_plan(settings: Settings, db: Database, script_row: dict, now: datetime
     return plan
 
 
+def _save_meta(db: Database, script_id: int, meta: dict) -> str:
+    metadata_json = json_dumps(meta)
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE scripts SET metadata_json = ?, updated_at = ? WHERE id = ?",
+            (metadata_json, iso_now(), script_id),
+        )
+    return metadata_json
+
+
 def apply_music_plan(
     settings: Settings, db: Database, script_row: dict, now: datetime | None = None
 ) -> tuple[dict, Settings, dict | None]:
@@ -277,26 +290,36 @@ def apply_music_plan(
 
     Returns ``(script_row, settings, plan)`` for the render. With Instagram music
     planned, the settings leave out the generated bed. The script's variant records
-    ``music_source`` so the experiments summary compares the two; a reel without the
-    bed drops ``music_db`` from it, since the experiments score every variant key and
-    the bed level of such a reel was never heard. With the mode "off" (or for a
-    carousel) nothing changes and the plan is None.
+    ``music_source`` so the experiments summary compares the two. The experiments
+    score every variant key, so a reel without the bed keeps its ``music_db`` outside
+    the variant (``music_db_planned``) and gets it back when it is rendered with the
+    bed again. With the mode "off" (or for a carousel) nothing changes and the plan is
+    None; only the label of an earlier plan is set to what this render gets.
     """
 
     meta = json_loads(script_row.get("metadata_json"), default={}) or {}
-    if _mode(settings) == "off" or not _has_switchable_bed(settings, script_row, meta):
-        return script_row, settings, None
-    plan = music_plan(settings, db, script_row, now)
     variant = dict(meta.get("variant") or {})
-    variant["music_source"] = plan["source"]
-    if plan["source"] != "bed":
-        variant.pop("music_db", None)  # a rerender with the bed then uses the default level
-    metadata_json = json_dumps({**meta, "variant": variant})
-    with db.connect() as conn:
-        conn.execute(
-            "UPDATE scripts SET metadata_json = ?, updated_at = ? WHERE id = ?",
-            (metadata_json, iso_now(), script_row["id"]),
-        )
-    if plan["source"] == "ig_audio":
+    if _mode(settings) == "off" or not _has_switchable_bed(settings, script_row, meta):
+        if "music_source" not in variant:
+            return script_row, settings, None
+        plan, source = None, "bed" if settings.music_bed else "none"
+    else:
+        plan = music_plan(settings, db, script_row, now)
+        source = plan["source"]
+    variant["music_source"] = source
+    updated = {key: value for key, value in meta.items() if key != STASHED_MUSIC_DB}
+    stashed = meta.get(STASHED_MUSIC_DB)
+    if source == "bed":
+        if stashed is not None and "music_db" not in variant:
+            variant["music_db"] = stashed  # the bandit's level, back with the bed
+    else:
+        level = variant.pop("music_db", stashed)
+        if level is not None:
+            updated[STASHED_MUSIC_DB] = level
+    updated["variant"] = variant
+    metadata_json = script_row.get("metadata_json")
+    if updated != meta:
+        metadata_json = _save_meta(db, script_row["id"], updated)
+    if source == "ig_audio":
         settings = settings.model_copy(update={"music_bed": False})
     return {**script_row, "metadata_json": metadata_json}, settings, plan
