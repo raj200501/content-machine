@@ -114,6 +114,32 @@ FIND_JS = r"""
 }
 """
 
+# What identifies the page (its title and visible main headings) and whatever is
+# still pinned over it after the overlay removal (fixed, sticky and dialog elements).
+# app/media/asset_gates.py matches error and wall phrases against these only: a
+# posting's body text legitimately mentions cookies, sign-in links and ids.
+PAGE_TEXT_JS = r"""
+() => {
+  const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  const heading = [document.title || ''].concat(
+    Array.from(document.querySelectorAll('h1')).filter(shown).slice(0, 3).map((h) => h.innerText || '')).join(' | ');
+  const overlays = [];
+  for (const el of Array.from(document.querySelectorAll('body *'))) {
+    const style = getComputedStyle(el);
+    const pinned = style.position === 'fixed' || style.position === 'sticky';
+    const dialog = el.tagName === 'DIALOG' || /^(alert)?dialog$/i.test(el.getAttribute('role') || '')
+      || el.getAttribute('aria-modal') === 'true';
+    if (!pinned && !dialog) continue;
+    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') < 0.1) continue;
+    const box = el.getBoundingClientRect();
+    if (box.width * box.height < 15000 || el.querySelector('h1')) continue;
+    overlays.push((el.innerText || '').slice(0, 400));
+    if (overlays.length >= 8) break;
+  }
+  return {heading: heading.slice(0, 600), overlay: overlays.join(' | ').slice(0, 2000)};
+}
+"""
+
 
 @dataclass(slots=True)
 class PageCapture:
@@ -123,6 +149,8 @@ class PageCapture:
     pay: tuple[float, float, float, float] | None  # union of the pay text
     pay_rects: list[tuple[float, float, float, float]] | None = None  # one box per line
     url: str = ""  # where the browser actually ended up (shown in the address bar)
+    text: str = ""  # page title and h1 text, lower case (what names an error page)
+    overlay_text: str = ""  # text still pinned over the page (a consent or sign-in wall), lower case
 
 
 def _find_pay_in_frames(page, needles: list[str], found: dict) -> None:
@@ -272,6 +300,10 @@ def _capture_one(context, job: dict, path: Path, timeout_ms: int) -> PageCapture
         if needles and not found.get("pay"):
             _find_pay_in_frames(page, needles, found)
         title = found.get("title")
+        try:
+            seen = page.evaluate(PAGE_TEXT_JS) or {}
+        except Exception:
+            seen = {}
         text = page.inner_text("body")[:4000].lower()
         flags = ERROR_PAGE_FLAGS
         if not title or any(flag in text for flag in flags):
@@ -304,7 +336,8 @@ def _capture_one(context, job: dict, path: Path, timeout_ms: int) -> PageCapture
         moved = lambda box: (box[0], box[1] - shift, box[2], box[3]) if box else None  # noqa: E731
         scale = lambda box: tuple(float(v) * SCALE for v in box) if box else None  # noqa: E731
         pay_rects = [scale(moved(box)) for box in rects] if pay else None
-        capture = PageCapture(path, int(css_height * SCALE), scale(title), scale(moved(pay)), pay_rects, page.url)
+        capture = PageCapture(path, int(css_height * SCALE), scale(title), scale(moved(pay)), pay_rects, page.url,
+                              str(seen.get("heading") or "").lower(), str(seen.get("overlay") or "").lower())
         path.with_suffix(".json").write_text(
             json.dumps({"url": job.get("url"), "title": capture.title, "pay": capture.pay, "pay_rects": pay_rects, "height": capture.height})
         )

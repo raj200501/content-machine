@@ -23,6 +23,7 @@ import re
 from dataclasses import dataclass, field
 
 from app.insight.job_stats import JobRecord, Market
+from app.writing import frame_copy
 from app.writing.libraries import CHATS, HACKS, REDLINES, ROLE_TIPS, role_family
 
 STUDIO_FORMATS = {"job_alert", "countdown", "pay_tiers", "redline", "chat", "hack", "spotlight"}
@@ -59,6 +60,55 @@ class FormatScript:
     @property
     def hook_id(self) -> str:
         return f"fmt:{self.format}:{self.variant}"
+
+
+# ---------------------------------------------------------- visual keys --
+
+
+JOB_ROLES = {"alert_hook": "hook", "proof": "context", "market_bar": "reveal", "facts": "context", "tip": "context", "cta": "close"}
+
+
+def _dress(script: FormatScript, roles: list[str]) -> FormatScript:
+    """Optional visual keys (CONTRACTS section 2): the world on every scene, each
+    line's dramatic role, and the frame-0 starter, headline, series badge and
+    cover text on the first scene. Old scripts without them still render."""
+
+    world = frame_copy.FORMAT_WORLDS.get(script.format)
+    for scene, role in zip(script.scenes, roles):
+        if world:
+            scene.setdefault("world", world)
+        if role and not frame_copy.line_role(scene):
+            if scene.get("role"):  # job scenes held the job title here before
+                scene.setdefault("job_role", scene["role"])
+            scene["role"] = role
+    if not script.scenes:
+        return script
+    first = script.scenes[0]
+    starter = frame_copy.FORMAT_STARTERS.get(script.format)
+    if starter:
+        first.setdefault("starter", starter)
+    headline = frame_copy.headline_for(script.format, script.scenes, script.hook_id)
+    if headline:
+        first.setdefault("headline", headline)
+    first.setdefault("series", frame_copy.series_for(script.format))
+    cover = frame_copy.cover_text_for(script.format, script.scenes, script.hook_id)
+    if cover:
+        first.setdefault("cover_text", cover)
+    return script
+
+
+def _item_copy(item: dict) -> dict:
+    """Frame-0 copy a library item may carry ("headline", "cover_text"), checked against
+    the contract's limits. The builders put it on the first scene only."""
+
+    copy = {}
+    headline = frame_copy.clean_headline(item.get("headline", ""))
+    if 2 <= frame_copy.word_count(headline):
+        copy["headline"] = headline
+    cover = " ".join(str(item.get("cover_text") or "").split()[:4])
+    if cover:
+        copy["cover_text"] = cover
+    return copy
 
 
 # ------------------------------------------------------------- job helpers --
@@ -230,7 +280,8 @@ def job_alert(job: JobRecord, market: Market, rng: random.Random) -> FormatScrip
         f"{job.company} {job.title}: up to {pay} (listed on the posting)",
         "Which company should I check next?",
     )
-    return FormatScript("job_alert", variant, lines, scenes, caption, HASHTAGS["job"][:4], [job])
+    script = FormatScript("job_alert", variant, lines, scenes, caption, HASHTAGS["job"][:4], [job])
+    return _dress(script, [JOB_ROLES.get(scene["kind"], "context") for scene in scenes])
 
 
 def countdown(jobs: list[JobRecord], market: Market, rng: random.Random) -> FormatScript | None:
@@ -285,7 +336,9 @@ def countdown(jobs: list[JobRecord], market: Market, rng: random.Random) -> Form
         f"{n} tech {level_word} still hiring, ranked by listed pay. #1: {top.company} at up to {list_pay(top)}",
         "Which one are you applying to?",
     )
-    return FormatScript("countdown", variant, lines, scenes, caption, HASHTAGS["job"][:4], list(reversed(picks)))
+    script = FormatScript("countdown", variant, lines, scenes, caption, HASHTAGS["job"][:4], list(reversed(picks)))
+    roles = ["hook"] + [{1: "reveal", 2: "pre_reveal"}.get(scene.get("rank"), "context") for scene in scenes[1:-1]] + ["close"]
+    return _dress(script, roles)
 
 
 TIERS = [("S", 60, None), ("A", 50, 60), ("B", 40, 50), ("C", 0, 40)]
@@ -321,7 +374,8 @@ def pay_tiers(jobs: list[JobRecord], rng: random.Random) -> FormatScript | None:
     scenes.append({"kind": "tier_board", "stage": len(rows), "rows": [_tier_row(r) for r in rows], "final": True})
     all_jobs = [m for _n, _l, _h, members in rows for m in members]
     caption = _caption_for_jobs(all_jobs[:10], "Intern pay tier list from companies hiring right now (top of each listed range)", "Agree with the ranking?")
-    return FormatScript("pay_tiers", "weekly", lines, scenes, caption, HASHTAGS["job"][:4], all_jobs)
+    script = FormatScript("pay_tiers", "weekly", lines, scenes, caption, HASHTAGS["job"][:4], all_jobs)
+    return _dress(script, ["hook"] + ["context"] * (len(scenes) - 2) + ["close"])
 
 
 def _tier_row(row) -> dict:
@@ -347,6 +401,7 @@ def redline(index: int, rng: random.Random, item: dict | None = None, key: str |
         {"kind": "redline", "stage": "why", **base},
         {"kind": "redline", "stage": "cta", **base},
     ]
+    scenes[0].update(_item_copy(item))
     caption = "\n".join(
         [
             f"Resume tip for CS students: {item['hook']}",
@@ -359,7 +414,8 @@ def redline(index: int, rng: random.Random, item: dict | None = None, key: str |
             "What bullet should I fix next?",
         ]
     )
-    return FormatScript("redline", key, lines, scenes, caption, HASHTAGS["resume"][:4])
+    script = FormatScript("redline", key, lines, scenes, caption, HASHTAGS["resume"][:4])
+    return _dress(script, ["hook", "pre_reveal", "reveal", "context", "close"])
 
 
 def chat(index: int, rng: random.Random, item: dict | None = None, key: str | None = None) -> FormatScript:
@@ -376,6 +432,7 @@ def chat(index: int, rng: random.Random, item: dict | None = None, key: str | No
     ]
     base = {"question": item["question"], "bad": item["bad"], "good": item["good"], "why": item["why"]}
     scenes = [{"kind": "chat", "stage": stage, **base} for stage in ("hook", "question", "bad", "good", "why", "cta")]
+    scenes[0].update(_item_copy(item))
     caption = "\n".join(
         [
             f"Interview tip: {item['hook']}",
@@ -389,7 +446,8 @@ def chat(index: int, rng: random.Random, item: dict | None = None, key: str | No
             "Which interview question should I do next?",
         ]
     )
-    return FormatScript("chat", key, lines, scenes, caption, HASHTAGS["interview"][:4])
+    script = FormatScript("chat", key, lines, scenes, caption, HASHTAGS["interview"][:4])
+    return _dress(script, ["hook", "context", "pre_reveal", "reveal", "context", "close"])
 
 
 def hack(index: int, rng: random.Random) -> FormatScript:
@@ -405,6 +463,7 @@ def hack(index: int, rng: random.Random) -> FormatScript:
     ]
     base = {"site": item["site"], "before": item["before"], "after": item["after"]}
     scenes = [{"kind": "hack", "stage": stage, **base} for stage in ("hook", "before", "edit", "explain", "why", "cta")]
+    scenes[0].update(_item_copy(item))
     caption = "\n".join(
         [
             f"Job search trick: {item['hook']}",
@@ -418,7 +477,8 @@ def hack(index: int, rng: random.Random) -> FormatScript:
             "Got a search trick? Drop it below.",
         ]
     )
-    return FormatScript("hack", str(index % len(HACKS)), lines, scenes, caption, HASHTAGS["search"][:4])
+    script = FormatScript("hack", str(index % len(HACKS)), lines, scenes, caption, HASHTAGS["search"][:4])
+    return _dress(script, ["hook", "pre_reveal", "reveal", "context", "context", "close"])
 
 
 def spotlight(jobs: list[JobRecord], used_companies: set[str], rng: random.Random) -> FormatScript | None:
@@ -426,8 +486,14 @@ def spotlight(jobs: list[JobRecord], used_companies: set[str], rng: random.Rando
     built fresh from whichever company has the most open, paid early-career roles."""
 
     by_company: dict[str, list[JobRecord]] = {}
+    seen: set[tuple[str, str, str]] = set()
     for job in jobs:
         if job.pay and job.usd and job.company and job.company not in used_companies:
+            # The same posting listed twice (two sources, two links) is one role, not two.
+            key = (job.title.strip().lower(), job.pay_headline(), screen_location(job.location).lower())
+            if (job.company, *key) in seen:
+                continue
+            seen.add((job.company, *key))
             by_company.setdefault(job.company, []).append(job)
     candidates = [(company, roles) for company, roles in by_company.items() if len(roles) >= 2]
     if not candidates:
@@ -449,4 +515,5 @@ def spotlight(jobs: list[JobRecord], used_companies: set[str], rng: random.Rando
     lines.append(f"Every apply link is in my bio. {rng.choice(CTA_SEND)}")
     scenes.append({"kind": "cta", "company": company, "url": roles[0].url, "alt_url": roles[0].alt_url})
     caption = _caption_for_jobs(roles, f"{company} is hiring: {n} open {noun} with listed pay", f"Applying to {company}? Tell me which team.")
-    return FormatScript("spotlight", company.lower().replace(" ", "_"), lines, scenes, caption, HASHTAGS["job"][:4], roles)
+    script = FormatScript("spotlight", company.lower().replace(" ", "_"), lines, scenes, caption, HASHTAGS["job"][:4], roles)
+    return _dress(script, ["hook"] + ["context"] * (len(scenes) - 2) + ["close"])
