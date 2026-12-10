@@ -26,6 +26,11 @@ on:
         description: "Round 2 voices, comma-separated"
         required: false
         default: "Puck,Fenrir,Achird"
+      voice_check:
+        description: "Also render ONE dry-run reel with Gemini TTS + caption alignment (7-day artifact; posts nothing)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -95,5 +100,50 @@ jobs:
         with:
           name: voice-samples
           path: voice-samples/
+          retention-days: 7
+          if-no-files-found: warn
+      # Voice v2: one dry-run studio reel voiced by Gemini and timed by the aligner.
+      - name: Set up Python (voice check)
+        if: inputs.voice_check
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install tools (voice check)
+        if: inputs.voice_check
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Restore voice models (voice check)
+        if: inputs.voice_check
+        uses: actions/cache/restore@v4
+        with:
+          path: assets/voices
+          key: voices-kokoro-v1.0-en_US-lessac-medium
+      - name: Restore speech aligner model (voice check)
+        if: inputs.voice_check
+        uses: actions/cache/restore@v4
+        with:
+          path: models/whisper
+          key: whisper-base.en-v1
+      - name: Voice check (Gemini TTS; posts nothing, prints no secrets or script text)
+        if: inputs.voice_check
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          # Same routing as the automation: the key goes to Google only when it is a Google key.
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          TTS_ENGINE: gemini
+          DRY_RUN: "true"
+        run: |
+          ./scripts/install_kokoro.sh || echo "Kokoro unavailable"
+          timeout 300 python -m app.cli fetch-whisper || echo "Speech aligner unavailable; expect the Kokoro fallback."
+          python -m app.cli voice-check --out voice-check
+      - name: Upload voice check
+        if: inputs.voice_check
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-check
+          path: voice-check/voice-check.mp4
           retention-days: 7
           if-no-files-found: warn

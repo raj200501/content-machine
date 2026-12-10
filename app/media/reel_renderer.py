@@ -655,8 +655,11 @@ def render_frame(background: Image.Image, scenes: list[Scene], scene: Scene, t: 
 
 
 def mix_audio(settings: Settings, voice: TimedVoiceover, work_dir: Path, seed: int, sfx: Path | None = None) -> Path:
+    from app.media.audio_post import final_loudnorm, polish_voice  # Voice v2
+
+    loudnorm = final_loudnorm(settings)  # Voice v2
     mixed = work_dir / "mix.m4a"
-    inputs = ["-i", str(voice.path)]
+    inputs = ["-i", str(polish_voice(settings, voice, work_dir))]
     sfx_index = None
     if settings.music_bed:
         bed = generate_music_bed(work_dir / "music_bed.wav", voice.duration + 0.5, seed=seed)
@@ -674,14 +677,14 @@ def mix_audio(settings: Settings, voice: TimedVoiceover, work_dir: Path, seed: i
             "[m][v2]sidechaincompress=threshold=0.03:ratio=5:attack=15:release=350[md];"
             + sfx_chain
             + ("[v1][md][s]amix=inputs=3" if sfx_index else "[v1][md]amix=inputs=2")
-            + ":duration=first:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[out]"
+            + f":duration=first:normalize=0,{loudnorm}[out]"
         )
     else:
         graph = (
             "[0:a]aresample=44100,pan=stereo|c0=c0|c1=c0[v1];"
             + sfx_chain
             + ("[v1][s]amix=inputs=2:duration=first:normalize=0," if sfx_index else "[v1]")
-            + "loudnorm=I=-14:TP=-1.5:LRA=11[out]"
+            + f"{loudnorm}[out]"
         )
     run_command(
         [settings.ffmpeg_binary, "-y", *inputs, "-filter_complex", graph, "-map", "[out]", "-c:a", "aac", "-b:a", "192k", str(mixed)]

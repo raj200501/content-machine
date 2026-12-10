@@ -37,6 +37,9 @@ DIMENSIONS: dict[str, list] = {
     "caption_size": [78, 66],            # big vs. medium word-synced captions
     "music_db": [-24, -30],              # music bed level under the voice
     "job_tip": [True, False],            # job alerts: keep or drop the tip line
+    # Voice v2: who reads the reel. The render overwrites this with the voice that
+    # actually ran (e.g. "kokoro:af_heart" when Gemini was unavailable).
+    "voice": ["gemini:Laomedeia", "gemini:Puck", "kokoro:af_heart"],
 }
 # Dimensions that only change some formats are judged on those formats' reels.
 ONLY_FORMATS: dict[str, set[str]] = {"job_tip": {"job_alert"}}

@@ -10,6 +10,7 @@ from app.config import Settings
 from app.db import Database
 from app.media.quality_check import validate_render
 from app.media.video_provider import render_with_fallback
+from app.media.voice import record_voice_arm  # Voice v2
 
 
 LOG = logging.getLogger(__name__)
@@ -69,6 +70,8 @@ def run_render_batch(
             )
             db.mark_publish_job_ready(script_row["id"], render_job_id)
             db.update_script_status(script_row["id"], "rendered")
+            # Voice v2: experiments score the script's variant, so it keeps the voice that actually ran.
+            record_voice_arm(db, script_row["id"], artifact.metadata.get("variant"))
             if artifact.fallback_used:
                 stats["fallback_renders_used"] += 1
             if artifact.metadata.get("provider_error"):

@@ -86,6 +86,23 @@ class Settings(BaseSettings):
     kokoro_speed: float = 1.0
     voice_pause_after_hook: float = 0.32
     voice_pause_between_lines: float = 0.2
+    # Voice v2: with TTS_ENGINE=auto, Gemini TTS (free tier, uses LLM_API_KEY) voices
+    # the whole script in one take and a local speech aligner (faster-whisper, model
+    # fetched by `python -m app.cli fetch-whisper`) times every caption word. Any
+    # failure falls back to Kokoro. TTS_ENGINE=kokoro keeps the old voice only.
+    gemini_tts_enabled: bool = True
+    gemini_tts_models: str = "gemini-3.8-flash-tts,gemini-3.8-flash-lite-tts,gemini-2.5-flash-preview-tts"
+    gemini_tts_voice: str = "Laomedeia"
+    gemini_tts_style: str = (
+        "Read this as a fast, upbeat tech creator talking straight to one friend on Instagram: "
+        "punchy, confident, a little playful, natural rhythm, never an announcer. "
+        "Leave a short beat between lines."
+    )
+    whisper_model: str = "base.en"
+    whisper_model_dir: Path = Path("models/whisper")
+    voice_target_wpm: float = 185.0
+    voice_polish: bool = True  # highpass/compressor/presence/de-esser on the voice before the mix
+    # End Voice v2
     # Soft generated music bed under the voice (no licensed audio needed).
     music_bed: bool = True
     music_bed_volume_db: float = -24.0

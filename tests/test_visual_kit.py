@@ -495,6 +495,11 @@ def test_job_title_and_line_role_keys_stay_apart(tmp_path: Path) -> None:
 def test_stand_in_sounds_until_the_renderer_plays_a_name(monkeypatch) -> None:
     import app.media.sfx as sfx
 
+    # Voice v2's renderer plays every contract name, so nothing gets a stand-in (no doubled sounds).
+    assert studio.stand_ins([(1.0, "ding"), (2.0, "typing"), (3.0, "cash")]) == []
+    # A renderer that only plays the three basic sounds gets stand-ins.
+    monkeypatch.setattr(sfx, "SOUND_NAMES", (), raising=False)
+    monkeypatch.setattr(sfx, "SOUNDS", {name: sfx.SOUNDS[name] for name in ("whoosh", "pop", "click")})
     assert studio.stand_ins([(1.0, "ding"), (2.0, "pop")]) == [(1.0, "pop")]
     assert [name for _at, name in studio.stand_ins([(0.0, "typing")])] == ["click"] * 10
     monkeypatch.setattr(sfx, "SOUNDS", {**sfx.SOUNDS, "ding": sfx.pop})

@@ -27,7 +27,11 @@ def test_each_day_uses_every_value_in_turn() -> None:
         for dim, values in DIMENSIONS.items():
             column = [pick[dim] for pick in picks]
             for start in range(0, len(column), len(values)):
-                assert _keys(column[start:start + len(values)]) == _keys(values)
+                block = _keys(column[start:start + len(values)])
+                if len(block) == len(values):
+                    assert block == _keys(values)
+                else:  # the day's last, partial round: no value twice
+                    assert len(set(block)) == len(block) and set(block) <= set(_keys(values))
         five = Counter(json.dumps(pick["voice_speed"]) for pick in picks[:5])
         assert max(five.values()) - min(five.values()) == 1  # five reels a day: 3 and 2
 

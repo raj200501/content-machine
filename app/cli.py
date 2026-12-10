@@ -451,5 +451,66 @@ def smoke_test() -> None:
     )
 
 
+# Voice v2 -------------------------------------------------------------------
+
+
+@app.command("fetch-whisper")
+def fetch_whisper() -> None:
+    """Download the speech aligner model (faster-whisper) into WHISPER_MODEL_DIR."""
+
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    from app.media.align import fetch_model
+
+    try:
+        fetch_model(settings)
+    except Exception as exc:
+        console.print(f"Speech aligner model unavailable ({type(exc).__name__}); reels will be voiced with Kokoro.")
+        raise typer.Exit(code=1)
+    console.print(f"Speech aligner model ready: {settings.whisper_model}")
+
+
+@app.command("voice-check")
+def voice_check(
+    out: Path = typer.Option(Path("voice-check"), help="Folder for the MP4"),
+    voice: str = typer.Option("", help="Gemini voice (default GEMINI_TTS_VOICE)"),
+) -> None:
+    """Render ONE dry-run studio reel with Gemini TTS and print what ran. Never publishes."""
+
+    import random
+    import shutil
+    import time
+
+    from app.media.studio import render_studio
+    from app.writing.formats import chat
+
+    settings = get_settings().model_copy(update={"tts_engine": "gemini", "dry_run": True, "capture_postings": False})
+    configure_logging(settings.log_level)
+    script = chat(0, random.Random(7))
+    row = {
+        "id": 0,
+        "full_script": "\n".join(script.lines),
+        "metadata_json": json.dumps(
+            {"format": script.format, "scenes": script.scenes, "variant": {"voice": f"gemini:{voice or settings.gemini_tts_voice}"}}
+        ),
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    artifact = render_studio(settings, row, out / "work")
+    elapsed = time.monotonic() - started
+    shutil.copy(artifact.video_path, out / "voice-check.mp4")
+    meta = artifact.metadata
+    console.print(
+        {
+            "engine": meta.get("tts_engine"),
+            "voice_mode": meta.get("voice_mode"),
+            "duration_seconds": round(artifact.duration_seconds, 2),
+            "render_seconds": round(elapsed, 1),
+            "lines": len(script.lines),
+            **(meta.get("voice_stats") or {}),
+        }
+    )
+
+
 if __name__ == "__main__":
     app()

@@ -2262,10 +2262,13 @@ def playable_sounds() -> set[str] | None:
     """Names the installed sound renderer can play, or None when it does not list them."""
 
     try:
-        from app.media.sfx import SOUNDS
+        from app.media import sfx
     except Exception:  # pragma: no cover - a renderer without a registry plays every name it knows
         return None
-    return {str(name) for name in SOUNDS}
+    # Voice v2's renderer plays every contract name (SOUND_NAMES) but keeps SOUNDS to the
+    # three basic generators; counting only SOUNDS would double every semantic sound.
+    names = set(getattr(sfx, "SOUNDS", {})) | set(getattr(sfx, "SOUND_NAMES", ()))
+    return {str(name) for name in names}
 
 
 def stand_ins(events: list[tuple[float, str]]) -> list[tuple[float, str]]:
@@ -2387,7 +2390,12 @@ def build_reel(settings: Settings, script_row: dict, work_dir: Path):
     script_text = script_row["full_script"]
     lines = [line.strip() for line in script_text.splitlines() if line.strip()]
     seed = int(hash_text(script_text)[:8], 16) % 1000
-    voice = synthesize_timed_lines(lines, work_dir, "voiceover", settings)
+    variant = meta.get("variant") if isinstance(meta.get("variant"), dict) else {}
+    # Voice v2: scene roles and speakers, the voice experiment arm, dialogue voices and voice-free mode.
+    voice = synthesize_timed_lines(
+        lines, work_dir, "voiceover", settings,
+        scenes=meta.get("scenes"), voice=variant.get("voice"), voices=meta.get("voices"), voice_mode=meta.get("voice_mode"),
+    )
     specs = [dict(spec) for spec in (meta.get("scenes") or []) if isinstance(spec, dict)]
     fmt = str(meta.get("format") or "")
     first = specs[0] if specs else {}
@@ -2439,6 +2447,7 @@ def render_cover(shots: list[Shot], seed: int, path: Path) -> Path | None:
 def render_studio(settings: Settings, script_row: dict, output_root: Path) -> RenderArtifact:
     from app.media.reel_renderer import mix_audio, write_word_srt
     from app.media.sfx import render_sfx_track
+    from app.media.voice import voice_arm  # Voice v2
 
     from app.utils import json_loads
 
@@ -2458,6 +2467,8 @@ def render_studio(settings: Settings, script_row: dict, output_root: Path) -> Re
     CAPTION_SIZE[0] = int(variant.get("caption_size") or 78)
     reel, shots, voice = build_reel(settings, script_row, work_dir)
     seed = reel.seed
+    if "voice" in variant:  # learning credits the voice that actually ran (e.g. Kokoro after a fallback)
+        variant = {**variant, "voice": voice_arm(voice.engine)}
     sfx = render_sfx_track(sound_events(shots), voice.duration, work_dir / "sfx.wav", seed=seed) if settings.sound_effects else None
     audio = mix_audio(settings, voice, work_dir, seed, sfx)
     subtitles = write_word_srt(voice.lines, work_dir / "captions.srt")
@@ -2511,7 +2522,11 @@ def render_studio(settings: Settings, script_row: dict, output_root: Path) -> Re
         "frame0_starter": reel.starter,
         "headline": reel.headline,
         "frame0_check": {"passed": bool(check["passed"]), "issues": list(check["issues"])},
+        # Voice v2
+        "voice_mode": "none" if voice.engine == "none" else "tts",
     }
+    if getattr(voice, "stats", None):
+        metadata["voice_stats"] = voice.stats
     if cover_path:
         metadata["cover_path"] = str(cover_path)
     if reel.rejections:
