@@ -179,6 +179,22 @@ def test_render_time_choices_saved_beside_the_variant_count_as_arms(tmp_path: Pa
     assert reels["b"].variant == {"music_source": "bed"}  # the variant dict wins
 
 
+def test_the_music_a_reel_posted_with_beats_the_render_plan(tmp_path: Path) -> None:
+    """A planned Instagram track that did not attach leaves a voice-only reel: it must
+    not be scored in the Instagram-music arm because the render still says so."""
+
+    db = new_db(tmp_path)
+    add_reel(db, "missed", variant={"music_source": "none"}, render_variant={"music_source": "ig_audio"},
+             render_meta={"music_source": "ig_audio"}, post_meta={"features": {"music_source": "none"}})
+    add_reel(db, "attached", render_variant={"music_source": "ig_audio"},
+             post_meta={"features": {"music_source": "ig_audio", "audio_id": "77"}})
+    add_reel(db, "unplanned", render_variant={"music_source": "bed"}, post_meta={"features": {"poll": True}})
+    reels = {reel.media_id: reel for reel in load_reels(db)}
+    assert reels["missed"].variant["music_source"] == "none"
+    assert reels["attached"].variant["music_source"] == "ig_audio"
+    assert reels["unplanned"].variant["music_source"] == "bed"
+
+
 def test_library_source_reads_hook_ids() -> None:
     assert library_source("fmt:chat:g12") == "generated"
     assert library_source("fmt:redline:7") == "handwritten"

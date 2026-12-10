@@ -231,6 +231,11 @@ def load_reels(db: Database, days: int | None = None, min_age_hours: float = FRE
         for name in RENDER_ARMS:
             if name not in variant and isinstance(render_meta.get(name), (str, int, float)):
                 variant[name] = render_meta[name]
+        posted = post_meta.get("features") if isinstance(post_meta.get("features"), dict) else {}
+        if isinstance(posted.get("music_source"), str) and posted["music_source"]:
+            # What the reel went out with: a track that did not attach leaves "none",
+            # whatever the render planned.
+            variant["music_source"] = posted["music_source"]
         reel = Reel(
             media_id=str(media_id),
             published_at=_when(published_at),
