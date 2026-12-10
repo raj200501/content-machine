@@ -104,10 +104,12 @@ class DayPlanner:
         return builder(int(key), self.rng)
 
     def set_format_weights(self, own: dict[str, float], trends: dict[str, float]) -> None:
-        """Own results count double; what's trending for other accounts tilts the rest."""
+        """This account's own results (bounded 0.6-1.6) times what's working for other
+        accounts in the niche (bounded 0.85-1.2). Neither is squared, so noise in one
+        format's numbers cannot push it out of rotation."""
 
         for fmt in set(own) | set(trends):
-            self.format_weight[fmt] = own.get(fmt, 1.0) ** 2 * trends.get(fmt, 1.0)
+            self.format_weight[fmt] = own.get(fmt, 1.0) * trends.get(fmt, 1.0)
 
     def _ranked(self, candidates: list[str]) -> list[str]:
         return sorted(candidates, key=lambda fmt: -self.format_weight.get(fmt, 1.0) * (1 + self.rng.random() * 0.2))

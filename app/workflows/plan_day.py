@@ -79,6 +79,10 @@ def run_plan_day(db: Database, settings: Settings, run_date: date | None = None)
             pass
     # Generated vs hand-written: start even, then follow which earns more.
     share = generated_share(db)
+    if planner is not None:  # Learning v2: generated library items earn their share too
+        from app.publishing.insights import tilt_generated
+
+        tilt_generated(planner.performance, planner.extra, share)
     chooser = random.Random(target_date.toordinal())
     created = 0
     unsupported = 0

@@ -46,6 +46,17 @@ def _hold_reason(db: Database, settings: Settings, current: datetime) -> str | N
 
 def run_automation_tick(db: Database, settings: Settings, *, now: datetime | None = None) -> dict[str, dict]:
     results = _tick(db, settings, now=now)
+    # Learning v2 ---------------------------------------------------------------
+    # After this tick's post: the account's daily numbers, the evening insights run
+    # (from 19:30) and a small backfill. Each step is bounded and optional.
+    try:
+        from app.publishing.insights import collect_after_post
+
+        current = now or datetime.now(settings.tzinfo)
+        results.update(collect_after_post(db, settings, current, ran_insights="insights" in results))
+    except Exception as exc:  # optional; never blocks posting
+        results["learning"] = {"error": type(exc).__name__}
+    # end Learning v2 -----------------------------------------------------------
     if "trends" in results:
         # Once a day, after this tick's post went out: new tips from the free model.
         # Slow model calls here can never delay a post.
