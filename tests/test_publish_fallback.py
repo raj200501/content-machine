@@ -265,6 +265,20 @@ def test_a_temporary_error_that_repeats_ends_in_the_last_resort_without_blame(tm
     assert result["features"]["dropped"] == ["thumb_offset", "ai_label", "audio"] and result["features"]["refused"] == []
 
 
+@pytest.mark.parametrize("length", ["19040", "21040", "190"])
+def test_a_number_in_meta_s_message_is_never_taken_for_the_auth_error(tmp_path: Path, monkeypatch, length) -> None:
+    # Meta's error table: the 2207057 message ends with the video length, "i.e. {video-length}".
+    refusal = meta_error(1, "Invalid parameter", subcode=2207057,
+                         user_msg=f"Thumbnail offset must be greater than or equal to 0 and less than video duration, i.e. {length}")
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[refusal])
+    video, _cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=99999)
+
+    assert len(fake.sent) == 2 and "thumb_offset" not in fake.sent[1] and "is_ai_generated" in fake.sent[1]
+    assert result["features"]["refused"] == ["thumb_offset"]
+
+
 def test_code_1_with_the_thumbnail_subcode_is_a_refusal_not_a_temporary_error(tmp_path: Path, monkeypatch) -> None:
     error = meta_error(1, "Thumbnail offset must be greater than or equal to 0 and less than video duration",
                        subcode=2207057)

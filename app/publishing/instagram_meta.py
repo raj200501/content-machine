@@ -80,7 +80,9 @@ class MetaAPIError(RuntimeError):
 
 
 def _never_retry(exc: MetaAPIError) -> bool:
-    return exc.code in NO_RETRY_CODES or exc.subcode in NO_RETRY_SUBCODES or " 190" in str(exc)
+    # Meta's parsed code only: the message also carries Meta's text for the user, where a
+    # number such as a video length ("i.e. 19040") must not read as error 190.
+    return exc.code in NO_RETRY_CODES or exc.subcode in NO_RETRY_SUBCODES
 
 
 def _subcode_feature(exc: MetaAPIError) -> str | None:
