@@ -17,6 +17,11 @@ from app.publishing.post_history import script_hash, too_similar
 
 LOG = logging.getLogger(__name__)
 
+# After this many failed publishes a reel goes out without the newest extras (add-on,
+# Instagram music); after one, without the cover and the audio name. A requeue because
+# the rendered file is not on this runner is not a failed publish (``attempts`` counts it).
+FAILURES_WITHOUT_NEW_FEATURES = 2
+
 
 def _render_meta(job: dict) -> dict:
     render_meta = json_loads(job.get("render_metadata_json"), default={}) or {}
@@ -24,15 +29,48 @@ def _render_meta(job: dict) -> dict:
     return {**render_meta, **nested}
 
 
+def _job_meta(job: dict) -> dict:
+    job_meta = json_loads(job.get("metadata_json"), default={})
+    return job_meta if isinstance(job_meta, dict) else {}
+
+
+def _failures(job_meta: dict) -> int:
+    try:
+        return max(0, int(job_meta.get("publish_failures") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def publish_failures(db: Database, script_id: int) -> int:
+    """Failed publishes so far for a script's publish job (0 when it has none)."""
+
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT metadata_json FROM publish_jobs WHERE script_id = ? ORDER BY id DESC LIMIT 1", (script_id,)
+        ).fetchone()
+    return _failures(_job_meta({"metadata_json": row[0]})) if row else 0
+
+
+def _failure_fields(job: dict) -> dict:
+    """publish_jobs fields that count one more failed publish. Never raises."""
+
+    try:
+        job_meta = _job_meta(job)
+        return {"metadata_json": json_dumps({**job_meta, "publish_failures": _failures(job_meta) + 1})}
+    except Exception as exc:
+        LOG.warning("Failed publish not counted for job %s (%s)", job.get("id"), type(exc).__name__)
+        return {}
+
+
 def _reel_extras(db: Database, settings: Settings, job: dict, render_meta: dict, now: datetime) -> tuple[dict, dict]:
     """The optional extras for one reel: native add-on, Instagram track, cover, original-audio name.
 
     Returns (keyword arguments for publish_reel, notes for the features record).
-    A retry after a failed attempt leaves out the extras least proven live: the
-    cover and audio name on the 2nd attempt, everything new from the 3rd.
+    A reel whose publish already failed leaves out the extras least proven live:
+    the cover and audio name after one failure, everything new after two.
     """
 
-    attempt = int(job.get("attempts") or 0) + 1
+    failures = _failures(_job_meta(job))
     script = db.script_by_id(int(job["script_id"])) or {}
     script_meta = json_loads(script.get("metadata_json"), default={}) or {}
     kwargs: dict = {}
@@ -41,7 +79,7 @@ def _reel_extras(db: Database, settings: Settings, job: dict, render_meta: dict,
     addon, reason = normalize_addon(script_meta.get("addon"))
     if addon and not settings.caption_addons:
         addon, reason = None, "caption add-ons are switched off"
-    elif addon and attempt > 2:
+    elif addon and failures >= FAILURES_WITHOUT_NEW_FEATURES:
         addon, reason = None, "retry without new features"
     elif addon and not feature_enabled(db, addon["type"], now):
         addon, reason = None, f"{addon['type']} paused after repeated misses"
@@ -54,18 +92,20 @@ def _reel_extras(db: Database, settings: Settings, job: dict, render_meta: dict,
     if plan:
         notes["music_source"] = plan.get("source")
     if plan.get("source") == "ig_audio" and plan.get("audio_id"):
-        if attempt <= 2:
+        if failures < FAILURES_WITHOUT_NEW_FEATURES:
             # Music quiet under the voice (the voice stays at full volume); a reel with
             # no voice is carried by the music.
             voice_free = (render_meta.get("voice_mode") or script_meta.get("voice_mode")) == "none"
             volume = 100 if voice_free else max(1, min(100, settings.ig_audio_volume))
             kwargs["audio"] = {"audio_id": str(plan["audio_id"]), "audio_volume": volume, "video_volume": 100}
         else:
-            notes["audio_skipped"] = "retry without new features"  # voice and sound effects only
-    elif plan.get("source") != "ig_audio" and settings.original_audio_name.strip() and attempt == 1:
+            # Voice and sound effects only. A reel rendered again after this many failures
+            # gets the generated bed instead (ig_audio.music_plan).
+            notes["audio_skipped"] = "retry without new features"
+    elif plan.get("source") != "ig_audio" and settings.original_audio_name.strip() and failures == 0:
         kwargs["audio_name"] = settings.original_audio_name.strip()
 
-    if render_meta.get("cover_path") and attempt == 1:
+    if render_meta.get("cover_path") and failures == 0:
         kwargs["cover_path"] = Path(str(render_meta["cover_path"]))  # used only with a public media URL
     return kwargs, notes
 
@@ -82,9 +122,7 @@ def _features_record(job: dict, result: dict, extras: dict, notes: dict) -> tupl
         caption = job["caption"]
         if features.get("addon") and extras.get("addon"):
             caption = caption_for_addon(job["caption"], extras["addon"])
-        job_meta = json_loads(job.get("metadata_json"), default={})
-        job_meta = job_meta if isinstance(job_meta, dict) else {}
-        return caption, {"metadata_json": json_dumps({**job_meta, "features": features})}
+        return caption, {"metadata_json": json_dumps({**_job_meta(job), "features": features})}
     except Exception as exc:
         LOG.warning("Feature record skipped for job %s (%s)", job.get("id"), type(exc).__name__)
         return job["caption"], {}
@@ -220,7 +258,9 @@ def publish_due_jobs(
                 "Publish failed for job %s (attempt %s): %s", job["id"], current_attempts, exc
             )
             status = "failed" if current_attempts >= 5 else "ready"
-            db.update_publish_job(job["id"], status=status, last_error=str(exc), attempts=current_attempts)
+            db.update_publish_job(
+                job["id"], status=status, last_error=str(exc), attempts=current_attempts, **_failure_fields(job)
+            )
             stats["failed"] += 1
             stats.setdefault("errors", []).append(str(exc)[:300])
 

@@ -270,6 +270,20 @@ def test_carousels_cards_and_paused_music_keep_the_bed(tmp_path: Path, monkeypat
     assert music_plan(settings, db, _script(db, 5), now + timedelta(days=8))["source"] == "ig_audio"
 
 
+@pytest.mark.parametrize(("failures", "source"), [(0, "ig_audio"), (1, "ig_audio"), (2, "bed"), (3, "bed")])
+def test_a_reel_whose_publish_failed_twice_keeps_the_bed(tmp_path: Path, monkeypatch, failures, source) -> None:
+    settings, db = _setup(tmp_path)
+    _music_list(monkeypatch)
+    now = datetime(2026, 12, 9, 10, 0, tzinfo=settings.tzinfo)
+    row = _script(db, 1)
+    db.create_publish_job(row["id"], now.isoformat(), "cap")
+    with db.connect() as conn:  # a requeue for missing media adds attempts, not failures
+        conn.execute("UPDATE publish_jobs SET attempts = 4, metadata_json = ? WHERE script_id = ?",
+                     (json.dumps({"publish_failures": failures}), row["id"]))
+
+    assert music_plan(settings, db, row, now)["source"] == source  # publishing leaves the track out from then on
+
+
 def test_no_usable_track_keeps_the_bed_and_no_bed_at_all_is_none(tmp_path: Path, monkeypatch) -> None:
     settings, db = _setup(tmp_path)
     _music_list(monkeypatch, listing=[RAW[7]])  # only an explicit track

@@ -13,8 +13,10 @@ only id, title, artist and duration. At render time ``music_plan`` decides per r
 A reel that will get a track is rendered without the generated music bed (two
 music tracks would clash) and publishing attaches the track with
 ``audio_configuration``, quiet under the voice. Dry runs, no token, a failed list
-or no usable track mean "bed", exactly as before. If attaching fails at publish
-time the reel goes out with voice and sound effects only, and that is recorded.
+or no usable track mean "bed", exactly as before, and so does a reel whose publish
+already failed twice (publishing then leaves new features out). If attaching fails
+at publish time the reel goes out with voice and sound effects only, and that is
+recorded.
 """
 
 from __future__ import annotations
@@ -254,6 +256,10 @@ def music_plan(settings: Settings, db: Database, script_row: dict, now: datetime
     script_id = int(script_row["id"])
     if mode == "experiment" and not in_experiment_arm(script_id):
         return plan
+    from app.publishing.publish_queue import FAILURES_WITHOUT_NEW_FEATURES, publish_failures
+
+    if publish_failures(db, script_id) >= FAILURES_WITHOUT_NEW_FEATURES:
+        return plan  # publishing now leaves the track out, so the reel keeps its bed
     current = now or datetime.now(settings.tzinfo)
     if not feature_enabled(db, FEATURE, current):
         return plan

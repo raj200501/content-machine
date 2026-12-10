@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -44,6 +45,7 @@ class FakeMeta:
         self.publish_reply = publish_reply or {"id": "m1"}
         self.reads = reads or {}
         self.container_replies = list(containers)
+        self.status = "FINISHED"  # the container's processing status
         self.sent: list[dict] = []
         self.uploads: list[str] = []
         self.paths: list[str] = []
@@ -61,7 +63,7 @@ class FakeMeta:
                 return self.container_replies.pop(0)
             return Reply({"id": "c1", "uri": "https://rupload.facebook.com/ig-api-upload/v24.0/c1"})
         if path == "c1":
-            return Reply({"status_code": "FINISHED"})
+            return Reply({"status_code": self.status})
         if path == "123/media_publish":
             return Reply(self.publish_reply)
         if path == "123":
@@ -99,7 +101,7 @@ def _meta(monkeypatch, **kwargs) -> FakeMeta:
 
 
 def _job(db: Database, tmp_path: Path, slot: int, script_meta: dict, render_meta: dict, attempts: int = 0,
-         category: str = "interview_prep") -> int:
+         category: str = "interview_prep", failures: int = 0) -> int:
     when = datetime(2026, 12, 9, 12, slot).isoformat()
     topic = db.insert_content_topic(dict(
         day="2026-12-09", slot_index=slot, scheduled_at=when, category=category, hook_style="x",
@@ -116,9 +118,10 @@ def _job(db: Database, tmp_path: Path, slot: int, script_meta: dict, render_meta
                                            duration_seconds=10, metadata=render_meta))
     db.create_publish_job(script_id, when, f"cap {slot}")
     db.mark_publish_job_ready(script_id, render_id)
-    if attempts:
+    if attempts or failures:
         with db.connect() as conn:
-            conn.execute("UPDATE publish_jobs SET attempts = ? WHERE script_id = ?", (attempts, script_id))
+            conn.execute("UPDATE publish_jobs SET attempts = ?, metadata_json = ? WHERE script_id = ?",
+                         (attempts, json.dumps({"publish_failures": failures} if failures else {}), script_id))
     return script_id
 
 
@@ -376,8 +379,9 @@ def test_a_rate_limited_container_is_not_retried_and_blames_no_feature(tmp_path:
     assert stats["published"] == 0 and stats["failed"] == 1
     assert len(fake.sent) == 1  # Meta says to stop calling; the next run tries again
     with db.connect() as conn:
-        status = conn.execute("SELECT status FROM publish_jobs WHERE script_id = ?", (script_id,)).fetchone()[0]
-    assert status == "ready"
+        status, metadata = conn.execute("SELECT status, metadata_json FROM publish_jobs WHERE script_id = ?",
+                                        (script_id,)).fetchone()
+    assert status == "ready" and json.loads(metadata) == {"publish_failures": 1}
     assert _health(db) == {}
 
 
@@ -392,25 +396,110 @@ def test_voice_free_reels_get_loud_music(tmp_path: Path, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("attempts", "expected", "skipped"),
+    ("attempts", "failures", "expected", "skipped"),
     [
-        (1, {"poll_attachment", "audio_configuration", "thumb_offset", "is_ai_generated"}, {}),
-        (2, {"thumb_offset", "is_ai_generated"},
+        # Requeued once because the rendered file was not on the runner: not a failed publish.
+        (1, 0, {"poll_attachment", "audio_configuration", "cover_url", "thumb_offset", "is_ai_generated"}, {}),
+        (2, 1, {"poll_attachment", "audio_configuration", "thumb_offset", "is_ai_generated"}, {}),
+        (4, 2, {"thumb_offset", "is_ai_generated"},
          {"addon_skipped": "retry without new features", "audio_skipped": "retry without new features"}),
     ],
 )
-def test_retries_after_a_failed_attempt_leave_out_the_newest_extras(tmp_path: Path, monkeypatch, attempts, expected, skipped) -> None:
+def test_retries_after_a_failed_publish_leave_out_the_newest_extras(
+    tmp_path: Path, monkeypatch, attempts, failures, expected, skipped
+) -> None:
     settings, db = _setup(tmp_path, monkeypatch)
     fake = _meta(monkeypatch, reads={"m1/poll_attachment": Reply({"poll_attachment": None}), "m1": Reply({})})
     script_id = _job(db, tmp_path, 1, {"format": "chat", "addon": POLL},
                      {"format": "chat", "thumb_offset_ms": 300, "cover_path": _cover(tmp_path), "music_plan": MUSIC},
-                     attempts=attempts)
+                     attempts=attempts, failures=failures)
 
     _publish(db, settings)
 
-    assert _optional(fake.sent[0]) == expected  # the cover only goes on a first attempt
-    features = _records(db, script_id)[0]["features"]
-    assert {key: features[key] for key in skipped} == skipped
+    assert _optional(fake.sent[0]) == expected  # the cover only goes before any failure
+    job_meta = _records(db, script_id)[0]
+    assert {key: job_meta["features"][key] for key in skipped} == skipped
+    assert job_meta.get("publish_failures", 0) == failures  # kept with the record
+
+
+def _planned(db: Database, slot: int, script_meta: dict) -> int:
+    """A planned script with a planned publish job, as the plan step leaves it."""
+
+    when = datetime(2026, 12, 9, 12, slot).isoformat()
+    topic = db.insert_content_topic(dict(
+        day="2026-12-09", slot_index=slot, scheduled_at=when, category="interview_prep", hook_style="x",
+        title=f"t{slot}", angle="a", company="c", source_item_ids=[], freshness_score=1.0))
+    word = WORDS[slot]
+    script_id = db.insert_script(dict(
+        topic_id=topic, script_date="2026-12-09", scheduled_at=when, hook=f"hook {slot}", beats=[], cta="c",
+        full_script=" ".join(f"{word}{n}" for n in range(40)), caption=f"cap {slot}", hashtags="", source_notes="",
+        compliance_notes="", fact_status="ok", evidence=[], metadata=script_meta))
+    db.create_publish_job(script_id, when, f"cap {slot}")
+    return script_id
+
+
+@pytest.mark.parametrize(("failed_ticks", "music", "poll", "cover"), [(0, True, True, True), (1, True, True, False),
+                                                                       (2, False, False, False)])
+def test_retries_on_fresh_runners_count_only_real_failures(
+    tmp_path: Path, monkeypatch, failed_ticks, music, poll, cover
+) -> None:
+    from app.models import RenderArtifact
+    from app.workflows.render_batch import run_render_batch
+
+    settings, db = _setup(tmp_path, monkeypatch, ig_audio_mode="always")
+    monkeypatch.setattr(InstagramMetaPublisher, "trending_music", lambda self: [
+        {"audio_id": "a1", "title": "Lofi Study Session", "display_artist": "Cafe Beats", "duration_in_ms": 60000}])
+    beds: list[bool] = []
+
+    def fake_render(local_settings, script_row, output_root):
+        output_root.mkdir(parents=True, exist_ok=True)
+        video, cover_jpg = output_root / f"{script_row['id']}.mp4", output_root / f"{script_row['id']}.jpg"
+        video.write_bytes(b"x" * 100)
+        cover_jpg.write_bytes(b"\xff\xd8jpeg\xff\xd9")
+        beds.append(local_settings.music_bed)
+        meta = json.loads(script_row["metadata_json"])
+        return RenderArtifact(script_id=script_row["id"], provider="local", video_path=video, audio_path=video,
+                              subtitle_path=video, duration_seconds=18.0, fallback_used=False,
+                              metadata={"format": "chat", "thumb_offset_ms": 300, "cover_path": str(cover_jpg),
+                                        "variant": meta.get("variant")})
+
+    monkeypatch.setattr("app.workflows.render_batch.render_with_fallback", fake_render)
+    monkeypatch.setattr("app.workflows.render_batch.validate_render", lambda *a, **k: SimpleNamespace(passed=True, issues=[]))
+    fake = _meta(monkeypatch, reads={"m1/poll_attachment": Reply({"poll_attachment": {"option_a": "Yes"}}),
+                                     "m1": Reply({"media_audio_type": "MUSIC"})})
+    script_id = _planned(db, 1, {"format": "chat", "addon": POLL, "variant": {"music_db": -30}})
+
+    def tick(container_status: str) -> dict:
+        """One scheduled run on a fresh runner: render, publish, and on missing media render and publish again."""
+
+        fake.status = container_status
+        for leftover in (tmp_path / "output").rglob("*.mp4"):
+            leftover.unlink()  # files from an earlier runner are gone
+        run_render_batch(db, settings, count=1, run_date=date(2026, 12, 9))
+        stats = _publish(db, settings)
+        if stats["missing_media"]:
+            run_render_batch(db, settings, count=1, run_date=date(2026, 12, 9))
+            stats = _publish(db, settings)
+        return stats
+
+    run_render_batch(db, settings, count=1, run_date=date(2026, 12, 9))  # rendered by an earlier runner
+    for _ in range(failed_ticks):
+        assert tick("ERROR")["failed"] == 1  # Meta could not process the container
+    assert tick("FINISHED")["published"] == 1
+
+    container = fake.sent[-1]
+    assert ("audio_configuration" in container) is music and ("poll_attachment" in container) is poll
+    assert ("cover_url" in container) is cover
+    assert beds[-1] is (not music)  # a reel without Instagram music always has the generated bed
+    job_meta, _caption, _post = _records(db, script_id)
+    assert job_meta.get("publish_failures", 0) == failed_ticks
+    assert job_meta["features"]["audio_id"] == ("a1" if music else None)
+    assert "audio_skipped" not in job_meta["features"]
+    variant = json.loads(db.script_by_id(script_id)["metadata_json"])["variant"]
+    assert variant["music_source"] == ("ig_audio" if music else "bed")
+    with db.connect() as conn:
+        attempts = conn.execute("SELECT attempts FROM publish_jobs WHERE script_id = ?", (script_id,)).fetchone()[0]
+    assert attempts > failed_ticks + 1  # requeues for missing media still count as attempts
 
 
 def test_dry_run_records_the_planned_features_without_any_network(tmp_path: Path, monkeypatch) -> None:

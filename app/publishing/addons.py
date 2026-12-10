@@ -43,7 +43,10 @@ What gets recorded after publishing
      "music_source": "ig_audio" | "bed" | "none"} # the render's music plan, when there was one
 
 The script's ``metadata.variant.music_source`` holds the same plan, so the
-experiments summary compares Instagram music with the generated bed.
+experiments summary compares Instagram music with the generated bed. A failed
+publish adds one to ``publish_jobs.metadata_json["publish_failures"]`` (a requeue
+because the rendered file is not on the runner does not); after one, the cover and
+audio name are left out, after two the add-on and the Instagram track too.
 
 Caption semantics (IG User Media reference and the Caption add-ons guide): an
 add-on needs a non-empty caption, and "the caption is the poll question or the
