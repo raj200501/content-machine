@@ -97,6 +97,20 @@ def _dress(script: FormatScript, roles: list[str]) -> FormatScript:
     return script
 
 
+def _item_copy(item: dict) -> dict:
+    """Frame-0 copy a library item may carry ("headline", "cover_text"), checked against
+    the contract's limits. The builders put it on the first scene only."""
+
+    copy = {}
+    headline = frame_copy.clean_headline(item.get("headline", ""))
+    if 2 <= frame_copy.word_count(headline):
+        copy["headline"] = headline
+    cover = " ".join(str(item.get("cover_text") or "").split()[:4])
+    if cover:
+        copy["cover_text"] = cover
+    return copy
+
+
 # ------------------------------------------------------------- job helpers --
 
 
@@ -387,6 +401,7 @@ def redline(index: int, rng: random.Random, item: dict | None = None, key: str |
         {"kind": "redline", "stage": "why", **base},
         {"kind": "redline", "stage": "cta", **base},
     ]
+    scenes[0].update(_item_copy(item))
     caption = "\n".join(
         [
             f"Resume tip for CS students: {item['hook']}",
@@ -417,6 +432,7 @@ def chat(index: int, rng: random.Random, item: dict | None = None, key: str | No
     ]
     base = {"question": item["question"], "bad": item["bad"], "good": item["good"], "why": item["why"]}
     scenes = [{"kind": "chat", "stage": stage, **base} for stage in ("hook", "question", "bad", "good", "why", "cta")]
+    scenes[0].update(_item_copy(item))
     caption = "\n".join(
         [
             f"Interview tip: {item['hook']}",
@@ -447,6 +463,7 @@ def hack(index: int, rng: random.Random) -> FormatScript:
     ]
     base = {"site": item["site"], "before": item["before"], "after": item["after"]}
     scenes = [{"kind": "hack", "stage": stage, **base} for stage in ("hook", "before", "edit", "explain", "why", "cta")]
+    scenes[0].update(_item_copy(item))
     caption = "\n".join(
         [
             f"Job search trick: {item['hook']}",

@@ -36,6 +36,23 @@ FORMAT_STARTERS = {
     "chat": "react",
     "hack": "slam",
 }
+# The hook scene kind each format opens on, and which starters each hook can play:
+# "slam" moves the headline, so every hook can play it; the others need their prop
+# (a pay number to count, a bullet to strike, a message to react to).
+FORMAT_HOOK_KINDS = {
+    "job_alert": "alert_hook",
+    "countdown": "countdown_intro",
+    "spotlight": "spotlight_intro",
+    "pay_tiers": "tier_board",
+    "redline": "redline",
+    "chat": "chat",
+    "hack": "hack",
+}
+STARTER_HOOK_KINDS = {
+    "counter": ("alert_hook", "spotlight_intro"),
+    "strike": ("redline",),
+    "react": ("chat",),
+}
 FORMAT_SERIES = {
     "job_alert": "PAY CHECK",
     "countdown": "PAY CHECK",
@@ -55,6 +72,24 @@ CHAT_HEADLINES = ["How would you answer?", "What would you say?"]
 HACK_HEADLINES = ["Search it like this.", "Use this search."]
 MAX_LINE_CHARS = 16
 FIT_LINE_CHARS = 13  # what reliably fits a line at 120 px+ in Anton capitals
+
+
+def starter_plays(starter: str, hook_kind: str) -> bool:
+    """True when a hook of this scene kind can play this frame-0 starter."""
+
+    if starter == "slam":
+        return True
+    return hook_kind in STARTER_HOOK_KINDS.get(starter, ())
+
+
+def starters_for(fmt: str) -> tuple[str, ...]:
+    """The frame-0 starters a format can render, for the frame0_starter experiment.
+    The format's default comes first. A value outside this list renders the default."""
+
+    kind = FORMAT_HOOK_KINDS.get(fmt, "")
+    default = FORMAT_STARTERS.get(fmt, "slam")
+    others = [name for name in ("slam", "counter", "strike", "react") if name != default and starter_plays(name, kind)]
+    return tuple([default] + others)
 
 
 def _pick(options: list[str], key: str) -> str:
@@ -86,6 +121,52 @@ def _two_lines(text: str, budget: int = FIT_LINE_CHARS) -> bool:
         len(" ".join(words[:cut])) <= budget and len(" ".join(words[cut:])) <= budget
         for cut in range(1, len(words))
     )
+
+
+QUOTE_LINE_CHARS = 11  # what fits a line at 120 px+ in the paper and phone display faces
+
+# Words that make a resume bullet vague: the redline close-up circles them and a
+# grown redline item without its own headline quotes the first one.
+VAGUE_PHRASES = (
+    "responsible for", "worked on", "helped improve", "helped", "assisted with", "assisted", "participated in",
+    "participated", "various engineering tasks", "various tasks", "various", "member of", "contributed to",
+    "conducted research", "conducted", "hardworking", "team player", "strong communication skills", "motivated",
+    "seeking opportunities", "for fun", "with a team", "a team", "a web app", "using ai", "used", "made", "created",
+    "improved", "did",
+)
+VAGUE = re.compile(r"\b(?:" + "|".join(re.escape(p) for p in VAGUE_PHRASES) + r")\b", re.I)
+
+
+def _quoted_vague(text: str) -> str:
+    """Quote the bullet's first vague phrase: "Never write 'worked on'." (or "" if none fits)."""
+
+    match = VAGUE.search(str(text or ""))
+    if not match:
+        return ""
+    phrase = match.group(0).lower()
+    for option in (f"Never write '{phrase}'.", f"'{phrase[:1].upper()}{phrase[1:]}'?"):
+        if 2 <= word_count(option) and _two_lines(option, QUOTE_LINE_CHARS):
+            return option
+    return ""
+
+
+QUESTION_LEADS = re.compile(r"^(?:so|okay|ok)\W+|^(?:what's|what is|what are) (?:your|the)\s+", re.I)
+
+
+def _short_question(question: str) -> str:
+    """A short interview question, quoted: "'Biggest weakness?'" (or "" when it is long)."""
+
+    text = str(question or "").strip()
+    while True:
+        shorter = QUESTION_LEADS.sub("", text, count=1)
+        if shorter == text:
+            break
+        text = shorter
+    text = text.rstrip(".?!")
+    if not text or not 2 <= word_count(text) <= 3:
+        return ""
+    option = "'" + text[:1].upper() + text[1:] + "?'"
+    return option if _two_lines(option, QUOTE_LINE_CHARS + 2) else ""
 
 
 def _plural(role: str) -> str:
@@ -142,9 +223,9 @@ def headline_for(fmt: str, scenes: list[dict], key: str = "") -> str:
         tiers = [str(row.get("tier", "")) for row in first.get("rows", []) if isinstance(row, dict)]
         return "Who's S tier?" if "S" in tiers else "Who tops the list?"
     if kind == "redline" or fmt == "redline":
-        return _pick(REDLINE_HEADLINES, key or first.get("weak", ""))
+        return _quoted_vague(first.get("weak", "")) or _pick(REDLINE_HEADLINES, key or first.get("weak", ""))
     if kind == "chat" or fmt == "chat":
-        return _pick(CHAT_HEADLINES, key or first.get("question", ""))
+        return _short_question(first.get("question", "")) or _pick(CHAT_HEADLINES, key or first.get("question", ""))
     if kind == "hack" or fmt == "hack":
         before, after = str(first.get("before", "")), str(first.get("after", ""))
         if before and after.startswith(before) and len(after) > len(before):
@@ -178,9 +259,8 @@ def cover_text_for(fmt: str, scenes: list[dict], key: str = "") -> str:
     if kind == "redline" or fmt == "redline":
         return "Fix this bullet"
     if kind == "chat" or fmt == "chat":
-        question = re.sub(r"^(so|okay|ok),?\s+", "", str(first.get("question", "")).strip(), flags=re.I).rstrip(".?!")
-        question = question[:1].upper() + question[1:]
-        return question if 0 < word_count(question) <= 4 else "Say this instead"
+        # Never the question itself: the cover keeps the frame-0 bubble that already shows it.
+        return "Say this instead"
     if kind == "hack" or fmt == "hack":
         return "Try this search"
     headline = headline_for(fmt, scenes, key)
