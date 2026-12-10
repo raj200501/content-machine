@@ -195,24 +195,86 @@ def test_contrast_counter_and_interrupt_helpers() -> None:
     assert any(m.kind == "shake" and m.at == 0.5 for m in explicit)
 
 
-def test_asset_gates(tmp_path: Path) -> None:
-    from types import SimpleNamespace
+def _posting_image(path: Path) -> tuple[Path, int]:
+    """A legible posting shaped like a real capture that the old tile metric dropped
+    (Coinbase, 48% "blank"): a narrow text column, short lines, paragraph gaps and
+    the pay on a line of its own. Returns the image path and the pay line's y."""
 
+    from PIL import ImageDraw
+
+    from app.media.worlds import face
+
+    image = Image.new("RGB", (1080, 3200), (255, 255, 255))
+    draw = ImageDraw.Draw(image)
+    body, bold = face("inter", 40, 400), face("inter", 40, 700)
+    paragraphs = [["Utilizes generative AI responsibly,", "maintaining human oversight to deliver", "measurable improvements."],
+                  ["Position ID: P78056"], ["#LI-Hybrid"],
+                  ["Pay Transparency Notice: Depending on", "your work location, the target hourly", "rate can range as detailed below."],
+                  ["Hourly Rate:", "$40-$45 USD"], ["Disclosures"],
+                  ["Application Limit: Candidates may", "submit up to 3 applications."],
+                  ["Equal Opportunity Employer: all", "qualified applicants will receive", "consideration for employment."]]
+    y, pay_y = 300, 0
+    for _round in range(3):
+        for lines in paragraphs:
+            for line in lines:
+                if line.startswith("$40"):
+                    pay_y = pay_y or y
+                draw.text((80, y), line, font=bold if line.endswith(":") else body, fill=(30, 30, 30))
+                y += 64
+            y += 48
+    image.save(path)
+    return path, pay_y
+
+
+def _capture(path: Path, pay_y: int = 1068, **extra):
+    from app.media.page_capture import PageCapture
+
+    values = dict(image_path=path, height=3200, title=(80, 300, 860, 60), pay=(80, pay_y, 300, 50))
+    values.update(extra)
+    return PageCapture(**values)
+
+
+def test_asset_gates(tmp_path: Path) -> None:
+    from app.media.asset_gates import BLANK_SHARE, blank_share
     from app.media.logos import _badge
 
     assert is_letter_avatar(_badge("Stripe", 210))
     real = Image.new("RGBA", (120, 120), (0, 0, 0, 0))
     real.paste((255, 255, 255, 255), (0, 0, 120, 120))
     assert not is_letter_avatar(real)
+    # A sparse but real posting passes; an empty page does not.
+    posting, pay_y = _posting_image(tmp_path / "posting.png")
+    with Image.open(posting) as image:
+        assert blank_share(image, pay_y - 960, 1920) < BLANK_SHARE / 2
+    assert capture_problem(_capture(posting, pay_y, text="software engineer intern | example co careers")) == ""
     blank = tmp_path / "blank.png"
     Image.new("RGB", (1080, 3000), (255, 255, 255)).save(blank)
-    capture = SimpleNamespace(image_path=blank, title=(0, 10, 500, 40), pay=(0, 900, 300, 40), text="")
-    assert capture_problem(capture).startswith("mostly blank")
+    assert capture_problem(_capture(blank, 900, height=3000)).startswith("mostly blank")
     rejections: list = []
-    assert not gate_capture(SimpleNamespace(image_path=blank, title=(0, 1, 2, 3), pay=None), "https://jobs.example.com/x?id=1", rejections)
+    assert not gate_capture(_capture(posting, pay_y, pay=None), "https://jobs.example.com/x?id=1", rejections)
     assert rejections == [{"asset": "page_capture", "host": "jobs.example.com", "reason": "pay not found"}]
-    walled = SimpleNamespace(image_path=blank, title=(0, 1, 2, 3), pay=(0, 1, 2, 3), text="Please verify you are human")
-    assert capture_problem(walled) == "page text: verify you are human"
+    # Error pages and walls are named by the title, heading or what is pinned over the page;
+    # the posting body (cookie policy links, sign-in links, req ids) never drops a capture.
+    def problem(**text):
+        return capture_problem(_capture(posting, pay_y, **text))
+
+    assert problem(text="attention required! | cloudflare | sorry, you have been blocked") == "page title: attention required"
+    assert problem(text="502 bad gateway").startswith("page title:")
+    assert problem(text="software engineer intern (req 502) | example co careers") == ""
+    # Whole words only: "design intern" is not "sign in", "blog intern" is not "log in".
+    assert problem(text="product design intern | example co") == ""
+    assert problem(text="blog internship, catalog team | example co") == ""
+    assert problem(overlay_text="we use cookies. accept all | reject").startswith("overlay: ")
+    assert problem(overlay_text="accept all cookies to continue").startswith("overlay: accept all")
+    assert problem(overlay_text="sign in to see the full posting") == "overlay: sign in"
+
+
+def test_logo_rejections_are_logged_once_per_company(tmp_path: Path) -> None:
+    script = _scripts()["pay_tiers"]
+    reel, shots, _voice = studio.build_reel(_settings(tmp_path), _row(script), tmp_path / "t")
+    companies = {member["company"] for row in script.scenes[0]["rows"] for member in row["members"]}
+    logged = [entry["company"] for entry in reel.rejections if entry["asset"] == "logo"]
+    assert sorted(logged) == sorted(companies)  # offline: every logo is a letter avatar, each logged once
 
 
 def test_spotlight_dedupes_repeated_postings() -> None:
