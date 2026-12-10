@@ -56,12 +56,35 @@ def test_topics_that_are_alike_stay_neutral_whatever_untagged_posts_do(tmp_path:
     assert trend_format_weights(_niche(tmp_path, alike + [("", 60, 27)])) == {}
 
 
-def test_untagged_outperformers_only_raise_the_base(tmp_path: Path) -> None:
-    tagged = [("resume", 10, 5), ("interview", 10, 5), ("", 10, 0)]
+def test_untagged_posts_move_no_weight(tmp_path: Path) -> None:
+    # Posts with no topic say nothing about which of our topics works. Counting them in
+    # the base pulled every format with data below the formats without data (1.0).
+    tagged = [("resume", 20, 14), ("interview", 20, 4), ("", 10, 0)]
     before = trend_format_weights(_niche(tmp_path / "a", tagged))
-    after = trend_format_weights(_niche(tmp_path / "b", tagged + [("", 20, 20)]))
-    assert set(before) == set(after) == {"redline", "chat"}
-    assert after["redline"] < before["redline"] and after["chat"] < before["chat"]
+    after = trend_format_weights(_niche(tmp_path / "b", tagged + [("", 40, 40)]))
+    assert set(before) == {"redline", "chat"}
+    assert before == after
+    assert before["redline"] > 1 > before["chat"]
+
+
+def test_two_topics_need_a_significant_gap(tmp_path: Path) -> None:
+    assert trend_format_weights(_niche(tmp_path / "a", [("resume", 10, 5), ("interview", 10, 5)])) == {}
+    assert trend_format_weights(_niche(tmp_path / "b", [("resume", 10, 6), ("interview", 10, 3)])) == {}
+
+
+def test_noise_rarely_tilts_formats(tmp_path: Path) -> None:
+    # Six topics with the same true outperformer rate: the 5% test should let noise
+    # through about one time in twenty (the old point check: about one in six).
+    import random
+
+    from app.publishing.trends import _prior_posts
+
+    rng = random.Random(7)
+    runs, tilted = 400, 0
+    for _ in range(runs):
+        topics = [(sum(rng.random() < 0.25 for _ in range(30)), 30) for _ in range(6)]
+        tilted += _prior_posts(topics) is not None
+    assert tilted / runs < 0.09
 
 
 def test_old_niche_posts_age_out(tmp_path: Path) -> None:

@@ -110,8 +110,9 @@ def test_trend_topics_and_weights(tmp_path: Path) -> None:
                 "INSERT INTO trend_posts VALUES (?, 'x', 'c', 1, 1, 100, 3.0, ?, 'REELS', NULL, 'now')",
                 (f"p{i}", "resume" if i < 4 else "interview"),
             )
-    weights = trend_format_weights(db)
-    assert weights["redline"] > weights["chat"] >= 0.75
+    # Every post outperformed, so the topics do not differ: no evidence, no tilt (a topic
+    # with more posts used to win just by deviating more from the niche base).
+    assert trend_format_weights(db) == {}
 
 
 def test_spotlight_and_daily_variety() -> None:
