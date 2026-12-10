@@ -250,14 +250,19 @@ def _learning_section(db: Database) -> list[str]:
             lines += ["", "Hooks that worked worst:"] + [f"- {_cell(row['hook'])}" for row in losers[-3:]]
     except Exception as exc:  # the report must never fail the run
         lines.append(f"(Learning summary unavailable: {type(exc).__name__}.)")
+    # Each part below on its own, so one that fails says so and costs no other.
     try:
-        from app.planning.experiments import ALPHA, EXPLOIT, MIN_RETENTION_REELS, summary
-        from app.publishing.trends import top_outperformers, trend_format_weights
+        from app.publishing.trends import trend_format_weights
 
         trend = trend_format_weights(db)
         if trend:
             lines += ["", "Format weights from what's working for other accounts (lift over the niche's usual "
                       "outperformer rate): " + ", ".join(f"{k} x{v:.2f}" for k, v in sorted(trend.items(), key=lambda kv: -kv[1]))]
+    except Exception as exc:  # the report must never fail the run
+        lines.append(f"(Niche format weights unavailable: {type(exc).__name__}.)")
+    try:
+        from app.planning.experiments import ALPHA, EXPLOIT, MIN_RETENTION_REELS, summary
+
         tests = summary(db)
         if tests:
             start = learning_start(db)
@@ -272,12 +277,17 @@ def _learning_section(db: Database) -> list[str]:
                 "",
             ]
             lines += [f"- {line}" for line in tests]
+    except Exception as exc:
+        lines += ["", "## Style A/B tests", "", f"(A/B test summary unavailable: {type(exc).__name__}.)"]
+    try:
+        from app.publishing.trends import top_outperformers
+
         outperformers = top_outperformers(db, limit=6)
         if outperformers:
             lines += ["", "## Working for other accounts in the niche (2x+ their usual engagement)", ""]
             for row in outperformers:
                 first = (row["caption"] or "").split("\n")[0][:90]
                 lines.append(f"- @{row['username']}: \"{first}\" ({row['ratio']:.1f}x, topics: {row['topics'] or 'other'})")
-    except Exception:
-        pass
+    except Exception as exc:
+        lines.append(f"(Niche outperformers unavailable: {type(exc).__name__}.)")
     return lines

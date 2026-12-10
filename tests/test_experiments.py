@@ -132,6 +132,20 @@ def test_summary_reports_keys_added_at_render_time(tmp_path: Path) -> None:
     assert lines["music_source"].endswith("Status: observed only (not assigned by the planner)")
 
 
+def test_a_single_value_dimension_is_reported_not_tested(monkeypatch, tmp_path: Path) -> None:
+    # Another package may add a dimension with one value first (or freeze an old one).
+    monkeypatch.setitem(DIMENSIONS, "voice_mode", ["tts"])
+    db = new_db(tmp_path)
+    mark_learning_start(db, START)
+    for i in range(22):
+        add_reel(db, f"vm-{i}", variant={"voice_mode": "tts"}, skip_rate=80 + i % 5, avg_watch_ms=3000, age_days=1 + i / 8)
+    assert choose_variant(db, random.Random(1))["voice_mode"] == "tts"
+    assert "voice_mode" not in experiments._winners(db)
+    (line,) = [line for line in summary(db) if line.startswith("voice_mode")]
+    assert '"tts": 22 reels (22 with retention)' in line
+    assert line.endswith("Status: a single value so far, nothing to compare")
+
+
 def test_permutation_p_is_deterministic() -> None:
     same = [0.2, 0.3, 0.25, 0.22]
     assert permutation_p(same, list(same)) == 1.0

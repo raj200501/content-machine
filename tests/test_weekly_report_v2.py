@@ -65,6 +65,34 @@ def test_report_shows_reach_retention_followers_and_gates(tmp_path: Path) -> Non
     assert f'<!-- {{"generated_at": "{today.isoformat()}' in report
 
 
+def _outperformer(db) -> None:
+    from app.publishing.trends import _ensure_table
+
+    _ensure_table(db)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO trend_posts VALUES ('p1', 'acct', 'A caption', 90, 9, 1000, 3.0, 'resume', 'REELS', NULL, 'now')")
+
+
+def test_a_failing_ab_summary_costs_no_other_section(monkeypatch, tmp_path: Path) -> None:
+    from app.planning import experiments
+
+    db = new_db(tmp_path)
+    settings = live_settings(tmp_path)
+    mark_learning_start(db, datetime.now(settings.tzinfo).date() - timedelta(days=10))
+    _outperformer(db)
+    monkeypatch.setitem(experiments.DIMENSIONS, "voice_mode", ["tts"])  # a single value: reported, not tested
+    for i in range(21):
+        add_reel(db, f"vm-{i}", variant={"voice_mode": "tts"}, skip_rate=80, avg_watch_ms=3000, age_days=1 + i / 8)
+    report = build_weekly_report(db, settings, followers=None)
+    assert "## Style A/B tests" in report and "a single value so far, nothing to compare" in report
+    assert "## Working for other accounts in the niche" in report
+
+    monkeypatch.setattr(experiments, "summary", lambda db: 1 / 0)
+    report = build_weekly_report(db, settings, followers=None)
+    assert "(A/B test summary unavailable: ZeroDivisionError.)" in report
+    assert "## Working for other accounts in the niche" in report
+
+
 def test_report_without_any_data_still_renders(tmp_path: Path) -> None:
     db = new_db(tmp_path)
     report = build_weekly_report(db, live_settings(tmp_path), followers=57)

@@ -83,7 +83,7 @@ def _verdict(reels: list, dim: str, values: list) -> dict:
         if name in holds and reel.hold is not None:
             holds[name].append(reel.hold)
     verdict: dict = {"holds": holds, "winner": None, "p": None}
-    if len(values) < 2 or min(len(found) for found in holds.values()) < MIN_RETENTION_REELS:
+    if len(holds) < 2 or min(len(found) for found in holds.values()) < MIN_RETENTION_REELS:
         return verdict
     best = max(values, key=lambda value: statistics.fmean(holds[_key(value)]))
     worst_p = max(permutation_p(holds[_key(best)], holds[_key(other)]) for other in values if other != best)
@@ -188,12 +188,14 @@ def summary(db: Database) -> list[str]:
         values = DIMENSIONS.get(dim)
         if values is None:
             status = "observed only (not assigned by the planner)"
+        elif len({_key(value) for value in values}) < 2:
+            status = "a single value so far, nothing to compare"
         else:
             verdict = _verdict(assigned, dim, values)
             counts = {_key(value): len(verdict["holds"][_key(value)]) for value in values}
             if verdict["winner"] is not None:
                 status = f"winner {_key(verdict['winner'])} (p={verdict['p']:.3f}), now used {EXPLOIT:.0%} of the time"
-            elif not counts or min(counts.values()) < MIN_RETENTION_REELS:
+            elif min(counts.values()) < MIN_RETENTION_REELS:
                 status = (
                     f"no winner yet; balanced test until each value has {MIN_RETENTION_REELS} reels with retention "
                     f"{planned} (now {', '.join(f'{value}: {count}' for value, count in counts.items()) or 'none'})"
