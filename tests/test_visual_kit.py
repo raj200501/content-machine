@@ -310,6 +310,31 @@ def test_tip_formats_take_frame0_copy_from_the_library_item() -> None:
     assert first["headline"] == "'Biggest weakness?'" and "weakness" not in first["cover_text"].lower()
 
 
+def test_redline_pen_loops_clear_the_words() -> None:
+    from app.writing.libraries import REDLINES
+
+    def inside(point, box, margin=2.0):
+        return box[0] - margin < point[0] < box[2] + margin and box[1] - margin < point[1] < box[3] + margin
+
+    looped = 0
+    for item in REDLINES:
+        tile, words = studio._closeup_tile(item["weak"])
+        for span in studio.vague_spans(item["weak"]):
+            for box, pads, others in studio._mark_boxes(words, span):
+                points = studio.pen_loop(box, 1.0, pads, others)
+                looped += 1
+                # On the card, around the phrase (an ellipse cut through its first and last
+                # letters), and clear of every other word (a 26 px pad ran into the next one).
+                assert all(8 <= x <= tile.width - 8 and 0 <= y <= tile.height for x, y in points), item["weak"]
+                assert not any(inside(p, box) for p in points), (item["weak"], span)
+                for start, end, other in words:
+                    if not (start < span[1] and end > span[0]):
+                        assert not any(inside(p, other) for p in points), (item["weak"], span, item["weak"][start:end])
+                xs, ys = [x for x, _ in points], [y for _, y in points]
+                assert min(xs) < box[0] and max(xs) > box[2] and min(ys) < box[1] and max(ys) > box[3]
+    assert looped >= len(REDLINES)
+
+
 def test_loop_returns_to_the_frame0_composition(tmp_path: Path) -> None:
     script = _scripts()["hack"]
     reel, shots, voice = studio.build_reel(_settings(tmp_path), _row(script, extra_meta={"loop": True}), tmp_path / "l")

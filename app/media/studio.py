@@ -1487,6 +1487,7 @@ CLOSE_SIZE = 84
 CLOSE_PITCH = 112
 CLOSE_TEXT_TOP = 168
 CLOSE_INDENT = 120
+CLOSE_ROOM = 64  # px kept right of the text, so a pen loop never runs off the card
 PEN_SECONDS = 0.22
 
 
@@ -1543,7 +1544,7 @@ def _closeup_tile(weak: str) -> tuple[Image.Image, tuple]:
     Returns the cached tile and each word's (char start, char end, box) for the pen marks."""
 
     width = 840
-    size, lines = _closeup_layout(weak, width - CLOSE_INDENT - 18)
+    size, lines = _closeup_layout(weak, width - CLOSE_INDENT - CLOSE_ROOM)
     body = face("inter", size, 600)
     pitch = int(size * CLOSE_PITCH / CLOSE_SIZE)
     height = CLOSE_TEXT_TOP + len(lines) * pitch + 56
@@ -1570,15 +1571,25 @@ def _closeup_tile(weak: str) -> tuple[Image.Image, tuple]:
     return tile, tuple(words)
 
 
-def _mark_boxes(words: tuple, span: tuple[int, int]) -> list[tuple[float, float, float, float]]:
-    """One box per text line covered by the span."""
+def _mark_boxes(words: tuple, span: tuple[int, int]) -> list[tuple[tuple, tuple, tuple]]:
+    """One (box, pads, others) per text line covered by the span. pads is the room a pen
+    loop has left and right of the box before the neighbouring word; others are the
+    boxes of every word the loop must stay clear of."""
 
     rows: dict[float, list] = {}
     for start, end, box in words:
         if start < span[1] and end > span[0]:
             rows.setdefault(box[1], []).append(box)
-    return [(min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
-            for boxes in rows.values()]
+    marked = {box for boxes in rows.values() for box in boxes}
+    others = tuple(box for _s, _e, box in words if box not in marked)
+    marks = []
+    for row, boxes in rows.items():
+        box = (min(b[0] for b in boxes), row, max(b[2] for b in boxes), max(b[3] for b in boxes))
+        before = [box[0] - b[2] for b in others if b[1] == row and b[2] <= box[0]]
+        after = [b[0] - box[2] for b in others if b[1] == row and b[0] >= box[2]]
+        pads = tuple(min(LOOP_PAD[0], max(6.0, min(gaps) - 10)) if gaps else float(LOOP_PAD[0]) for gaps in (before, after))
+        marks.append((box, pads, others))
+    return marks
 
 
 def _spoken_at(shot: Shot, text: str, char: int) -> float:
@@ -1603,17 +1614,74 @@ def _spoken_at(shot: Shot, text: str, char: int) -> float:
     return lead + (end - lead) * char / max(len(text), 1)
 
 
-def _pen_circle(draw: ImageDraw.ImageDraw, box, k: float, color) -> None:
+LOOP_PAD = (26, 16)  # px the loop clears the phrase by, sideways (at most) and up/down
+LOOP_SHAPES = (4.5, 5.5, 7.0)  # superellipse exponents, roundest first
+LOOP_TILTS = (-2.0, -1.5, -1.0, -0.5, 0.0)  # degrees, most hand-drawn first
+LOOP_SWEEP = 385  # degrees: once around, then a short overshoot
+LOOP_CLEAR = 5.0  # px between the loop's centre line and any word (the stroke is 8 px)
+
+
+def _loop_points(shape: tuple, k: float) -> list[tuple[float, float]]:
+    cx, cy, a, b, n, tilt = shape
+    c, s = math.cos(tilt), math.sin(tilt)
+    sweep = LOOP_SWEEP * clamp(k)
+    steps = max(2, int(sweep / 3))
+    points = []
+    for step in range(steps + 1):
+        angle = 210 + sweep * step / steps
+        over = clamp((angle - 570) / (LOOP_SWEEP - 360))
+        cos_t, sin_t = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+        ex = (a + 3 * over) * math.copysign(abs(cos_t) ** (2 / n), cos_t)
+        ey = (b + 7 * over) * math.copysign(abs(sin_t) ** (2 / n), sin_t)
+        points.append((cx + ex * c - ey * s, cy + ex * s + ey * c))
+    return points
+
+
+def _clearance(points, box) -> float:
+    return min(math.hypot(max(box[0] - x, 0.0, x - box[2]), max(box[1] - y, 0.0, y - box[3])) for x, y in points)
+
+
+@lru_cache(maxsize=64)
+def _loop_shape(box: tuple, pads: tuple, others: tuple) -> tuple:
+    """(cx, cy, a, b, n, tilt) of the roundest, most hand-drawn loop that keeps LOOP_CLEAR
+    from the phrase and from every other word; taller only when it has to be."""
+
+    x0, y0, x1, y1 = box
+    left, right = x0 - pads[0], x1 + pads[1]
+    cx, cy = (left + right) / 2, (y0 + y1) / 2
+    a, b = (right - left) / 2, (y1 - y0) / 2 + LOOP_PAD[1]
+    for taller in (1.0, 1.08, 1.16, 1.25):
+        for n in LOOP_SHAPES:
+            for degrees in LOOP_TILTS:
+                shape = (cx, cy, a, b * taller, n, math.radians(degrees))
+                points = _loop_points(shape, 1.0)
+                if all(_clearance(points, other) >= LOOP_CLEAR for other in (box,) + others):
+                    return shape
+    return (cx, cy, a, b, LOOP_SHAPES[-1], 0.0)
+
+
+def pen_loop(box, k: float, pads: tuple = (LOOP_PAD[0], LOOP_PAD[0]), others: tuple = ()) -> list[tuple[float, float]]:
+    """Points of a red-pen loop around `box`, drawn to fraction k (0..1).
+
+    A superellipse, not an ellipse: an ellipse inside the padded box is thin at its
+    ends and cuts through the first and last letters. `pads` is the room left and
+    right (less where a neighbouring word is close) and `others` are the word boxes
+    it must not touch. The loop is as round and as tilted (hand-drawn) as that room
+    allows, and its overshoot drifts out by a few pixels.
+    """
+
+    return _loop_points(_loop_shape(tuple(box), tuple(pads), tuple(others)), k)
+
+
+def _pen_circle(draw: ImageDraw.ImageDraw, box, k: float, color, pads=(LOOP_PAD[0], LOOP_PAD[0]), others=()) -> None:
     """A red-pen loop around a phrase, drawn on over PEN_SECONDS with a little overshoot."""
 
     if k <= 0:
         return
-    x0, y0, x1, y1 = box
-    ring = [x0 - 20, y0 - 14, x1 + 18, y1 + 12]
-    sweep = 390 * k
-    draw.arc(ring, 200, 200 + min(sweep, 360), fill=color, width=8)
-    if sweep > 360:
-        draw.arc([ring[0] - 8, ring[1] - 5, ring[2] + 6, ring[3] + 4], 200, 200 + (sweep - 360), fill=color, width=8)
+    points = pen_loop(box, k, pads, others)
+    draw.line(points, fill=color, width=8, joint="curve")
+    for px, py in (points[0], points[-1]):  # round pen ends
+        draw.ellipse([px - 4, py - 4, px + 4, py + 4], fill=color)
 
 
 def _redline_closeup(frame: Image.Image, shot: Shot, u: float) -> None:
@@ -1632,12 +1700,12 @@ def _redline_closeup(frame: Image.Image, shot: Shot, u: float) -> None:
         draw = ImageDraw.Draw(tile)
         for (span, at), is_line in zip(marks, [not spans] * len(marks)):
             k = progress(u, at, PEN_SECONDS if not is_line else 0.8)
-            for box in _mark_boxes(words, span):
+            for box, pads, others in _mark_boxes(words, span):
                 if is_line:
                     if k > 0:
                         draw.line([(box[0], box[3] + 6), (box[0] + (box[2] - box[0]) * ease_out(k), box[3] + 2)], fill=world.alert, width=9)
                 else:
-                    _pen_circle(draw, box, ease_out(k), world.alert)
+                    _pen_circle(draw, box, ease_out(k), world.alert, pads, others)
     label = text_tile("BEFORE", world.font("text", 44, 800), (255, 255, 255), pad=(30, 16), bg=world.alert, radius=14)
     top = block_top(shot, tile.height + 116) + 116
     slide = (1 - ease_out(progress(u, 0, 0.3))) * 36
