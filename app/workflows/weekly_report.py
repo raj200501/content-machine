@@ -110,8 +110,11 @@ def growth_gates(reels: list[Reel], start: date, today: date, settings: Settings
     return rows
 
 
-def _followers(db: Database, followers: int | None, today: date) -> tuple[int | None, int | None, str | None, list[dict]]:
-    """(now, change over the last 7 days, since which date, this week's account rows)."""
+def _followers(
+    db: Database, followers: int | None, today: date
+) -> tuple[int | None, int | None, str | None, int | None, list[dict]]:
+    """(now, change over about the last 7 days, since which date, days between the two
+    readings, this week's account rows)."""
 
     try:
         from app.publishing.account_insights import account_history
@@ -127,13 +130,17 @@ def _followers(db: Database, followers: int | None, today: date) -> tuple[int | 
     elif counted:
         now, now_date = int(counted[-1]["followers_count"]), counted[-1]["date"]
     else:
-        return None, None, None, this_week
+        return None, None, None, None, this_week
     # Compare with the last reading from a week ago or earlier, else the oldest one since.
     older = [row for row in counted if row["date"] < now_date]
     base = ([row for row in older if row["date"] <= week_ago] or older[:1] or [None])[-1]
     if base is None:
-        return now, None, None, this_week
-    return now, now - int(base["followers_count"]), base["date"], this_week
+        return now, None, None, None, this_week
+    try:
+        days = (date.fromisoformat(now_date) - date.fromisoformat(base["date"])).days
+    except ValueError:
+        days = None
+    return now, now - int(base["followers_count"]), base["date"], days, this_week
 
 
 def _post_table(title: str, reels: list[Reel], order: str) -> list[str]:
@@ -157,7 +164,11 @@ def build_weekly_report(db: Database, settings: Settings, followers: int | None)
     reach = sum(reel.reach for reel in week)
     per_1k = {name: 1000 * sum(getattr(reel, name) for reel in week) / reach if reach else None
               for name in ("shares", "saved", "comments", "likes")}
-    count, change, since, account_rows = _followers(db, followers, today)
+    count, change, since, days, account_rows = _followers(db, followers, today)
+    # The follower change can span more or fewer days than the week of reach (the first
+    # week of history, a missed reading): scale it to 7 days and say so.
+    gained = 1000 * change * 7 / days / reach if change is not None and days and reach else None
+    gained_note = f" (follower change over {days} days, scaled to 7)" if gained is not None and days != 7 else ""
     known = [(row["reach_follower"], row["reach_non_follower"]) for row in account_rows
              if row.get("reach_follower") is not None and row.get("reach_non_follower") is not None]
     known_reach = sum(f + n for f, n in known)
@@ -179,8 +190,7 @@ def build_weekly_report(db: Database, settings: Settings, followers: int | None)
         f"- Per 1,000 reach: **{num(per_1k['shares'])}** sends, **{num(per_1k['saved'])}** saves, "
         f"**{num(per_1k['comments'])}** comments, {num(per_1k['likes'])} likes",
         f"- Non-follower share of the account's reach: **{_pct(100 * sum(n for _, n in known) / known_reach if known_reach else None)}**",
-        "- Followers gained per 1,000 reach: **"
-        + (num(1000 * change / reach, 2) if change is not None and reach else "-") + "**",
+        f"- Followers gained per 1,000 reach: **{num(gained, 2)}**{gained_note}",
     ]
 
     start = learning_start(db)

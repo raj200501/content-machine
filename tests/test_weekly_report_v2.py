@@ -44,7 +44,8 @@ def test_report_shows_reach_retention_followers_and_gates(tmp_path: Path) -> Non
     assert "Median average watch: **4.0 s** (2 reels with data)" in report
     assert "Per 1,000 reach: **6.0** sends, **3.0** saves, **2.0** comments" in report
     assert "Non-follower share of the account's reach: **75%**" in report
-    assert "Followers gained per 1,000 reach: **30.00**" in report
+    # +30 over 8 days is +26.25 a week, against this week's 1,000 reach
+    assert "Followers gained per 1,000 reach: **26.25** (follower change over 8 days, scaled to 7)" in report
 
     assert "## Growth gates" in report and "| Day 14 (" in report and "| Day 90 (" in report
     assert "| median skip ≤ 75% | 72% | met |" in report
@@ -63,6 +64,22 @@ def test_report_shows_reach_retention_followers_and_gates(tmp_path: Path) -> Non
     start = today - timedelta(days=20)
     assert f"Only reels planned after the day retention-first learning went live ({start:%b %d}) count toward a winner" in report
     assert f'<!-- {{"generated_at": "{today.isoformat()}' in report
+
+
+def test_followers_gained_compares_a_week_with_a_week(tmp_path: Path) -> None:
+    db = new_db(tmp_path)
+    settings = live_settings(tmp_path)
+    today = datetime.now(settings.tzinfo).date()
+    add_reel(db, "r1", reach=2000, skip_rate=80, age_days=1)
+    _account_day(db, today - timedelta(days=2), 50)  # history began two days ago
+    report = build_weekly_report(db, settings, followers=54)
+    assert "- Followers: **54** (+4" in report
+    assert "Followers gained per 1,000 reach: **7.00** (follower change over 2 days, scaled to 7)" in report
+
+    _account_day(db, today - timedelta(days=7), 40)
+    report = build_weekly_report(db, settings, followers=54)
+    assert "Followers gained per 1,000 reach: **7.00**\n" in report  # a full week: no scaling
+    assert "Followers gained per 1,000 reach: **-**" in build_weekly_report(new_db(tmp_path / "empty"), settings, 54)
 
 
 def _outperformer(db) -> None:
