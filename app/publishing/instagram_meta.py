@@ -35,6 +35,9 @@ MAX_FEATURE_RETRIES = 2
 # When Meta's error does not say which field it refused, the first retry leaves out one
 # field, the least proven first (Meta names refused add-ons and covers itself, with
 # their own error subcodes); the last retry leaves out every optional field, as before.
+# A guess counts against its feature only when the retry without it goes through, so a
+# wrong guess never pauses a feature; errors Meta calls temporary are not guessed at
+# but sent again unchanged (TRANSIENT_* below).
 GUESS_ORDER = ("audio_name", "audio", "cover", "addon")
 ADDON_SUBCODES = range(2207101, 2207108)  # Caption add-ons guide, "Error codes"
 FEATURE_SUBCODES = {2207057: "thumb_offset", 2207004: "cover", 2207005: "cover", 2207009: "cover"}
@@ -48,9 +51,17 @@ FEATURE_WORDS = (
     (re.compile(r"ai_generated"), "ai_label"),
 )
 # Auth, throttling, the daily limit, a restricted account or a spam block: dropping a
-# field cannot help, so these are never retried.
-NO_RETRY_CODES = {4, 17, 32, 190, 613}
+# field cannot help, so these are never retried. 80002 (Instagram) and 80001 (Page
+# token) are Meta's rate limits, where Meta says to stop calling (Graph API "Rate Limits").
+NO_RETRY_CODES = {4, 17, 32, 190, 613, 80001, 80002}
 NO_RETRY_SUBCODES = {2207042, 2207050, 2207051}
+# Errors Meta documents as temporary ("try again"): Graph API codes 1 and 2 (unless the
+# subcode names a field: code 1 also carries the thumbnail-offset refusal), Instagram's
+# publishing subcodes below, and any error marked "is_transient". The container is sent
+# once more unchanged; nothing is dropped or blamed for them.
+TRANSIENT_CODES = {1, 2}
+TRANSIENT_SUBCODES = {2207001, 2207003, 2207008, 2207020, 2207032, 2207053}
+TRANSIENT_PAUSE_SECONDS = 3
 CHECK_TIMEOUT_SECONDS = 4  # each post-publish check; they never hold a post up for long
 AUDIO_LIST_TIMEOUT_SECONDS = 10
 MAX_COVER_BYTES = 8 * 1024 * 1024
@@ -59,37 +70,43 @@ MAX_COVER_BYTES = 8 * 1024 * 1024
 class MetaAPIError(RuntimeError):
     """A non-retryable 4xx response from the Graph API."""
 
-    def __init__(self, message: str, code: int | None = None, subcode: int | None = None) -> None:
+    def __init__(
+        self, message: str, code: int | None = None, subcode: int | None = None, transient: bool = False
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.subcode = subcode
+        self.transient = transient
 
 
 def _never_retry(exc: MetaAPIError) -> bool:
     return exc.code in NO_RETRY_CODES or exc.subcode in NO_RETRY_SUBCODES or " 190" in str(exc)
 
 
-def _features_to_drop(exc: MetaAPIError, features: dict[str, dict[str, str]], first_retry: bool) -> list[str]:
-    """The optional feature Meta refused, from the error's subcode or wording.
+def _subcode_feature(exc: MetaAPIError) -> str | None:
+    return "addon" if exc.subcode in ADDON_SUBCODES else FEATURE_SUBCODES.get(exc.subcode or 0)
 
-    When the error names none: one guess first (GUESS_ORDER), then everything optional.
-    """
 
-    by_code = "addon" if exc.subcode in ADDON_SUBCODES else FEATURE_SUBCODES.get(exc.subcode or 0)
+def _is_transient(exc: MetaAPIError) -> bool:
+    if exc.transient or exc.subcode in TRANSIENT_SUBCODES:
+        return True
+    return exc.code in TRANSIENT_CODES and _subcode_feature(exc) is None
+
+
+def _named_feature(exc: MetaAPIError, features: dict[str, dict[str, str]]) -> str | None:
+    """The optional feature Meta's error names, by subcode or wording; None when it names none."""
+
+    by_code = _subcode_feature(exc)
     if by_code in features:
-        return [by_code]
+        return by_code
     text = str(exc).lower()
     cover_url = (features.get("cover") or {}).get("cover_url", "")
     if exc.subcode == 2207052 and cover_url and cover_url.rsplit("/", 1)[-1].lower() in text:
-        return ["cover"]  # "media could not be fetched" names the URL it could not fetch
+        return "cover"  # "media could not be fetched" names the URL it could not fetch
     for pattern, name in FEATURE_WORDS:
         if name in features and pattern.search(text):
-            return [name]
-    if first_retry:
-        for name in GUESS_ORDER:
-            if name in features:
-                return [name]
-    return list(features)
+            return name
+    return None
 
 
 def _safe_request_error(exc: requests.RequestException, path: str) -> requests.RequestException:
@@ -172,11 +189,13 @@ class InstagramMetaPublisher:
         if response.status_code >= 400:
             # Surface Meta's error message (never the token) instead of a bare HTTP code.
             code = subcode = None
+            transient = False
             try:
                 error = response.json().get("error", {})
                 detail = f"{error.get('type', '')} {error.get('code', '')}: {error.get('message', '')}".strip()
                 code = int(error["code"]) if str(error.get("code", "")).isdigit() else None
                 subcode = int(error["error_subcode"]) if str(error.get("error_subcode", "")).isdigit() else None
+                transient = error.get("is_transient") is True
                 if subcode:
                     detail += f" (subcode {subcode})"
                 user_message = str(error.get("error_user_msg") or "").strip()
@@ -186,7 +205,8 @@ class InstagramMetaPublisher:
                 detail = response.text[:300]
             if response.status_code < 500:
                 raise MetaAPIError(
-                    f"Meta API {response.status_code} on {path.split('?')[0]}: {detail}", code=code, subcode=subcode
+                    f"Meta API {response.status_code} on {path.split('?')[0]}: {detail}",
+                    code=code, subcode=subcode, transient=transient,
                 )
             # Retried by the decorator; the message leaves out the URL (it holds the token).
             raise requests.HTTPError(f"Meta API {response.status_code} on {path.split('?')[0]}: {detail}"[:400])
@@ -340,24 +360,48 @@ class InstagramMetaPublisher:
 
         When Meta refuses one, the container is retried without just that feature (at
         most MAX_FEATURE_RETRIES times), so an optional field never blocks the post.
-        A feature's fields may override the payload (an add-on brings its caption).
+        An error Meta calls temporary is first retried unchanged. A feature's fields
+        may override the payload (an add-on brings its caption).
         Returns (Meta's reply, the features it accepted, every feature dropped, and
-        those dropped on their own: the field Meta named, or the one guess).
+        those Meta refused). A feature counts as refused when Meta's error names it
+        (unless the same error comes back without it) or when it was the one guess
+        and the retry without it went through. The last-resort drop blames none.
         """
 
         token, ig_user_id = self.publish_credentials()
         features = dict(features)
         dropped: list[str] = []
         refused: list[str] = []
+        suspect: tuple[str, str, bool] | None = None  # (feature, error, named by Meta) of a lone drop
+        retried_unchanged = False
         for retry_number in range(MAX_FEATURE_RETRIES + 1):
             fields = {key: value for group in features.values() for key, value in group.items()}
             try:
                 data = self._request("POST", f"{ig_user_id}/media", data={**payload, **fields, "access_token": token})
                 return data, features, dropped, refused
             except MetaAPIError as exc:
-                if not features or retry_number == MAX_FEATURE_RETRIES or _never_retry(exc):
+                if suspect and (not suspect[2] or suspect[1] == str(exc)):
+                    refused.remove(suspect[0])  # the guess did not help, or the named error came back without it
+                suspect = None
+                if retry_number == MAX_FEATURE_RETRIES or _never_retry(exc):
                     raise
-                names = _features_to_drop(exc, features, first_retry=retry_number == 0)
+                if _is_transient(exc) and not retried_unchanged:
+                    retried_unchanged = True
+                    LOG.warning(
+                        "%s container not created (code %s, subcode %s; Meta says try again); retrying unchanged",
+                        label, exc.code, exc.subcode,
+                    )
+                    time.sleep(TRANSIENT_PAUSE_SECONDS)
+                    continue
+                if not features:
+                    raise
+                named = _named_feature(exc, features)
+                guess = next((name for name in GUESS_ORDER if name in features), None) if retry_number == 0 else None
+                lone = named or guess
+                names = [lone] if lone else list(features)
+                if lone:
+                    refused.append(lone)  # taken back above if the next try does not bear it out
+                    suspect = (lone, str(exc), named is not None)
                 LOG.warning(
                     "%s container refused (code %s, subcode %s); retrying without %s",
                     label, exc.code, exc.subcode, ", ".join(names),
@@ -365,8 +409,6 @@ class InstagramMetaPublisher:
                 for name in names:
                     features.pop(name, None)
                 dropped.extend(names)
-                if len(names) == 1:
-                    refused.extend(names)
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _upload_uri(self, data: dict) -> tuple[str, str]:

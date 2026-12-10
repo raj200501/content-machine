@@ -91,8 +91,9 @@ def _features_record(job: dict, result: dict, extras: dict, notes: dict) -> tupl
 
 
 def _record_health(db: Database, extras: dict, features: dict, now: datetime) -> None:
-    """Count verified hits and misses per feature. Meta refusing the feature on its own
-    is a miss; one left out with everything else as a last resort is unknown."""
+    """Count verified hits and misses per feature. Meta refusing the feature is a miss
+    (its error named it, or it was the one guess and the retry without it went
+    through); one left out on a wrong guess or with everything else is unknown."""
 
     refused = features.get("refused") or []
     if extras.get("addon"):

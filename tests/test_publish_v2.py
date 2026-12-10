@@ -148,6 +148,8 @@ def _records(db: Database, script_id: int) -> tuple[dict, str, dict]:
 
 def _health(db: Database) -> dict[str, tuple]:
     with db.connect() as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'publish_feature_health'").fetchone():
+            return {}  # created on first use
         rows = conn.execute("SELECT feature, consecutive_misses, last_result FROM publish_feature_health").fetchall()
     return {row[0]: (row[1], row[2]) for row in rows}
 
@@ -317,8 +319,66 @@ def test_a_last_resort_drop_does_not_count_against_the_add_on(tmp_path: Path, mo
     assert _optional(fake.sent[1]) == {"poll_attachment", "thumb_offset", "is_ai_generated"}  # first guess: the audio name
     assert _optional(fake.sent[2]) == set()
     features = _records(db, script_id)[0]["features"]
-    assert features["refused"] == ["audio_name"] and "addon" in features["dropped"]
+    assert features["refused"] == [] and "addon" in features["dropped"]  # the guess did not help either
     assert _health(db) == {}  # unknown which field it was: nothing counted
+
+
+def test_a_guess_that_did_not_help_is_not_counted_against_the_track(tmp_path: Path, monkeypatch) -> None:
+    unnamed = Reply({"error": {"type": "OAuthException", "code": 100, "message": "Invalid parameter",
+                               "error_subcode": 2207026}}, 400)
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, containers=[unnamed, unnamed])
+    script_id = _job(db, tmp_path, 1, {"format": "chat"},
+                     {"format": "chat", "thumb_offset_ms": 300, "music_plan": MUSIC, "music_source": "ig_audio"})
+
+    assert _publish(db, settings)["published"] == 1
+
+    assert [_optional(sent) for sent in fake.sent] == [
+        {"audio_configuration", "thumb_offset", "is_ai_generated"}, {"thumb_offset", "is_ai_generated"}, set()]
+    features = _records(db, script_id)[0]["features"]
+    assert features["refused"] == [] and features["audio_id"] is None
+    assert _health(db) == {} and feature_enabled(db, "ig_audio", _now(settings))
+
+
+def test_temporary_container_errors_keep_the_track_and_never_pause_music(tmp_path: Path, monkeypatch, caplog) -> None:
+    # Meta's error table: "Create media fail, please try to re-create media" ... "Try again".
+    temporary = Reply({"error": {"type": "OAuthException", "code": -1, "error_subcode": 2207032,
+                                 "message": "Create media fail, please try to re-create media"}}, 400)
+    created = Reply({"id": "c1", "uri": "https://rupload.facebook.com/ig-api-upload/v24.0/c1"})
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, containers=[temporary, created] * 3, reads={"m1": Reply({"media_audio_type": "MUSIC"})})
+    ids = [_job(db, tmp_path, slot, {"format": "chat"},
+                {"format": "chat", "thumb_offset_ms": 300, "music_plan": MUSIC, "music_source": "ig_audio"})
+           for slot in (1, 2, 3)]
+    caplog.set_level(logging.DEBUG)
+
+    assert _publish(db, settings)["published"] == 3
+
+    assert len(fake.sent) == 6 and all("audio_configuration" in sent for sent in fake.sent)  # sent again unchanged
+    for script_id in ids:
+        features = _records(db, script_id)[0]["features"]
+        assert features["audio_id"] == "a1" and features["dropped"] == [] and features["refused"] == []
+    assert _health(db) == {"ig_audio": (0, "ok")}
+    assert feature_enabled(db, "ig_audio", _now(settings))
+    assert "retrying unchanged" in caplog.text and TOKEN not in caplog.text
+
+
+def test_a_rate_limited_container_is_not_retried_and_blames_no_feature(tmp_path: Path, monkeypatch) -> None:
+    limited = Reply({"error": {"type": "OAuthException", "code": 80002,
+                               "message": "There have been too many calls to this Instagram account."}}, 400)
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, containers=[limited])
+    script_id = _job(db, tmp_path, 1, {"format": "chat", "addon": POLL},
+                     {"format": "chat", "thumb_offset_ms": 300, "music_plan": MUSIC, "music_source": "ig_audio"})
+
+    stats = _publish(db, settings)
+
+    assert stats["published"] == 0 and stats["failed"] == 1
+    assert len(fake.sent) == 1  # Meta says to stop calling; the next run tries again
+    with db.connect() as conn:
+        status = conn.execute("SELECT status FROM publish_jobs WHERE script_id = ?", (script_id,)).fetchone()[0]
+    assert status == "ready"
+    assert _health(db) == {}
 
 
 def test_voice_free_reels_get_loud_music(tmp_path: Path, monkeypatch) -> None:

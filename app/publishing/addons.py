@@ -37,7 +37,7 @@ What gets recorded after publishing
      "audio_verified": True | False | None,       # media_audio_type is MUSIC after publishing
      "cover": bool, "audio_name": bool,
      "dropped": [feature, ...],                   # optional features left out after Meta refused the container
-     "refused": [feature, ...],                   # those left out on their own (named by Meta, or the one guess)
+     "refused": [feature, ...],                   # those Meta refused: named in its error, or the one guess its retry confirmed
      "addon_skipped": str,                        # only when a script's add-on was not sent
      "audio_skipped": str,                        # only when a planned track was not sent
      "music_source": "ig_audio" | "bed" | "none"} # the render's music plan, when there was one

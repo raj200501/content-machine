@@ -31,12 +31,14 @@ class Reply:
         return self._payload
 
 
-def meta_error(code: int, message: str, subcode: int | None = None, user_msg: str = "") -> Reply:
+def meta_error(code: int, message: str, subcode: int | None = None, user_msg: str = "", transient: bool = False) -> Reply:
     error: dict = {"type": "OAuthException", "code": code, "message": message}
     if subcode:
         error["error_subcode"] = subcode
     if user_msg:
         error["error_user_msg"] = user_msg
+    if transient:
+        error["is_transient"] = True
     return Reply({"error": error}, 400)
 
 
@@ -146,6 +148,9 @@ def test_a_refused_poll_is_dropped_alone_and_the_caption_goes_back(tmp_path: Pat
         (4, None, "Application request limit reached"),
         (9, 2207042, "You reached the maximum number of posts allowed in 24 hours"),
         (100, 2207050, "The Instagram account is restricted"),
+        # Meta's business-use-case rate limits (Instagram, Page token): "stop making API calls".
+        (80002, None, "There have been too many calls to this Instagram account. Wait a bit and try again."),
+        (80001, None, "There have been too many calls to this Page account. Wait a bit and try again."),
     ],
 )
 def test_token_limit_and_account_errors_are_never_retried(tmp_path: Path, monkeypatch, code, subcode, message) -> None:
@@ -197,9 +202,91 @@ def test_a_last_resort_drop_blames_no_single_field(tmp_path: Path, monkeypatch) 
                                     cover_path=cover, audio_name="careerstacked")
 
     assert len(fake.sent) == 3 and _optional(fake.sent[2]) == set()
+    # The guess (the audio name) did not help: the same error came back without it.
     assert result["features"] == {"addon": None, "audio_id": None, "cover": False, "audio_name": False,
                                   "dropped": ["audio_name", "thumb_offset", "ai_label", "cover", "addon"],
-                                  "refused": ["audio_name"]}
+                                  "refused": []}
+
+
+def test_an_unnamed_refusal_of_the_track_counts_when_the_retry_without_it_goes_through(tmp_path: Path, monkeypatch) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[meta_error(100, "Invalid parameter")])
+    video, _cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, audio=AUDIO)
+
+    assert _optional(fake.sent[0]) == {"audio_configuration", "thumb_offset", "is_ai_generated"}
+    assert _optional(fake.sent[1]) == {"thumb_offset", "is_ai_generated"}  # the cover frame and AI label stay
+    assert result["features"]["dropped"] == ["audio"] and result["features"]["refused"] == ["audio"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        meta_error(-1, "An unexpected error has occurred. Please retry your request later.", subcode=2207001),
+        meta_error(-1, "Create media fail, please try to re-create media", subcode=2207032),
+        meta_error(-2, "It takes too long to download the media.", subcode=2207003),
+        meta_error(2, "Service temporarily unavailable"),
+        meta_error(1, "An unknown error occurred", subcode=99),
+        meta_error(100, "Invalid parameter", transient=True),
+    ],
+)
+def test_temporary_errors_are_retried_unchanged_and_blame_nothing(tmp_path: Path, monkeypatch, error) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[error],
+                                 reads={"m1": Reply({"media_audio_type": "MUSIC"}),
+                                        "m1/poll_attachment": Reply({"poll_attachment": {"option_a": "Yes"}})})
+    pauses = []
+    monkeypatch.setattr("app.publishing.instagram_meta.time.sleep", pauses.append)
+    video, cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=POLL, audio=AUDIO,
+                                    cover_path=cover)
+
+    first, second = fake.sent
+    assert _optional(first) == _optional(second) == {"poll_attachment", "audio_configuration", "cover_url",
+                                                     "thumb_offset", "is_ai_generated"}
+    assert pauses == [3]  # a short pause, once
+    assert result["features"]["audio_id"] == "a1" and result["features"]["addon"] == "poll"
+    assert result["features"]["dropped"] == [] and result["features"]["refused"] == []
+
+
+def test_a_temporary_error_that_repeats_ends_in_the_last_resort_without_blame(tmp_path: Path, monkeypatch) -> None:
+    again = meta_error(-1, "Create media fail, please try to re-create media", subcode=2207032)
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[again, again])
+    monkeypatch.setattr("app.publishing.instagram_meta.time.sleep", lambda _s: None)
+    video, _cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, audio=AUDIO)
+
+    assert [_optional(sent) for sent in fake.sent] == [
+        {"audio_configuration", "thumb_offset", "is_ai_generated"},
+        {"audio_configuration", "thumb_offset", "is_ai_generated"},
+        set(),
+    ]
+    assert result["features"]["dropped"] == ["thumb_offset", "ai_label", "audio"] and result["features"]["refused"] == []
+
+
+def test_code_1_with_the_thumbnail_subcode_is_a_refusal_not_a_temporary_error(tmp_path: Path, monkeypatch) -> None:
+    error = meta_error(1, "Thumbnail offset must be greater than or equal to 0 and less than video duration",
+                       subcode=2207057)
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[error])
+    video, _cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=99999)
+
+    assert "thumb_offset" in fake.sent[0] and "thumb_offset" not in fake.sent[1]
+    assert result["features"]["refused"] == ["thumb_offset"]
+
+
+def test_a_named_field_is_not_blamed_when_the_same_error_comes_back_without_it(tmp_path: Path, monkeypatch) -> None:
+    # The wording mentions audio, but it is about the video file's own sound, not the track.
+    misleading = meta_error(100, "Invalid parameter", user_msg="The audio of this video could not be processed.")
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[misleading, misleading])
+    video, _cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, audio=AUDIO)
+
+    assert len(fake.sent) == 3 and "audio_configuration" not in fake.sent[1]
+    assert result["features"]["dropped"] == ["audio", "thumb_offset", "ai_label"] and result["features"]["refused"] == []
 
 
 @pytest.mark.parametrize(
