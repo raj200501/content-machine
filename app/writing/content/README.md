@@ -16,7 +16,8 @@ array of objects. `app/writing/content_library.py` loads them and
 
 Every item has:
 
-- a stable `id`: kebab-case, at most 40 characters, no `:` (hooks are tracked as `fmt:<format>:<id>`);
+- a stable `id`: kebab-case, at most 40 characters, no `:` and never starting with `g-` (hooks are
+  tracked as `fmt:<format>:<id>`; `g-` marks generated items, below);
 - exactly one `engagement` mechanic, a native poll or a comment prompt, asking a real question
   (a code puzzle's `question` and `options` are its poll);
 - one `send_line` that starts "Send this to" and says exactly who it's for
@@ -42,6 +43,18 @@ Posted items are referenced by id, so:
   retire it and add a new one.
 - To stop using an item, add `"retired": true`. The loader skips it and the counts leave it out,
   but it is still linted and its id stays taken.
+
+## Generated items
+
+Weekly library growth (`app/writing/library_growth.py`) adds model-written items to every
+library except `hacks_v2`: search tricks must be checked by hand, so they are never generated.
+Generated items live in the database (`generated_items` table), not in these files. Each must pass
+the same linter plus stricter rules (no money, percentages or years, no real companies, no legal,
+visa, tax or medical topics, no `source`), must not repeat any id, hook or headline here, and must
+score at least 8/10 with a second model call. Their ids are `g-` plus a short hash.
+
+Formats read a library with `content_library.items(kind, db)`: the live items from these files
+first, then the active generated ones. `content_library.load(kind)` returns only these files.
 
 ## Lint before you commit
 

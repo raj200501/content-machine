@@ -12,6 +12,7 @@ The rules, from the content schemas and the account's research:
   and no unknown keys (a typo like "retierd" would otherwise keep an item live).
 - Ids: kebab-case, at most 40 characters, unique in the file, no ':' (hook ids
   are fmt:<format>:<id>). Retired items keep their ids, so an id is never reused.
+  Hand-written ids never start with "g-", the prefix of generated items.
 - Fit: first-frame text <= 40 characters on 2 lines of 20; card lines <= 40;
   poll options 1-25 characters, 2-4 of them; poll questions <= 60; comment
   prompts <= 80; explanations and answers <= 90; resume bullets <= 60; the
@@ -99,6 +100,9 @@ VERIFICATION = frozenset({"documented", "community"})
 ANSWER_KEYS = ("A", "B", "C")
 
 ID_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+# Ids that start with this are model-written items from weekly growth (library_growth.py),
+# so a hand-written file never uses it: a hook id alone then says where an item came from.
+GENERATED_PREFIX = "g-"
 SLUG = re.compile(r"[a-z][a-z0-9_]{0,29}")
 FRAME_CHARS, FRAME_LINE, FRAME_LINES = 40, 20, 2
 CARD_LINE = 40
@@ -874,8 +878,9 @@ def _label(item: object, index: int) -> str:
 
 
 def item_errors(kind: str, items: list) -> list[list[str]]:
-    """lint_item() for every item (code puzzles run in parallel), plus the checks that
-    compare items: ids are unique and no headline repeats. Retired items count."""
+    """lint_item() for every item (code puzzles run in parallel), plus the checks for a
+    hand-written file: ids are unique, none uses the generated prefix, and no headline
+    repeats. Retired items count."""
 
     if kind == "code_puzzles" and len(items) > 1:
         with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
@@ -890,6 +895,8 @@ def item_errors(kind: str, items: list) -> list[list[str]]:
             continue
         item_id = item.get("id")
         if isinstance(item_id, str) and item_id:
+            if item_id.startswith(GENERATED_PREFIX):
+                results[index].append(f"id: '{GENERATED_PREFIX}' starts generated ids; pick another")
             if item_id in first_id:
                 results[index].append(f"id: duplicate (item #{first_id[item_id] + 1} has it)")
             else:
