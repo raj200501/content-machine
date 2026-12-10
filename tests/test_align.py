@@ -174,6 +174,23 @@ def test_words_the_recognizer_invented_over_silence_do_not_bound_a_line() -> Non
     assert second.after == pytest.approx(6.0)  # the end of the take
 
 
+def test_runs_of_words_not_heard_as_written_are_reported() -> None:
+    lines = [
+        "Stop scrolling if you are a computer science major applying to internships.",
+        "Wrong answers only: what does that title actually stand for?",
+        "Send this to the friend who is still grinding at two in the morning.",
+    ]
+    heard = _heard(_sequence(lines[0].split(), 0.0))
+    # The opening phrase came back as one stray word, and "for" was not heard at all.
+    heard += [(" Some", 4.0, 4.4)] + _heard(_sequence(["what", "does", "that", "title", "actually", "stand"], 4.6))
+    heard += _heard(_sequence(lines[2].split(), 7.0))
+    result = align_lines(lines, heard, audio_seconds=12.0)
+    assert result.lines[0].missing == [] and result.lines[2].missing == []
+    stray, unheard = result.lines[1].missing
+    assert stray == pytest.approx((4.0, 4.4, 3))
+    assert unheard[2] == 1 and unheard[0] == pytest.approx(6.35)
+
+
 def test_recognizer_searches_several_readings(monkeypatch) -> None:
     # Greedy decoding sometimes skips a whole line at a 30 s window edge.
     calls = []

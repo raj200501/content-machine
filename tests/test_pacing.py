@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from app.media import pacing
-from app.media.align import Alignment, LineTiming
+from app.media.align import Alignment, AlignmentError, LineTiming, align_lines
 
 RATE = pacing.SAMPLE_RATE
 
@@ -181,3 +181,53 @@ def test_every_sound_of_the_take_is_used_once() -> None:
     result = pacing.retime(audio, Alignment([first, second], 1.0, 2), [0.16, 0.45], [2, 1], target_wpm=0)
     assert result.speech_seconds == pytest.approx(pacing.LEAD_IN + 1.9 + pacing.TAIL, abs=0.02)
 
+
+SCRIPT = [
+    "Stop scrolling if you are a computer science major applying to internships.",
+    "This new grad offer pays a lot more than you think it does. Guess the company.",
+    "Wrong answers only: what does that title actually stand for?",
+]
+
+
+def _take(heard: list[tuple[str, float, float]], seconds: float) -> np.ndarray:
+    """Speech (a tone) under every recognized word, silence elsewhere."""
+
+    audio = _silence(seconds)
+    for _text, start, end in heard:
+        a, b = int(start * RATE), int(end * RATE)
+        audio[a:b] = _tone(1.0)[: b - a]
+    return audio
+
+
+def _words(text: str, start: float) -> list[tuple[str, float, float]]:
+    return [(f" {word}", start + index * 0.3, start + index * 0.3 + 0.25) for index, word in enumerate(text.split())]
+
+
+def _retime_take(heard: list[tuple[str, float, float]], seconds: float, audio: np.ndarray | None = None):
+    alignment = align_lines(SCRIPT, heard, audio_seconds=seconds)
+    audio = _take(heard, seconds) if audio is None else audio
+    return pacing.retime(audio, alignment, [0.16, 0.10, 0.45], [12, 16, 10], target_wpm=0)
+
+
+def test_a_take_that_skipped_a_closing_sentence_is_not_used() -> None:
+    heard = _words(SCRIPT[0], 0.0) + _words(SCRIPT[1].replace(" Guess the company.", ""), 4.2) + _words(SCRIPT[2], 9.0)
+    with pytest.raises(AlignmentError, match="line 2 of 3 is missing 3 words"):
+        _retime_take(heard, 12.4)
+
+
+def test_a_take_that_skipped_an_opening_phrase_is_not_used() -> None:
+    rest = SCRIPT[2].replace("Wrong answers only: ", "")
+    heard = _words(SCRIPT[0], 0.0) + _words(SCRIPT[1], 4.2)
+    with pytest.raises(AlignmentError, match="line 3 of 3 is missing 3 words"):
+        _retime_take(heard + _words(rest, 9.6), 12.4)
+    # The recognizer may also write a stray word over the silence where the phrase was.
+    audio = _take(heard + _words(rest, 9.6), 12.4)
+    with pytest.raises(AlignmentError, match="line 3 of 3 is missing 3 words"):
+        _retime_take(heard + [(" Some", 9.1, 9.5)] + _words(rest, 9.6), 12.4, audio)
+
+
+def test_a_misheard_phrase_with_speech_under_it_is_kept() -> None:
+    heard = _words(SCRIPT[0], 0.0) + _words(SCRIPT[1], 4.2)
+    heard += _words(SCRIPT[2].replace("Wrong answers", "Ron answer is"), 9.3)
+    result = _retime_take(heard, 13.0)
+    assert len(result.lines) == 3

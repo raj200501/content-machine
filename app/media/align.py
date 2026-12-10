@@ -27,7 +27,7 @@ import re
 import shutil
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -59,6 +59,9 @@ class LineTiming:
     words: list[tuple[float, float]]  # one (start, end) per caption word
     before: float  # where the previous recognized speech ends (cuts must not go earlier)
     after: float  # where the next recognized speech starts (cuts must not go later)
+    # (start, end, spoken words) of each run of caption words the recognizer did not hear
+    # as written; their times are guesses, so pacing checks there is speech under them.
+    missing: list[tuple[float, float, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -270,6 +273,23 @@ def _fill_gaps(spans: list[list[float] | None], words: list[str], before: float,
     return timed
 
 
+def _unheard_runs(unheard: list[bool], spoken: list[int], timed: list[tuple[float, float]]) -> list[tuple[float, float, int]]:
+    """(start, end, spoken words) of each run of caption words not heard as written."""
+
+    runs: list[tuple[float, float, int]] = []
+    index = 0
+    while index < len(unheard):
+        if not unheard[index]:
+            index += 1
+            continue
+        end = index
+        while end < len(unheard) and unheard[end]:
+            end += 1
+        runs.append((timed[index][0], timed[end - 1][1], sum(spoken[index:end])))
+        index = end
+    return runs
+
+
 def align_lines(
     texts: list[str],
     recognized: list[tuple[str, float, float]],
@@ -351,8 +371,13 @@ def align_lines(
         earlier = [j for j in owner if j < first]
         before = max([heard[j][2] for j in earlier] + [heard[word_end(max(earlier))][2]]) if earlier else 0.0
         after = min((heard[j][1] for j in owner if j > last), default=end_of_audio)
+        # Words not heard as written: a dropped phrase can come back as one stray word
+        # ("LeetCode, OA, system" -> "Some") that shares its span with the expected words.
+        unheard = [not any(index in exact for index in tokens if reference[index][2] == word) for word in range(len(words))]
         timed = _fill_gaps(word_spans, words, before, after)
-        timing = LineTiming(timed[0][0], timed[-1][1], timed, before, after)
+        spoken_per_word = [sum(1 for index in tokens if reference[index][2] == word) for word in range(len(words))]
+        missing = _unheard_runs(unheard, spoken_per_word, timed)
+        timing = LineTiming(timed[0][0], timed[-1][1], timed, before, after, missing)
         expected = max(len(tokens), 1) * SECONDS_PER_TOKEN
         length = timing.end - timing.start
         if length < max(0.2, 0.3 * expected) or length > 2.5 * expected + 1.0:

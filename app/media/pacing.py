@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from app.media.align import Alignment
+from app.media.align import Alignment, AlignmentError
 
 LOG = logging.getLogger(__name__)
 
@@ -32,6 +32,12 @@ MAX_REACH = 0.35  # how far past the recognizer's word edges a cut may move
 # "s" of "internships", the "t" of "eight", or after the "s" of "Stop" and the "O"
 # of "Okay". Dips up to this long inside a line's first and last word are kept.
 BRIDGE = 0.12
+# The voice sometimes skips a phrase. Script words the recognizer did not hear, this
+# many in a row, over mostly silence or squeezed into less than this time per word,
+# were not spoken: the take is not used.
+DROPPED_MIN_WORDS = 2
+DROPPED_QUIET_SHARE = 0.5
+DROPPED_SECONDS_PER_WORD = 0.08
 LONG_SILENCE = 0.25  # silences inside a line longer than this ...
 SHORT_SILENCE = 0.18  # ... are shortened to this
 FADE = 0.008
@@ -84,6 +90,21 @@ def _energy(samples: np.ndarray) -> np.ndarray:
     count = samples.size // hop
     frames = samples[: count * hop].reshape(count, hop)
     return np.sqrt((frames**2).mean(axis=1) + 1e-12)
+
+
+def _dropped(energy: np.ndarray, quiet: float, alignment: Alignment) -> str | None:
+    """Why the take skipped script words, or None when every unheard run has speech under it."""
+
+    for number, timing in enumerate(alignment.lines, 1):
+        for start, end, count in timing.missing:
+            if count < DROPPED_MIN_WORDS:
+                continue
+            a = min(int(start / FRAME), energy.size)
+            b = min(max(int(end / FRAME), a + 1), energy.size)
+            quiet_share = float(np.mean(energy[a:b] <= quiet)) if b > a else 1.0
+            if quiet_share >= DROPPED_QUIET_SHARE or end - start < count * DROPPED_SECONDS_PER_WORD:
+                return f"line {number} of {len(alignment.lines)} is missing {count} words"
+    return None
 
 
 def _sound_end(energy: np.ndarray, quiet: float, b: int, hi: int) -> int:
@@ -267,12 +288,18 @@ def retime(
     target_wpm: float,
     ffmpeg: str = "ffmpeg",
 ) -> Retimed:
-    """Cut the take into lines, tighten it, and rebuild the gaps."""
+    """Cut the take into lines, tighten it, and rebuild the gaps.
+
+    Raises AlignmentError when the take skipped script words.
+    """
 
     energy = _energy(samples)
     loud = float(np.percentile(energy, 90)) if energy.size else 0.0
     quiet = max(loud * 10 ** (-QUIET_BELOW_LOUD_DB / 20), 1e-4)
     speech = max(loud * 10 ** (-SPEECH_BELOW_LOUD_DB / 20), quiet)
+    problem = _dropped(energy, quiet, alignment)
+    if problem:
+        raise AlignmentError(problem)
     silences = _silences(energy, quiet)
     lines = alignment.lines
     # Each line's cut stays between the hand-overs to its neighbours: halfway to their
