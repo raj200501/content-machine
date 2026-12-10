@@ -1,18 +1,5 @@
 [
   {
-    "id": "b-equals-a-append",
-    "language": "python",
-    "concept": "aliasing",
-    "code": "a = [1, 2, 3]\nb = a\nb.append(4)\nprint(a)",
-    "question": "What does this print?",
-    "options": ["[1, 2, 3, 4]", "[1, 2, 3]", "Error"],
-    "answer_index": 0,
-    "explain": "b = a doesn't copy anything. Both names point at the same list.",
-    "difficulty": "easy",
-    "send_line": "Send this to the friend who thinks assigning a list copies it.",
-    "source": "https://docs.python.org/3.11/faq/programming.html#why-did-changing-list-y-also-change-list-x"
-  },
-  {
     "id": "loop-var-rebind",
     "language": "python",
     "concept": "aliasing",
@@ -24,19 +11,6 @@
     "difficulty": "easy",
     "send_line": "Send this to the friend whose loop did nothing for an hour.",
     "source": "https://docs.python.org/3.11/reference/simple_stmts.html#augmented-assignment-statements"
-  },
-  {
-    "id": "grid-fresh-rows",
-    "language": "python",
-    "concept": "aliasing",
-    "code": "grid = [[0] * 2 for _ in range(2)]\ngrid[0][0] = 1\nprint(grid)",
-    "question": "What's in the grid?",
-    "options": ["[[1, 0], [0, 0]]", "[[1, 0], [1, 0]]", "Error"],
-    "answer_index": 0,
-    "explain": "The comprehension builds a new row each pass, so the rows are independent.",
-    "difficulty": "easy",
-    "send_line": "Send this to the friend coding tic-tac-toe for a class project.",
-    "source": "https://docs.python.org/3.11/faq/programming.html#how-do-i-create-a-multidimensional-list"
   },
   {
     "id": "point-one-plus-point-two",
@@ -81,7 +55,7 @@
     "id": "reset-makes-a-local",
     "language": "python",
     "concept": "scope",
-    "code": "score = 0\ndef reset():\n    score = 0\nscore += 5\nreset()\nprint(score)",
+    "code": "score = 5\ndef reset():\n    score = 0\nreset()\nprint(score)",
     "question": "What's the score?",
     "options": ["0", "5", "UnboundLocalError"],
     "answer_index": 1,
@@ -89,19 +63,6 @@
     "difficulty": "easy",
     "send_line": "Send this to the friend whose reset button does nothing.",
     "source": "https://docs.python.org/3.11/reference/executionmodel.html#resolution-of-names"
-  },
-  {
-    "id": "lambda-reads-late",
-    "language": "python",
-    "concept": "late_binding",
-    "code": "x = 1\nf = lambda: x\nx = 2\nprint(f())",
-    "question": "What prints?",
-    "options": ["NameError", "1", "2"],
-    "answer_index": 2,
-    "explain": "The lambda looks up x when it runs, and by then x is 2.",
-    "difficulty": "easy",
-    "send_line": "Send this to the friend who debugs callbacks at 2am.",
-    "source": "https://docs.python.org/3.11/faq/programming.html#why-do-lambdas-defined-in-a-loop-with-different-values-all-return-the-same-result"
   },
   {
     "id": "bool-of-false-string",
@@ -113,21 +74,8 @@
     "answer_index": 0,
     "explain": "Any non-empty string is truthy, even the word False.",
     "difficulty": "easy",
-    "send_line": "Send this to the friend reading settings from a text file.",
+    "send_line": "Send this to the friend whose debug flag is always on.",
     "source": "https://docs.python.org/3.11/library/stdtypes.html#truth-value-testing"
-  },
-  {
-    "id": "bool-as-index",
-    "language": "python",
-    "concept": "truthiness",
-    "code": "moods = [\"tired\", \"awake\"]\nprint(moods[True])",
-    "question": "What does this print?",
-    "options": ["TypeError", "tired", "awake"],
-    "answer_index": 2,
-    "explain": "True is the int 1 in disguise, so it works as an index.",
-    "difficulty": "easy",
-    "send_line": "Send this to the friend running on four hours of sleep.",
-    "source": "https://docs.python.org/3.11/library/stdtypes.html#numeric-types-int-float-complex"
   },
   {
     "id": "equal-but-not-same",
@@ -174,24 +122,11 @@
     "concept": "slicing",
     "code": "s = \"hello\"\nprint(s[1:100])",
     "question": "Does it crash? What prints?",
-    "options": ["IndexError", "ello", "hello"],
+    "options": ["IndexError", "ello"],
     "answer_index": 1,
     "explain": "Slices clamp to the length. Only a single out-of-range index raises.",
     "difficulty": "easy",
     "send_line": "Send this to the friend who wraps every slice in a try block.",
-    "source": "https://docs.python.org/3.11/library/stdtypes.html#common-sequence-operations"
-  },
-  {
-    "id": "step-slice-unzip",
-    "language": "python",
-    "concept": "slicing",
-    "code": "s = \"a1b2c3\"\nprint(s[::2] + s[1::2])",
-    "question": "What does this print?",
-    "options": ["123abc", "a1b2c3", "abc123"],
-    "answer_index": 2,
-    "explain": "Every second char from 0 gives the letters, from 1 the digits.",
-    "difficulty": "easy",
-    "send_line": "Send this to the friend who crammed slicing the night before.",
     "source": "https://docs.python.org/3.11/library/stdtypes.html#common-sequence-operations"
   },
   {
@@ -221,32 +156,6 @@
     "source": "https://docs.python.org/3.11/reference/expressions.html#value-comparisons"
   },
   {
-    "id": "dict-merge-pipe",
-    "language": "python",
-    "concept": "dict_order",
-    "code": "a = {\"x\": 1, \"y\": 2}\nb = {\"y\": 9}\nprint(a | b)",
-    "question": "What's the merged dict?",
-    "options": ["{'x': 1, 'y': 9}", "{'x': 1, 'y': 2}", "TypeError"],
-    "answer_index": 0,
-    "explain": "The pipe operator merges dicts. The right side wins any shared key.",
-    "difficulty": "easy",
-    "send_line": "Send this to the friend merging config files by hand.",
-    "source": "https://docs.python.org/3.11/library/stdtypes.html#dict"
-  },
-  {
-    "id": "set-is-case-sensitive",
-    "language": "python",
-    "concept": "set_ops",
-    "code": "tags = [\"CS\", \"cs\", \"CS\", \"Cs\"]\nprint(len(set(tags)))",
-    "question": "How many unique tags?",
-    "options": ["1", "3", "4"],
-    "answer_index": 1,
-    "explain": "Sets compare exact strings, so CS, cs and Cs are three different tags.",
-    "difficulty": "easy",
-    "send_line": "Send this to the friend cleaning up the club signup sheet.",
-    "source": "https://docs.python.org/3.11/library/stdtypes.html#set-types-set-frozenset"
-  },
-  {
     "id": "empty-braces-make-a-dict",
     "language": "python",
     "concept": "set_ops",
@@ -270,59 +179,20 @@
     "explain": "A generator runs once. The second sum gets nothing, so it's 0.",
     "difficulty": "easy",
     "send_line": "Send this to the friend whose second loop prints nothing.",
-    "source": "https://docs.python.org/3.11/reference/expressions.html#generator-expressions"
-  },
-  {
-    "id": "floor-division-average",
-    "language": "python",
-    "concept": "integer_division",
-    "code": "scores = [90, 85]\navg = sum(scores) // len(scores)\nprint(avg)",
-    "question": "What's the average?",
-    "options": ["87", "87.5", "88"],
-    "answer_index": 0,
-    "explain": "Double slash floors the result, so the .5 is gone and the average drops.",
-    "difficulty": "easy",
-    "send_line": "Send this to the friend computing their GPA in Python.",
-    "source": "https://docs.python.org/3.11/reference/expressions.html#binary-arithmetic-operations"
+    "source": "https://docs.python.org/3.11/glossary.html#term-iterator"
   },
   {
     "id": "star-collects-the-middle",
     "language": "python",
     "concept": "unpacking",
-    "code": "first, *mid, last = [1, 2, 3, 4]\nprint(mid)",
+    "code": "first, *mid, last = (1, 2, 3, 4)\nprint(mid)",
     "question": "What's mid?",
-    "options": ["(2, 3)", "[2, 3]", "2"],
+    "options": ["(2, 3)", "[2, 3]", "ValueError"],
     "answer_index": 1,
-    "explain": "The starred name grabs everything in the middle, always as a list.",
-    "difficulty": "easy",
+    "explain": "The starred name always gets a list, even when you unpack a tuple.",
+    "difficulty": "medium",
     "send_line": "Send this to the friend who just discovered star unpacking.",
     "source": "https://docs.python.org/3.11/reference/simple_stmts.html#assignment-statements"
-  },
-  {
-    "id": "fibonacci-swap",
-    "language": "python",
-    "concept": "unpacking",
-    "code": "x, y = 0, 1\nfor _ in range(5):\n    x, y = y, x + y\nprint(x)",
-    "question": "What's x?",
-    "options": ["3", "5", "8"],
-    "answer_index": 1,
-    "explain": "The right side uses old values, so it's Fibonacci. Step five is 5.",
-    "difficulty": "easy",
-    "send_line": "Send this to the friend who still swaps with a temp variable.",
-    "source": "https://docs.python.org/3.11/reference/simple_stmts.html#assignment-statements"
-  },
-  {
-    "id": "and-guards-division",
-    "language": "python",
-    "concept": "short_circuit",
-    "code": "x = 0\nprint(x != 0 and 10 / x > 1)",
-    "question": "Does this crash?",
-    "options": ["False", "True", "ZeroDivisionError"],
-    "answer_index": 0,
-    "explain": "and stops at the first false part, so 10 / x never runs.",
-    "difficulty": "easy",
-    "send_line": "Send this to the friend who wraps every division in an if.",
-    "source": "https://docs.python.org/3.11/library/stdtypes.html#boolean-operations-and-or-not"
   },
   {
     "id": "except-order-matters",
@@ -371,7 +241,7 @@
     "question": "Python settles it. What prints?",
     "options": ["16", "1", "1.0", "16.0"],
     "answer_index": 3,
-    "explain": "Same precedence, so left to right: 8 / 2 is 4, times 4 is 16.0.",
+    "explain": "Same precedence, so left to right: 8 / 2 is 4.0, times 4 is 16.0.",
     "difficulty": "easy",
     "send_line": "Send this to the group chat still fighting about that math problem.",
     "source": "https://docs.python.org/3.11/reference/expressions.html#operator-precedence"
@@ -397,23 +267,10 @@
     "question": "How many pairs?",
     "options": ["2", "3", "ValueError"],
     "answer_index": 0,
-    "explain": "zip stops at the shortest list. cy gets dropped without a warning.",
+    "explain": "zip stops at the shortest list, so cy vanishes. strict=True makes it raise.",
     "difficulty": "easy",
     "send_line": "Send this to the friend whose spreadsheet export lost a row.",
     "source": "https://docs.python.org/3.11/library/functions.html#zip"
-  },
-  {
-    "id": "substring-filter",
-    "language": "python",
-    "concept": "string_methods",
-    "code": "banned = \"cat\"\nname = \"Catherine\"\nprint(banned in name.lower())",
-    "question": "True or False?",
-    "options": ["True", "False"],
-    "answer_index": 0,
-    "explain": "in matches substrings anywhere, so a filter for cat flags Catherine.",
-    "difficulty": "easy",
-    "send_line": "Send this to the friend building a username filter.",
-    "source": "https://docs.python.org/3.11/reference/expressions.html#membership-test-operations"
   },
   {
     "id": "grid-row-trap",
@@ -427,19 +284,6 @@
     "difficulty": "medium",
     "send_line": "Send this to the friend building a game board in Python.",
     "source": "https://docs.python.org/3.11/faq/programming.html#how-do-i-create-a-multidimensional-list"
-  },
-  {
-    "id": "class-default-cart",
-    "language": "python",
-    "concept": "mutable_default",
-    "code": "class Cart:\n    def __init__(self, items=[]):\n        self.items = items\na, b = Cart(), Cart()\na.items.append(\"ramen\")\nprint(b.items)",
-    "question": "What's in b's cart?",
-    "options": ["AttributeError", "[]", "['ramen']"],
-    "answer_index": 2,
-    "explain": "Both carts share one default list, made once when def ran.",
-    "difficulty": "medium",
-    "send_line": "Send this to the friend building their first Python class.",
-    "source": "https://docs.python.org/3.11/faq/programming.html#why-are-default-values-shared-between-objects"
   },
   {
     "id": "todo-default-list",
@@ -481,19 +325,6 @@
     "source": "https://docs.python.org/3.11/library/functions.html#round"
   },
   {
-    "id": "float-grouping",
-    "language": "python",
-    "concept": "float",
-    "code": "a = (0.1 + 0.2) + 0.3\nb = 0.1 + (0.2 + 0.3)\nprint(a == b)",
-    "question": "True or False?",
-    "options": ["True", "False"],
-    "answer_index": 1,
-    "explain": "Floats round at every step, so changing the grouping changes the result.",
-    "difficulty": "medium",
-    "send_line": "Send this to the friend taking numerical methods this semester.",
-    "source": "https://docs.python.org/3.11/tutorial/floatingpoint.html#tut-fp-issues"
-  },
-  {
     "id": "floor-division-negative",
     "language": "python",
     "concept": "integer_division",
@@ -507,19 +338,6 @@
     "source": "https://docs.python.org/3.11/reference/expressions.html#binary-arithmetic-operations"
   },
   {
-    "id": "unbound-local-counter",
-    "language": "python",
-    "concept": "scope",
-    "code": "count = 0\ndef bump():\n    count += 1\ntry: bump(); print(count)\nexcept Exception as e:\n    print(type(e).__name__)",
-    "question": "What prints?",
-    "options": ["1", "0", "UnboundLocalError"],
-    "answer_index": 2,
-    "explain": "Assigning count inside bump makes it local, so += reads it before it exists.",
-    "difficulty": "medium",
-    "send_line": "Send this to the friend who sprinkles global everywhere.",
-    "source": "https://docs.python.org/3.11/faq/programming.html#why-am-i-getting-an-unboundlocalerror-when-the-variable-has-a-value"
-  },
-  {
     "id": "comprehension-keeps-its-x",
     "language": "python",
     "concept": "scope",
@@ -529,34 +347,8 @@
     "answer_index": 0,
     "explain": "Comprehensions get their own scope, so the inner x never leaks out.",
     "difficulty": "medium",
-    "send_line": "Send this to the friend who reuses x in every comprehension.",
+    "send_line": "Send this to the friend who thinks comprehensions are just for loops.",
     "source": "https://docs.python.org/3.11/reference/expressions.html#displays-for-lists-sets-and-dictionaries"
-  },
-  {
-    "id": "closure-sees-the-update",
-    "language": "python",
-    "concept": "closures",
-    "code": "def outer():\n    msg = \"before\"\n    f = lambda: msg\n    msg = \"after\"\n    return f()\nprint(outer())",
-    "question": "Before or after?",
-    "options": ["before", "after", "NameError"],
-    "answer_index": 1,
-    "explain": "Closures read the variable when called, not when they're created.",
-    "difficulty": "medium",
-    "send_line": "Send this to the friend who thinks closures take a snapshot.",
-    "source": "https://docs.python.org/3.11/faq/programming.html#why-do-lambdas-defined-in-a-loop-with-different-values-all-return-the-same-result"
-  },
-  {
-    "id": "adder-closure",
-    "language": "python",
-    "concept": "closures",
-    "code": "def adder(n):\n    return lambda x: x + n\nadd5 = adder(5)\nn = 100\nprint(add5(1))",
-    "question": "What prints?",
-    "options": ["6", "101", "NameError"],
-    "answer_index": 0,
-    "explain": "The lambda closes over adder's own n. The global n is a different variable.",
-    "difficulty": "medium",
-    "send_line": "Send this to the friend who reuses n in every function.",
-    "source": "https://docs.python.org/3.11/reference/executionmodel.html#resolution-of-names"
   },
   {
     "id": "lambdas-in-a-loop",
@@ -631,9 +423,9 @@
     "question": "What's the output?",
     "options": ["2 2", "2 4", "2 5"],
     "answer_index": 2,
-    "explain": "Plain split() merges runs of spaces. Splitting on one space keeps every empty piece.",
+    "explain": "Plain split() ignores extra spaces. Splitting on one space keeps every empty piece.",
     "difficulty": "medium",
-    "send_line": "Send this to the friend parsing a CSV with split.",
+    "send_line": "Send this to the friend who still types two spaces after a period.",
     "source": "https://docs.python.org/3.11/library/stdtypes.html#str.split"
   },
   {
@@ -646,7 +438,7 @@
     "answer_index": 1,
     "explain": "Going forward from 3 to 1 is empty. Going backward stops before index 1.",
     "difficulty": "medium",
-    "send_line": "Send this to the friend who reverses every list with a loop.",
+    "send_line": "Send this to the friend who guesses slice bounds until tests pass.",
     "source": "https://docs.python.org/3.11/library/stdtypes.html#common-sequence-operations"
   },
   {
@@ -676,19 +468,6 @@
     "source": "https://docs.python.org/3.11/library/stdtypes.html#dict"
   },
   {
-    "id": "set-caret-difference",
-    "language": "python",
-    "concept": "set_ops",
-    "code": "a = {1, 2, 3}\nb = {3, 4}\nprint(sorted(a ^ b))",
-    "question": "What's the output?",
-    "options": ["[3]", "[1, 2, 3, 4]", "TypeError", "[1, 2, 4]"],
-    "answer_index": 3,
-    "explain": "On sets, the caret means symmetric difference: items in exactly one set.",
-    "difficulty": "medium",
-    "send_line": "Send this to the friend comparing two class schedules.",
-    "source": "https://docs.python.org/3.11/library/stdtypes.html#frozenset.symmetric_difference"
-  },
-  {
     "id": "unpacking-a-dict",
     "language": "python",
     "concept": "unpacking",
@@ -698,7 +477,7 @@
     "answer_index": 0,
     "explain": "Unpacking a dict walks its keys, in the order they were added.",
     "difficulty": "medium",
-    "send_line": "Send this to the friend parsing API responses by hand.",
+    "send_line": "Send this to the friend who loops over a dict expecting values.",
     "source": "https://docs.python.org/3.11/library/stdtypes.html#dict"
   },
   {
@@ -713,32 +492,6 @@
     "difficulty": "medium",
     "send_line": "Send this to the friend who puts cleanup code after return.",
     "source": "https://docs.python.org/3.11/reference/compound_stmts.html#finally-clause"
-  },
-  {
-    "id": "tilde-five",
-    "language": "python",
-    "concept": "bitwise",
-    "code": "print(~5)",
-    "question": "What does this print?",
-    "options": ["2", "-5", "-6", "10"],
-    "answer_index": 2,
-    "explain": "Tilde flips every bit, and for ints that's always minus x minus 1.",
-    "difficulty": "medium",
-    "send_line": "Send this to the friend studying for their systems midterm.",
-    "source": "https://docs.python.org/3.11/reference/expressions.html#unary-arithmetic-and-bitwise-operations"
-  },
-  {
-    "id": "and-binds-before-equals",
-    "language": "python",
-    "concept": "bitwise",
-    "code": "flags = 6\nprint(flags & 2 == 2)",
-    "question": "True or False?",
-    "options": ["True", "False"],
-    "answer_index": 0,
-    "explain": "Unlike C, Python does the bitwise and first, then the comparison.",
-    "difficulty": "medium",
-    "send_line": "Send this to the friend who learned C first.",
-    "source": "https://docs.python.org/3.11/reference/expressions.html#operator-precedence"
   },
   {
     "id": "minus-two-squared",
@@ -764,7 +517,7 @@
     "explain": "print() shows text but returns None, and that None is what x holds.",
     "difficulty": "medium",
     "send_line": "Send this to the friend who returns print() from every function.",
-    "source": "https://docs.python.org/3.11/library/functions.html#print"
+    "source": "https://docs.python.org/3.11/tutorial/controlflow.html#defining-functions"
   },
   {
     "id": "remove-while-looping",
@@ -777,13 +530,13 @@
     "explain": "Each remove shifts items left, so the loop skips every other one.",
     "difficulty": "medium",
     "send_line": "Send this to the friend deleting items inside a for loop.",
-    "source": "https://docs.python.org/3.11/reference/compound_stmts.html#the-for-statement"
+    "source": "https://docs.python.org/3.11/tutorial/controlflow.html#for-statements"
   },
   {
     "id": "objects-without-eq",
     "language": "python",
     "concept": "identity_vs_equality",
-    "code": "class Point:\n    x = 1\np, q = Point(), Point()\nprint(p == q, p.x == q.x)",
+    "code": "class Point:\n    def __init__(self, x):\n        self.x = x\np, q = Point(1), Point(1)\nprint(p == q, p.x == q.x)",
     "question": "What does this print?",
     "options": ["True True", "False False", "False True"],
     "answer_index": 2,
@@ -791,32 +544,6 @@
     "difficulty": "medium",
     "send_line": "Send this to the friend whose unit test compares two objects.",
     "source": "https://docs.python.org/3.11/reference/datamodel.html#object.__eq__"
-  },
-  {
-    "id": "plus-equals-list-vs-tuple",
-    "language": "python",
-    "concept": "identity_vs_equality",
-    "code": "a = b = [1]\nx = y = (1,)\na += [2]\nx += (2,)\nprint(a is b, x is y)",
-    "question": "What's the output?",
-    "options": ["True True", "True False", "False False", "False True"],
-    "answer_index": 1,
-    "explain": "Lists grow in place with +=. Tuples can't, so x gets a brand-new tuple.",
-    "difficulty": "medium",
-    "send_line": "Send this to the friend who thinks tuples work like lists.",
-    "source": "https://docs.python.org/3.11/reference/simple_stmts.html#augmented-assignment-statements"
-  },
-  {
-    "id": "in-eats-the-generator",
-    "language": "python",
-    "concept": "generators",
-    "code": "g = (n for n in [1, 2, 3, 4])\nprint(2 in g, list(g))",
-    "question": "What does this print?",
-    "options": ["True [3, 4]", "True [1, 2, 3, 4]", "True []"],
-    "answer_index": 0,
-    "explain": "in consumes items up to the 2. Only 3 and 4 are left.",
-    "difficulty": "medium",
-    "send_line": "Send this to the friend who reuses a generator twice.",
-    "source": "https://docs.python.org/3.11/reference/expressions.html#membership-test-operations"
   },
   {
     "id": "which-calls-ran",
@@ -880,7 +607,7 @@
     "answer_index": 2,
     "explain": "mine is empty, so it's falsy. box or [] swaps in a brand-new list.",
     "difficulty": "hard",
-    "send_line": "Send this to the friend who swears their fix worked.",
+    "send_line": "Send this to the friend who just learned the None default trick.",
     "source": "https://docs.python.org/3.11/library/stdtypes.html#truth-value-testing"
   },
   {
@@ -917,7 +644,7 @@
     "question": "What's left of the name?",
     "options": ["report", "repor", "report.", "rep"],
     "answer_index": 1,
-    "explain": "rstrip strips a set of characters, not a suffix. So report's t goes too.",
+    "explain": "rstrip strips a set of characters, so report's t goes too. Use removesuffix.",
     "difficulty": "hard",
     "send_line": "Send this to the friend renaming 400 files with a script.",
     "source": "https://docs.python.org/3.11/library/stdtypes.html#str.rstrip"
@@ -932,7 +659,7 @@
     "answer_index": 1,
     "explain": "Python's sort is stable: ties keep their original order, so Zoe stays before Ann.",
     "difficulty": "hard",
-    "send_line": "Send this to the friend who thinks ties get sorted A to Z.",
+    "send_line": "Send this to the friend building a leaderboard with ties.",
     "source": "https://docs.python.org/3.11/howto/sorting.html#sort-stability-and-complex-sorts"
   },
   {
@@ -943,7 +670,7 @@
     "question": "What does this print?",
     "options": ["{1: 2}", "{True: 2}", "{1: 0}", "{1: 0, 1.0: 1, True: 2}"],
     "answer_index": 0,
-    "explain": "1, 1.0 and True are equal, so they're one key. The last value wins.",
+    "explain": "All three keys are equal, so they merge. First key stays, last value wins.",
     "difficulty": "hard",
     "send_line": "Send this to the friend who uses floats as dict keys.",
     "source": "https://docs.python.org/3.11/library/stdtypes.html#typesmapping"
@@ -959,19 +686,6 @@
     "explain": "The first a is grabbed right away. The if reads the new a later.",
     "difficulty": "hard",
     "send_line": "Send this to the friend who thinks they've seen every Python trick.",
-    "source": "https://docs.python.org/3.11/reference/expressions.html#generator-expressions"
-  },
-  {
-    "id": "generator-append-then-rebind",
-    "language": "python",
-    "concept": "generators",
-    "code": "nums = [1, 2]\ng = (n * 10 for n in nums)\nnums.append(3)\nnums = [7]\nprint(list(g))",
-    "question": "What's the output?",
-    "options": ["[70]", "[10, 20]", "[10, 20, 30]", "[]"],
-    "answer_index": 2,
-    "explain": "g holds the original list. It sees the append but not the rebinding.",
-    "difficulty": "hard",
-    "send_line": "Send this to the friend who loves lazy evaluation a little too much.",
     "source": "https://docs.python.org/3.11/reference/expressions.html#generator-expressions"
   },
   {
@@ -1004,9 +718,9 @@
     "id": "tuple-plus-equals-list",
     "language": "python",
     "concept": "exceptions",
-    "code": "t = ([1],)\ntry:\n    t[0] += [2]\nexcept TypeError:\n    pass\nprint(t)",
+    "code": "t = ([1],)\ntry: t[0] += [2]\nexcept TypeError: pass\nprint(t)",
     "question": "What does this print?",
-    "options": ["([1],)", "([1, 2],)", "TypeError"],
+    "options": ["([1],)", "([1, 2],)"],
     "answer_index": 1,
     "explain": "+= extends the list first, then the tuple refuses the reassignment. Both happen.",
     "difficulty": "hard",
