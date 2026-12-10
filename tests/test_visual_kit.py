@@ -111,11 +111,93 @@ def test_sound_events_only_use_contract_names(tmp_path: Path) -> None:
         events = studio.sound_events(shots)
         assert events and all(sound in motion.SFX_NAMES for _at, sound in events), name
         assert [at for at, _ in events] == sorted(at for at, _ in events)
-        # Every cut is audible with today's sound renderer too.
+        # Every cut is audible with today's sound renderer too: its own sound or a whoosh.
         for shot in shots[1:]:
-            assert any(abs(at - shot.line.start) < 0.3 and sound in audible for at, sound in events), (name, shot.index)
+            assert studio.cut_covered(events, shot.line.start, audible), (name, shot.index)
     assert motion.starter_sfx("counter")[-1] == (motion.COUNTER_SECONDS, "cash")
     assert motion.starter_sfx("strike") == [(0.0, "scratch"), (motion.STAMP_AT, "stamp")]
+
+
+def test_cuts_with_their_own_sound_get_no_whoosh(tmp_path: Path) -> None:
+    audible = studio.playable_sounds()
+    whooshes = {}
+    for name, script in _scripts().items():
+        _reel, shots, _voice = studio.build_reel(_settings(tmp_path), _row(script), tmp_path / name)
+        events = studio.sound_events(shots)
+        cuts = [shot.line.start for shot in shots[1:]]
+        on_cuts = [at for at, sound in events if sound == "whoosh" and at in cuts]
+        whooshes[name] = len(on_cuts)
+        for at in on_cuts:  # a whoosh only where the cut would otherwise be silent
+            others = [(t, sound) for t, sound in events if not (t == at and sound == "whoosh")]
+            assert not studio.cut_covered(others, at, audible), (name, at)
+    assert whooshes["countdown"] == whooshes["spotlight"] == whooshes["pay_tiers"] == 0, whooshes
+    assert whooshes["chat"] <= 1 and sum(whooshes.values()) <= 6, whooshes
+
+
+def test_interrupts_keep_their_spacing(tmp_path: Path) -> None:
+    for name, script in _scripts().items():
+        reel, shots, voice = studio.build_reel(_settings(tmp_path), _row(script), tmp_path / name)
+        cuts = [shot.line.start for shot in shots[1:]]
+        marks = [mark.at for mark in reel.interrupts if mark.kind != "flip"]
+        beats = sorted(set(cuts + marks))
+        for a, b in zip(beats, beats[1:]):
+            if a in marks or b in marks:
+                assert b - a >= motion.FILL_MIN - 0.01, (name, round(a, 2), round(b, 2))
+        every = sorted(set([0.0] + cuts + [mark.at for mark in reel.interrupts] + [voice.duration]))
+        assert all(b - a <= motion.MAX_GAP + 0.01 for a, b in zip(every, every[1:])), name
+
+
+def test_frame0_starter_experiment_renders_every_value(tmp_path: Path) -> None:
+    for name, script in _scripts().items():
+        options = frame_copy.starters_for(name)
+        assert options[0] == frame_copy.FORMAT_STARTERS[name] and "slam" in options
+        for starter in options:
+            row = _row(script, extra_meta={"variant": {"frame0_starter": starter}})
+            reel, shots, _voice = studio.build_reel(_settings(tmp_path), row, tmp_path / f"{name}-{starter}")
+            assert reel.starter == starter, (name, starter)
+            _frame, check = studio.check_frame0(shots, reel.seed)
+            assert check["passed"], (name, starter, check)
+            heads = [r for r in shots[0].assets["qa_records"] if r.role == "headline"]
+            assert "…" not in " ".join(heads[0].lines), (name, starter, heads[0].lines)
+        # A value the hook cannot play (or an unknown one) renders the format's own starter.
+        for wanted in ({"counter", "strike", "react"} - set(options)) | {"explode"}:
+            row = _row(script, extra_meta={"variant": {"frame0_starter": wanted}})
+            reel, _shots, _voice = studio.build_reel(_settings(tmp_path), row, tmp_path / f"{name}-x")
+            assert reel.starter == options[0], (name, wanted)
+    chat = _scripts()["chat"]
+    row = _row(chat, lines=chat.lines[:2], extra_meta={"variant": {"frame0_starter": "slam"}})
+    meta = studio.render_studio(_settings(tmp_path), row, tmp_path / "chat-slam").metadata
+    assert meta["frame0_starter"] == "slam" and meta["frame0_check"]["passed"]
+
+
+def test_slammed_headline_keeps_clear_of_the_proof(tmp_path: Path) -> None:
+    scripts = _scripts()
+    for name in ("countdown", "pay_tiers", "hack", "redline", "chat", "job_alert"):
+        row = _row(scripts[name], extra_meta={"variant": {"frame0_starter": "slam"}})
+        reel, shots, _voice = studio.build_reel(_settings(tmp_path), row, tmp_path / name)
+        for step in range(12):
+            with frame_qa.recording() as recorder:
+                studio.compose(shots, 0, step * 0.025, reel.seed)
+            head = max(r.box[3] for r in recorder.records if r.role == "headline")
+            proof = min(r.box[1] for r in recorder.records if r.role == "proof")
+            assert proof - head >= studio.SLAM_GAP - 1, (name, step, proof - head)
+
+
+def test_long_hook_text_is_fitted_not_clipped(tmp_path: Path) -> None:
+    scripts = _scripts()
+    hack, chat = scripts["hack"], scripts["chat"]
+    long_link = [dict(scene, after=scene["before"] + "&" + "x" * 400) for scene in hack.scenes]
+    long_question = [dict(scene, question="Tell me about a time you had to deal with a really difficult teammate "
+                                          "who would not cooperate on anything at all and how you handled it?")
+                     for scene in chat.scenes]
+    for name, script, scenes in (("hack", hack, long_link), ("chat", chat, long_question)):
+        reel, shots, _voice = studio.build_reel(_settings(tmp_path), _row(script, scenes), tmp_path / name)
+        _frame, check = studio.check_frame0(shots, reel.seed)
+        assert check["passed"], (name, check)
+    chip, _size = studio._trick_chip("&" + "x" * 400)
+    assert chip.width <= studio.TRICK_WIDTH + 60 and chip.height < 160
+    link, _cursor = studio._url_block("x" * 900, [(0, 900)], 690, size=34)
+    assert link.height <= studio.URL_LINES * 60
 
 
 def test_short_render_writes_cover_and_frame0_metadata(tmp_path: Path) -> None:
@@ -143,6 +225,60 @@ def test_end_card_only_on_job_alerts_and_send_line_banner(tmp_path: Path) -> Non
     assert studio.end_card_seconds(shots[-1]) <= studio.END_CARD_MAX
     # Captions never repeat the headline on the hook shot.
     assert not studio.wants_captions(shots[0])
+
+
+def test_send_banner_stays_in_the_safe_zone_and_clear_of_the_pill(tmp_path: Path) -> None:
+    for world in ("classic", "alert", "paper", "phone"):
+        tile = studio._banner_tile(world, "Send this to the one friend who is still looking for a summer internship.")
+        assert tile.width <= 2 * (940 - studio.CX), world
+        assert studio.BANNER_Y + tile.height / 2 <= 1500, world
+    alert = _scripts()["job_alert"]
+    _reel, shots, voice = studio.build_reel(_settings(tmp_path), _row(alert), tmp_path / "a")
+    with frame_qa.recording() as recorder:
+        studio.compose(shots, len(shots) - 1, voice.duration - 0.05, 0)
+    banner = [r.box for r in recorder.records if r.role == "banner"]
+    pills = [r.box for r in recorder.records if r.role == "label"]
+    assert banner and pills
+    assert 60 <= banner[0][0] and banner[0][2] <= 940
+    assert banner[0][1] - max(box[3] for box in pills) >= 24
+
+
+def test_spotlight_ends_on_its_strongest_number(tmp_path: Path) -> None:
+    scripts = _scripts()
+    _reel, shots, _voice = studio.build_reel(_settings(tmp_path), _row(scripts["spotlight"]), tmp_path / "s")
+    assert studio.payoff_source(shots[-1]) is shots[0]
+    _reel, shots, _voice = studio.build_reel(_settings(tmp_path), _row(scripts["redline"]), tmp_path / "r")
+    assert studio.payoff_source(shots[-1]) is shots[-2]
+
+
+def test_tip_formats_take_frame0_copy_from_the_library_item() -> None:
+    from app.writing.libraries import CHATS, HACKS, REDLINES
+
+    rng = random.Random(3)
+    for name, library, build in (("redline", REDLINES, formats.redline), ("chat", CHATS, formats.chat),
+                                 ("hack", HACKS, formats.hack)):
+        heads, covers = [], []
+        for index, item in enumerate(library):
+            first = build(index, rng).scenes[0]
+            assert first["headline"] == item["headline"] and first["cover_text"] == item["cover_text"]
+            assert 2 <= len(item["headline"].split()) <= 6 and len(item["cover_text"].split()) <= 4
+            starters = frame_copy.starters_for(name)
+            for starter in starters:  # renders whole, at 120 px or more, in two lines at most
+                _tile, _ink, size, lines, _c, _p = studio.headline_art(frame_copy.FORMAT_WORLDS[name], item["headline"], starter)
+                assert size >= 120 and len(lines) <= 2 and "…" not in " ".join(lines), (name, index, starter, lines)
+            _tile, _ink, size, lines, _c, _p = studio.headline_art(frame_copy.FORMAT_WORLDS[name], item["cover_text"], "", True)
+            assert size >= 120 and "…" not in " ".join(lines), (name, index, lines)
+            if name == "chat":  # the cover keeps the question bubble, so its words never repeat it
+                assert item["cover_text"].lower().rstrip("?") not in item["question"].lower()
+            heads.append(item["headline"])
+            covers.append(item["cover_text"])
+        assert len(set(heads)) == len(heads) and len(set(covers)) == len(covers), name
+    # Grown items without their own copy fall back to their data, never to the question.
+    grown = {"hook": "Fix this one.", "weak": "Worked on the backend.", "strong": "Cut API latency 40%.", "why": "Numbers."}
+    assert formats.redline(0, rng, item=grown, key="g1").scenes[0]["headline"] == "'Worked on'?"
+    asked = {"hook": "Answer this.", "question": "What's your biggest weakness?", "bad": "None.", "good": "x", "why": "y"}
+    first = formats.chat(0, rng, item=asked, key="g2").scenes[0]
+    assert first["headline"] == "'Biggest weakness?'" and "weakness" not in first["cover_text"].lower()
 
 
 def test_loop_returns_to_the_frame0_composition(tmp_path: Path) -> None:
@@ -308,3 +444,38 @@ def test_stand_in_sounds_until_the_renderer_plays_a_name(monkeypatch) -> None:
     assert [name for _at, name in studio.stand_ins([(0.0, "typing")])] == ["click"] * 10
     monkeypatch.setattr(sfx, "SOUNDS", {**sfx.SOUNDS, "ding": sfx.pop})
     assert studio.stand_ins([(1.0, "ding")]) == []
+
+
+def test_studio_fonts_stay_out_of_the_card_renderers_folder() -> None:
+    from app.media import image_scene_builder, worlds
+
+    repo = Path(__file__).resolve().parents[1]
+    settings = Settings(assets_dir=repo / "assets")
+    assert Path(image_scene_builder._font(settings, 60).path).name == "Montserrat-Variable.ttf"
+    assert Path(worlds.face("anton", 100).path).name == "Anton-Regular.ttf"
+    for family in ("inter", "newsreader"):
+        assert Path(worlds.face(family, 100, 700).path).parent == worlds.FONT_DIR
+
+
+def test_legacy_paths_draw_the_settings_handle_only(tmp_path: Path, monkeypatch) -> None:
+    from PIL import ImageDraw
+
+    from app.media import reel_renderer
+
+    assert reel_renderer._brand_handle(Settings(brand_handle="")) == ""
+    assert reel_renderer._brand_handle(Settings(brand_handle="careerstacked")) == "@careerstacked"
+    drawn: list[str] = []
+    original = ImageDraw.ImageDraw.text
+
+    def spy(self, xy, text, *args, **kwargs):
+        drawn.append(str(text))
+        return original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", spy)
+    jobs = [{"kind": "job", "company": name, "role": "Software Engineer Intern", "location": "New York, NY",
+             "pay": "$45-$55/hr", "url": "https://example.com/j"} for name in ("Stripe", "Figma")]
+    row = {"id": 5, "category": "jobs_roundup", "full_script": "2 tech internships open right now.\nSave this.",
+           "metadata_json": json.dumps({"scenes": [{"kind": "roundup_cover", "roles": "internships",
+                                                    "companies": ["Stripe", "Figma"]}] + jobs})}
+    reel_renderer.render_carousel(_settings(tmp_path, brand_handle=""), row, tmp_path / "carousel")
+    assert drawn and not any("@" in text for text in drawn)
