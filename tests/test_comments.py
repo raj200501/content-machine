@@ -287,6 +287,10 @@ def test_spam_is_skipped_and_hidden_only_when_enabled(tmp_path) -> None:
         ("1", True), ("it's a.", False), ("Error", False), ("(C)", False), ("I think C because of aliasing", False),
         ("0", False), ("A lot of people miss this", None), ("C++ is the answer", None), ("Not B", None),
         ("A or B?", None), ("Great video", None),
+        # A negated pick, or an option's number inside other words, is never a verdict.
+        ("not 1", None), ("1 is wrong", None), ("it's not 1", None), ("definitely not Error", None),
+        ("Day 1 of learning Python", None), ("1 question: why?", None), ("100%", None), ("Is it B?", None),
+        ("B or C?", None),
     ],
 )
 def test_quiz_answers_are_judged_only_when_clear(text, verdict) -> None:
@@ -295,11 +299,53 @@ def test_quiz_answers_are_judged_only_when_clear(text, verdict) -> None:
 
 @pytest.mark.parametrize(
     ("text", "verdict"),
-    [("$60/hr", True), ("I say 62", True), ("$61.90/hr", True), ("maybe 40", False), ("70k", False),
+    [("$60/hr", True), ("I say 62", True), ("$61.90/hr", True), ("maybe 40", False),
+     ("70k", None), ("$128k a year", None),  # a yearly figure against an hourly answer: no verdict
      ("I applied to 200 jobs", None)],
 )
 def test_pay_guesses_are_judged_by_number(text, verdict) -> None:
     assert comments.judge(text, {"key": "B", "text": "$61.90/hr", "explain": "From the posting."}) is verdict
+
+
+@pytest.mark.parametrize(("text", "verdict"), [("$130k", True), ("$100k", False), ("130", None), ("62/hr", None)])
+def test_a_yearly_guess_is_judged_only_in_the_answers_unit(text, verdict) -> None:
+    assert comments.judge(text, {"key": "", "text": "$128k", "explain": "From the posting."}) is verdict
+
+
+@pytest.mark.parametrize(
+    ("text", "verdict"),
+    [("57", False), ("$57", False), ("$57/hr", False), ("62", True), ("$62/hr", True), ("C", True),
+     ("60", None), ("not 62", None)],  # near an option is not that option
+)
+def test_poll_guesses_name_an_option_exactly(text, verdict) -> None:
+    answer = {"key": "C", "text": "$62/hr", "explain": "From the posting."}
+    assert comments.judge(text, answer, ["$48/hr", "$57/hr", "$62/hr", "$80/hr"]) is verdict
+
+
+@pytest.mark.parametrize(
+    ("text", "truth", "verdict"),
+    [("TypeError", "TypeError", True), ("TypeErorr", "TypeError", True), ("The answer is TypeError", "TypeError", True),
+     ("no TypeError, it just prints 12", "TypeError", None), ("TypeError is wrong", "TypeError", None),
+     ("Not O(n log n), it's O(n)", "O(n log n)", None), ("Everyone says TypeError but it's 12", "TypeError", None),
+     ("TypeError or SyntaxError?", "TypeError", None)],
+)
+def test_free_text_answers_are_judged_only_when_they_lead_with_the_answer(text, truth, verdict) -> None:
+    assert comments.judge(text, {"key": "", "text": truth}) is verdict
+
+
+def test_negated_or_unclear_answers_get_no_verdict_in_public(tmp_path) -> None:
+    settings = _settings(tmp_path)
+    db = _db(settings)
+    _post(db, "m1", hours_ago=2, metadata=QUIZ)
+    graph = FakeGraph()
+    for index, text in enumerate(["1 is wrong", "it's not 1", "definitely not Error", "100%", "Day 1 of learning Python"]):
+        graph.add("m1", text, user=f"fan{index}", minutes_ago=50 - index)
+
+    stats = _run(db, settings, graph)
+
+    verdicts = comments.CORRECT + comments.WRONG
+    assert stats["judged"] == 0
+    assert not any(call[2]["message"].startswith(verdicts) for call in graph.posted("/replies"))
 
 
 def test_quiz_replies_say_right_or_wrong_with_the_reason(tmp_path) -> None:

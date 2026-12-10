@@ -220,24 +220,34 @@ def _pick(options: tuple[str, ...], seed: str) -> str:
 
 # --- Quiz judging -------------------------------------------------------------------------
 
+LEAD = (r"(?:option|(?:the\s+|my\s+)?answer(?:\s+is)?|it'?s|it\s+is|i\s+think(?:\s+it'?s)?|i'?d\s+say|"
+        r"i\s+say|going\s+with|i\s+pick|i\s+choose|definitely|def|has\s+to\s+be|gotta\s+be|must\s+be|"
+        r"my\s+guess(?:\s+is)?|i\s+guess)")
+# What may follow a picked answer: the end, a separator or a reason ("B because ...", "1, since ...").
+AFTER = r"(?=[^\w+#]*$|\s*[-:).,!]|\s+(?:because|since|cuz|bc|for\s+sure|obviously|is\s+(?:correct|right|the\s+answer))\b)"
 LETTER_ONLY = re.compile(r"^[^\w+#]*\(?([a-d])\)?[^\w+#]*$", re.I)
 LETTER_FIRST = re.compile(
     r"^\W*\(?([a-d])\)?\s*(?:[-:).,!]|\s(?:because|since|cuz|bc|for sure|obviously|is (?:correct|right|the answer))\b)",
     re.I,
 )
-LETTER_PHRASE = re.compile(
-    r"\b(?:option|answer(?:\s+is)?|it'?s|it\s+is|i\s+think(?:\s+it'?s)?|i'?d\s+say|i\s+say|going\s+with|i\s+pick|"
-    r"i\s+choose|definitely|def|has\s+to\s+be|gotta\s+be|must\s+be)\s*:?\s*\(?([a-d])\)?"
-    r"(?=[^\w+#]*$|\s*[-:).,!]|\s+(?:because|since|cuz|bc|for\s+sure|obviously)\b)",
+LETTER_PHRASE = re.compile(rf"\b{LEAD}\s*:?\s*\(?([a-d])\)?{AFTER}", re.I)
+NEGATION = re.compile(
+    r"\b(?:not|no|nah|nope|never|wrong|incorrect|isn'?t|aren'?t|wasn'?t|ain'?t|don'?t|doesn'?t|didn'?t|can'?t|"
+    r"cannot|won'?t|couldn'?t|shouldn'?t)\b",
     re.I,
 )
-NEGATION = re.compile(r"\b(?:not|no|never|wrong|isn'?t|aren'?t)\b", re.I)
-GUESS = re.compile(
-    r"^\W*(?:(?:i'?d say|i say|my guess(?: is)?|guess|i think(?: it'?s)?|maybe|probably|prob|around|about|like)\W*)?"
-    r"(\$?\s?\d[\d,]*(?:\.\d+)?\s?k?)\s*"
-    r"(?:/\s?(?:hr|hour|h|yr|year)|an hour|per hour|hourly|a year|per year)?[^\w]*$",
+# Right after the answer: "1 is wrong", "B, no", "1 isn't it".
+NEGATED_AFTER = re.compile(
+    r"\W*(?:(?:is|it'?s|that'?s|would\s+be|was)\s+(?:definitely\s+|totally\s+|so\s+)?)?"
+    r"(?:not|no|nah|nope|never|wrong|incorrect|isn'?t|wasn'?t|ain'?t)\b",
     re.I,
 )
+GUESS_LEAD = (r"(?:i'?d\s+say|i\s+say|my\s+guess(?:\s+is)?|guess|i\s+think(?:\s+it'?s)?|maybe|probably|prob|around|"
+              r"about|like|it'?s|easily|at\s+least|roughly|they\s+(?:make|get|earn|pay)|interns?\s+(?:make|get|earn))")
+PAY_UNIT = (r"(?:/\s?(?:hr|hour|h|wk|week|mo|month|yr|year)|(?:an?|per)\s+(?:hour|week|month|year)|"
+            r"hourly|weekly|monthly|yearly|annually)")
+# A bare number guess ("62", "$60/hr", "I'd say they make 55"); never a percentage ("100%").
+GUESS = re.compile(rf"^\W*(?:{GUESS_LEAD}\W*){{0,3}}(\$?\s?\d[\d,]*(?:\.\d+)?\s?k?)\s*{PAY_UNIT}?[^\w%]*$", re.I)
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?\s?k?", re.I)
 
 
@@ -253,21 +263,76 @@ def _number(text: str) -> float | None:
         return None
 
 
+def _unit(text: str) -> str:
+    """hour, week, month or year when the text says so ("$62/hr", "128k", "a year"), else ""."""
+
+    low = str(text or "").lower()
+    for unit, pattern in (("hour", r"/\s?h(?:r|our)?\b|\bhour"), ("week", r"/\s?w(?:k|eek)\b|\bweek"),
+                          ("month", r"/\s?mo(?:nth)?\b|\bmonth"), ("year", r"/\s?y(?:r|ear)\b|\byear|annual|\d\s?k\b")):
+        if re.search(pattern, low):
+            return unit
+    return ""
+
+
 def _norm(text: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9$.%/]+", " ", str(text or "").lower()).split()).strip(" .")
+
+
+def _negated(text: str, start: int, end: int) -> bool:
+    """A negator before the answer, or right after it: "not 1", "it's not B", "1 is wrong"."""
+
+    return bool(NEGATION.search(text[:start]) or NEGATED_AFTER.match(text[end:]))
 
 
 def _picked_letter(text: str, letters: str) -> str | None:
     """The option letter a comment clearly picks ("B", "it's b", "option C!"), else None."""
 
-    found = set()
+    found: dict[str, list[tuple[int, int]]] = {}
     for pattern in (LETTER_ONLY, LETTER_FIRST, LETTER_PHRASE):
-        found |= {match.group(1).upper() for match in pattern.finditer(text)}
-    if not found and len(text.split()) <= 2 and not NEGATION.search(text):
+        for match in pattern.finditer(text):
+            found.setdefault(match.group(1).upper(), []).append(match.span(1))
+    if not found and len(text.split()) <= 2:
         # "B tbh", "Definitely C": a capital letter on its own ("A" is too often a word).
-        found = {match.group(1) for match in re.finditer(r"(?<![\w+#])([B-D])(?![\w+#])", text)}
-    found &= set(letters)
-    return found.pop() if len(found) == 1 else None
+        for match in re.finditer(r"(?<![\w+#])([B-D])(?![\w+#])", text):
+            found.setdefault(match.group(1), []).append(match.span(1))
+    picks = {letter: spans for letter, spans in found.items() if letter in letters}
+    if len(picks) != 1:
+        return None
+    letter, spans = picks.popitem()
+    return None if any(_negated(text, *span) for span in spans) else letter
+
+
+def _says(text: str, option: str) -> tuple[int, int] | None:
+    """Where a comment gives ``option`` as its answer: the whole comment, or the option first
+    (after "I think", "definitely", ...) followed by the end, a separator or a reason."""
+
+    option = " ".join(str(option or "").split())
+    if not option:
+        return None
+    if _norm(text) and _norm(text) == _norm(option):
+        return 0, len(text)
+    match = re.match(rf"\W*(?:{LEAD}\s*:?\s*)?({re.escape(option)}){AFTER}", text, re.I)
+    return match.span(1) if match else None
+
+
+def _picked_option(text: str, options: list[str]) -> str | None:
+    """The poll option a comment names ("1", "Error because ...", "$57"), as its letter, else None."""
+
+    named = {}
+    for index, option in enumerate(options[:4]):
+        span = _says(text, option)
+        if span:
+            named["ABCD"[index]] = span
+    guess = GUESS.match(text)
+    if not named and guess:
+        # A bare number names the option with exactly that number ("57" -> "$57/hr"), never the nearest.
+        value = _number(guess.group(1))
+        named = {"ABCD"[index]: guess.span(1) for index, option in enumerate(options[:4])
+                 if value is not None and _number(option) == value}
+    if len(named) != 1:
+        return None
+    letter, span = named.popitem()
+    return None if _negated(text, *span) else letter
 
 
 def judge(text: str, answer: dict, options: list[str] | None = None) -> bool | None:
@@ -275,7 +340,9 @@ def judge(text: str, answer: dict, options: list[str] | None = None) -> bool | N
 
     ``answer`` is the script's ``{"key": "B", "text": ..., "explain": ...}``; ``options`` are
     the poll options (A, B, C, ... in order) when the post has a poll. Precision beats recall:
-    telling someone who was right that they were wrong is worse than a generic reply.
+    telling someone who was right that they were wrong (or the reverse) is worse than a generic
+    reply. So a negated pick ("not 1", "1 is wrong") is never judged, an option counts only when
+    the comment is essentially that option, and a number is judged only in the answer's unit.
     """
 
     text = " ".join(str(text or "").split())
@@ -283,26 +350,28 @@ def judge(text: str, answer: dict, options: list[str] | None = None) -> bool | N
     truth = str(answer.get("text") or "").strip()
     if not text or not (key or truth):
         return None
-    letters = "ABCD"[: len(options)] if options else "ABCD"
-    letter = _picked_letter(text, letters)
-    if letter is None and options:
-        said = _norm(text)
-        named = [index for index, option in enumerate(options) if _norm(option) and _norm(option) == said]
-        if not named and len(text.split()) <= 6:
-            named = [index for index, option in enumerate(options)
-                     if _norm(option) and re.search(rf"(?<![\w$.]){re.escape(_norm(option))}(?![\w$])", said)]
-        if len(named) == 1:
-            letter = "ABCD"[named[0]]
+    if options:
+        key = key or next(("ABCD"[index] for index, option in enumerate(options[:4]) if _norm(option) == _norm(truth)), "")
+        letter = _picked_letter(text, "ABCD"[: len(options)]) or _picked_option(text, options)
+        return None if letter is None or not key else letter == key
+    letter = _picked_letter(text, "ABCD")
     if letter is not None and key:
         return letter == key
     said, wanted = _norm(text), _norm(truth)
-    if len(wanted) >= 3 and (re.search(rf"(?<![\w$.]){re.escape(wanted)}(?![\w$])", said)
-                             or (len(said) >= 4 and difflib.SequenceMatcher(None, said, wanted).ratio() >= 0.85)):
-        return True
-    guess, real = (_number(text) if GUESS.match(text) else None), _number(truth)
-    if guess is not None and real is not None:
-        return abs(guess - real) <= 0.10 * abs(real) if real else guess == real
-    return None
+    if len(wanted) >= 3:
+        span = _says(text, truth)
+        if span is not None:
+            return None if _negated(text, *span) else True
+        if len(said) >= 4 and not NEGATION.search(text) and difflib.SequenceMatcher(None, said, wanted).ratio() >= 0.85:
+            return True  # a typo of the answer ("TypeErorr")
+    guess, real = GUESS.match(text), _number(truth)
+    value = _number(guess.group(1)) if guess else None
+    if value is None or real is None:
+        return None
+    units = (_unit(text), _unit(truth))
+    if (all(units) and units[0] != units[1]) or (value >= 1000) != (real >= 1000):
+        return None  # a yearly figure against an hourly answer ("70k" for $61.90/hr), or the reverse
+    return abs(value - real) <= 0.10 * abs(real) if real else value == real
 
 
 def classify(text: str, *, in_thread: bool = False, to_us: bool = False,
