@@ -249,57 +249,6 @@
     "audio_mood": "tense"
   },
   {
-    "id": "oa-proctored-webcam",
-    "topic": "oa",
-    "first_frame_text": "POV: the OA is watching your face",
-    "phone_ui": {
-      "type": "notification",
-      "title": "Proctoring is on",
-      "body": "Your webcam and screen are recorded for this test"
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "Don't look up to think.",
-        "expression": "sweating",
-        "screen": "REC"
-      },
-      {
-        "speaker": "mascot",
-        "text": "Is blinking allowed? Am I blinking too much?",
-        "expression": "shocked",
-        "screen": ""
-      },
-      {
-        "speaker": "narrator",
-        "text": "You're fine. Set up the room before you start.",
-        "expression": "happy",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "Before a proctored OA:",
-      "lines": [
-        "Read the rules: notes? scratch paper?",
-        "Close every other app and tab",
-        "Quiet room, charger plugged in",
-        "Tell roommates not to walk in"
-      ]
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Do proctored OAs stress you out?",
-      "options": [
-        "Yes, a lot",
-        "A little",
-        "Not really",
-        "Never had one"
-      ]
-    },
-    "send_line": "Send this to the friend who mutters to themselves during every OA.",
-    "audio_mood": "tense"
-  },
-  {
     "id": "leetcode-easy-for-two-hours",
     "topic": "leetcode",
     "first_frame_text": "POV: the 'Easy' tag lied to you",
@@ -385,7 +334,7 @@
         "Read the top solution",
         "Write its trick in one sentence",
         "Label the pattern: two pointers...",
-        "Redo it next week without notes"
+        "Find 1 more problem with that trick"
       ]
     },
     "engagement": {
@@ -449,7 +398,7 @@
   {
     "id": "leetcode-hash-map-for-everything",
     "topic": "leetcode",
-    "first_frame_text": "POV: you don't know, so: hash map",
+    "first_frame_text": "POV: when in doubt, hash map",
     "phone_ui": {
       "type": "notes",
       "title": "Interview scratchpad",
@@ -671,61 +620,16 @@
       ]
     },
     "engagement": {
-      "type": "comment_prompt",
-      "prompt": "What's the result line of your best interview story?"
+      "type": "poll",
+      "question": "How do your interview stories end?",
+      "options": [
+        "With a number",
+        "With what I learned",
+        "'And yeah.'",
+        "No stories yet"
+      ]
     },
     "send_line": "Send this to the friend whose interview stories end with 'and yeah.'",
-    "audio_mood": "upbeat"
-  },
-  {
-    "id": "behavioral-which-failure",
-    "topic": "behavioral",
-    "first_frame_text": "POV: 'tell me about a time you failed'",
-    "phone_ui": {
-      "type": "notification",
-      "title": "Behavioral round",
-      "body": "Question 3 of 5"
-    },
-    "lines": [
-      {
-        "speaker": "mascot",
-        "text": "Which one? I have options.",
-        "expression": "smug",
-        "screen": ""
-      },
-      {
-        "speaker": "interviewer",
-        "text": "Just one, please.",
-        "expression": "side_eye",
-        "screen": ""
-      },
-      {
-        "speaker": "narrator",
-        "text": "Pick one you fixed. Not your worst one.",
-        "expression": "thinking",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "Pick a failure that helps you:",
-      "lines": [
-        "A deadline you missed, then saved",
-        "A bug you shipped, then fixed",
-        "A plan that flopped, and what changed",
-        "Skip: ethics slips, 'I work too hard'"
-      ]
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Do you have a failure story ready to go?",
-      "options": [
-        "Ready",
-        "Too many to pick",
-        "Not one",
-        "Working on it"
-      ]
-    },
-    "send_line": "Send this to the friend whose failure story is 'I care too much.'",
     "audio_mood": "upbeat"
   },
   {
@@ -772,56 +676,12 @@
       "options": [
         "Under a month",
         "1 to 3 months",
-        "6+ months",
+        "3+ months",
         "It's still there"
       ]
     },
     "send_line": "Send this to the friend who checks the portal every morning.",
     "audio_mood": "chill"
-  },
-  {
-    "id": "ghosting-two-fridays-later",
-    "topic": "ghosting",
-    "first_frame_text": "POV: final round went great. Then...",
-    "phone_ui": {
-      "type": "email",
-      "title": "Re: Final round",
-      "body": "Thanks so much! We'll get back to you by Friday."
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "Two Fridays later. Nothing.",
-        "expression": "neutral",
-        "screen": "Friday #2"
-      },
-      {
-        "speaker": "mascot",
-        "text": "Maybe the email is stuck in their drafts.",
-        "expression": "side_eye",
-        "screen": ""
-      },
-      {
-        "speaker": "narrator",
-        "text": "One polite follow-up. Then keep moving.",
-        "expression": "thinking",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "The follow-up, word for word:",
-      "lines": [
-        "'Hi [name], thanks again for the",
-        "final round! Is there an update on",
-        "timing? I'm still really excited.'"
-      ]
-    },
-    "engagement": {
-      "type": "comment_prompt",
-      "prompt": "What's the longest you've waited to hear back after a final round?"
-    },
-    "send_line": "Send this to the friend still waiting on 'by Friday' from last month.",
-    "audio_mood": "emotional"
   },
   {
     "id": "ghosting-refresh-refresh-refresh",
@@ -1000,9 +860,9 @@
     "payoff": {
       "title": "Instant no? Recheck the form:",
       "lines": [
-        "Grad date matches the role?",
+        "Grad year typed correctly?",
         "Location or relocation answered?",
-        "Work authorization answered right?",
+        "Work authorization answered accurately?",
         "Required fields actually filled in?"
       ]
     },
@@ -1018,101 +878,6 @@
     },
     "send_line": "Send this to the friend who got rejected before breakfast.",
     "audio_mood": "chill"
-  },
-  {
-    "id": "rejection-needs-more-experience",
-    "topic": "rejection",
-    "first_frame_text": "POV: the intern role wants experience",
-    "phone_ui": {
-      "type": "email",
-      "title": "Your internship application",
-      "body": "We chose a candidate with more relevant experience."
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "Four rounds. Then 'more experience.'",
-        "expression": "shocked",
-        "screen": "Round 4 of 4"
-      },
-      {
-        "speaker": "mascot",
-        "text": "For an internship. Where do I get experience? An internship?",
-        "expression": "crying",
-        "screen": ""
-      },
-      {
-        "speaker": "narrator",
-        "text": "Ask one question back. It's free.",
-        "expression": "thinking",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "Ask for feedback in one line:",
-      "lines": [
-        "'Thanks for the update! Is there",
-        "one thing I could strengthen",
-        "before I apply next cycle?'"
-      ]
-    },
-    "engagement": {
-      "type": "comment_prompt",
-      "prompt": "What's the most confusing rejection reason you've gotten?"
-    },
-    "send_line": "Send this to the friend who needs experience to get experience.",
-    "audio_mood": "emotional"
-  },
-  {
-    "id": "rejection-forgot-you-applied",
-    "topic": "rejection",
-    "first_frame_text": "POV: rejected from a job you forgot",
-    "phone_ui": {
-      "type": "email",
-      "title": "Thank you for applying",
-      "body": "We've decided not to move forward with your application."
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "Never heard of them. Rejected.",
-        "expression": "neutral",
-        "screen": ""
-      },
-      {
-        "speaker": "mascot",
-        "text": "I applied there? When? Why?",
-        "expression": "thinking",
-        "screen": "Applied: 4 months ago"
-      },
-      {
-        "speaker": "narrator",
-        "text": "If you can't remember it, you can't prep for it.",
-        "expression": "side_eye",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "Track every application:",
-      "lines": [
-        "Company · role · date applied",
-        "Link + a saved copy of the posting",
-        "Status · next step · contact",
-        "Save postings before they close"
-      ]
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "How do you track your applications?",
-      "options": [
-        "Spreadsheet",
-        "In my head",
-        "Searching my email",
-        "I don't"
-      ]
-    },
-    "send_line": "Send this to the friend applying to 40 jobs a night, no tracker.",
-    "audio_mood": "upbeat"
   },
   {
     "id": "rejection-we-were-so-impressed",
@@ -1154,9 +919,9 @@
     },
     "engagement": {
       "type": "comment_prompt",
-      "prompt": "What's the nicest-sounding rejection you've ever gotten?"
+      "prompt": "What's one interview question you'd answer differently now?"
     },
-    "send_line": "Send this to the friend everyone's 'so impressed' by but won't hire.",
+    "send_line": "Send this to the friend who keeps getting 'so impressed' rejections.",
     "audio_mood": "chill"
   },
   {
@@ -1324,7 +1089,7 @@
         "speaker": "narrator",
         "text": "You're not first. Not even close.",
         "expression": "shocked",
-        "screen": "Avg: 273 applicants per tech posting"
+        "screen": "273 apps per tech internship (Handshake)"
       },
       {
         "speaker": "mascot",
@@ -1361,7 +1126,7 @@
     "send_line": "Send this to the friend who cold-applies and wonders why it's quiet.",
     "audio_mood": "tense",
     "verification": "documented",
-    "source": "https://joinhandshake.com/themes/handshake/dist/assets/downloads/network-trends/Handshake-Internships-Index-2025.pdf (Handshake Internships Index 2025: technology internships averaged 273 applications per posting, up 69% year over year; also reported by educations.com)"
+    "source": "https://joinhandshake.com/themes/handshake/dist/assets/downloads/network-trends/Handshake-Internships-Index-2025.pdf (Appendix A, p. 29: Technology, average applications per internship on Handshake, Feb 2024 to Jan 2025: 273, up from 161)"
   },
   {
     "id": "imposter-zero-percent-of-the-codebase",
@@ -1504,51 +1269,6 @@
     "audio_mood": "chill"
   },
   {
-    "id": "imposter-standup-acronyms",
-    "topic": "imposter",
-    "first_frame_text": "POV: standup is all acronyms",
-    "phone_ui": {
-      "type": "notes",
-      "title": "Words to look up",
-      "body": "SLA, P0, RFC, LGTM, blast radius, 'the monolith'"
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "I nodded. I knew none of it.",
-        "expression": "neutral",
-        "screen": ""
-      },
-      {
-        "speaker": "mascot",
-        "text": "What's a P zero? Is that bad? It sounds bad.",
-        "expression": "sweating",
-        "screen": "P0 = drop everything"
-      },
-      {
-        "speaker": "narrator",
-        "text": "Write them down. Look up three a day.",
-        "expression": "thinking",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "Build your own glossary:",
-      "lines": [
-        "Note every term you don't know",
-        "Look up 3 a day, ask about the rest",
-        "Keep it in one doc you can search",
-        "Hand it to the next intern"
-      ]
-    },
-    "engagement": {
-      "type": "comment_prompt",
-      "prompt": "What's the first work acronym that confused you?"
-    },
-    "send_line": "Send this to the new intern who nodded through all of standup.",
-    "audio_mood": "chill"
-  },
-  {
     "id": "career-fair-hour-in-line-apply-online",
     "topic": "career_fair",
     "first_frame_text": "POV: you waited in line for an hour",
@@ -1598,51 +1318,6 @@
     },
     "send_line": "Send this to the friend standing in a career fair line right now.",
     "audio_mood": "chill"
-  },
-  {
-    "id": "career-fair-swag-no-contacts",
-    "topic": "career_fair",
-    "first_frame_text": "POV: 14 free pens and zero leads",
-    "phone_ui": {
-      "type": "notes",
-      "title": "Career fair haul",
-      "body": "3 tote bags · 9 bottles · 14 pens · 0 contacts"
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "Zero interviews. Nine tote bags.",
-        "expression": "smug",
-        "screen": "Contacts: 0"
-      },
-      {
-        "speaker": "mascot",
-        "text": "The pens were really good, though.",
-        "expression": "happy",
-        "screen": ""
-      },
-      {
-        "speaker": "narrator",
-        "text": "Next time, go for five booths, not fifty.",
-        "expression": "thinking",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "A career fair plan that gets replies:",
-      "lines": [
-        "Pick 5 booths, research each one",
-        "Ask 1 question you can't look up",
-        "Jot notes right after each booth",
-        "Swag is a bonus, not the goal"
-      ]
-    },
-    "engagement": {
-      "type": "comment_prompt",
-      "prompt": "What's the best career fair swag you've ever gotten?"
-    },
-    "send_line": "Send this to the friend who goes to career fairs for the free pens.",
-    "audio_mood": "upbeat"
   },
   {
     "id": "career-fair-pitch-minute-four",
@@ -1882,52 +1557,8 @@
       "type": "comment_prompt",
       "prompt": "How many applications have you sent this season?"
     },
-    "send_line": "Send this to the friend who applied to 200 places and remembers 12.",
+    "send_line": "Send this to the friend who applied to 200 places and tracked none.",
     "audio_mood": "upbeat"
-  },
-  {
-    "id": "recruiter-said-your-name-wrong",
-    "topic": "recruiter_call",
-    "first_frame_text": "POV: they said your name wrong. Twice.",
-    "phone_ui": {
-      "type": "notification",
-      "title": "Call in progress",
-      "body": "Recruiter screen · 02:14"
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "Wrong name, twice. Didn't correct them.",
-        "expression": "side_eye",
-        "screen": ""
-      },
-      {
-        "speaker": "mascot",
-        "text": "I guess that's my name now.",
-        "expression": "neutral",
-        "screen": ""
-      },
-      {
-        "speaker": "narrator",
-        "text": "Fix it once, early, kindly. It only gets harder.",
-        "expression": "thinking",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "Say it once, early:",
-      "lines": [
-        "'Quick note, it's pronounced ___!'",
-        "Add it to your email signature",
-        "Put it in your video call name"
-      ]
-    },
-    "engagement": {
-      "type": "comment_prompt",
-      "prompt": "What's the wildest version of your name you've answered to?"
-    },
-    "send_line": "Send this to the friend who answers to three versions of their name.",
-    "audio_mood": "chill"
   },
   {
     "id": "recruiter-moving-fast-three-weeks",
@@ -2072,103 +1703,8 @@
       "type": "comment_prompt",
       "prompt": "What's your worst live demo moment?"
     },
-    "send_line": "Send this to the intern presenting their project on Friday.",
+    "send_line": "Send this to the intern whose demo only works on their laptop.",
     "audio_mood": "tense"
-  },
-  {
-    "id": "return-offer-expires-in-two-weeks",
-    "topic": "return_offer",
-    "first_frame_text": "POV: return offer expires in 2 weeks",
-    "phone_ui": {
-      "type": "email",
-      "title": "Your return offer",
-      "body": "Please respond within 14 days."
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "Fourteen days. Two interviews left.",
-        "expression": "shocked",
-        "screen": "Day 1 of 14"
-      },
-      {
-        "speaker": "mascot",
-        "text": "Can I just... pause time?",
-        "expression": "sweating",
-        "screen": ""
-      },
-      {
-        "speaker": "narrator",
-        "text": "No. But you can ask for more of it.",
-        "expression": "smug",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "Asking for more time, politely:",
-      "lines": [
-        "'I'm really excited about this offer.",
-        "I'm finishing interviews I started.",
-        "Could I have until [date] to decide?'"
-      ]
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Would you ask for a deadline extension?",
-      "options": [
-        "Yes, always ask",
-        "Too scared",
-        "I'd just accept",
-        "Already did"
-      ]
-    },
-    "send_line": "Send this to the friend whose offer expires before their final round.",
-    "audio_mood": "tense"
-  },
-  {
-    "id": "return-offer-last-week-checklist",
-    "topic": "return_offer",
-    "first_frame_text": "POV: last week of your internship",
-    "phone_ui": {
-      "type": "notes",
-      "title": "Last week to-do",
-      "body": "finish project?? · thank people · cry a little"
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "Five days left. Make them count.",
-        "expression": "sweating",
-        "screen": "5 days"
-      },
-      {
-        "speaker": "mascot",
-        "text": "Should I just... code faster?",
-        "expression": "thinking",
-        "screen": ""
-      },
-      {
-        "speaker": "narrator",
-        "text": "No. Make your work easy to hand off.",
-        "expression": "smug",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "Last-week checklist:",
-      "lines": [
-        "Write a handoff doc for your project",
-        "Thank-you notes: mentor, manager, team",
-        "Ask for feedback in writing",
-        "Swap personal emails before you go"
-      ]
-    },
-    "engagement": {
-      "type": "comment_prompt",
-      "prompt": "What's one thing you wish you'd done before your internship ended?"
-    },
-    "send_line": "Send this to the intern with five days left and no handoff doc.",
-    "audio_mood": "emotional"
   },
   {
     "id": "first-week-setup-day-three",
@@ -2318,50 +1854,6 @@
     "audio_mood": "tense"
   },
   {
-    "id": "first-week-where-do-i-sit",
-    "topic": "first_week",
-    "first_frame_text": "POV: first day. Where do I sit?",
-    "phone_ui": {
-      "type": "notes",
-      "title": "Day 1",
-      "body": "badge: yes · laptop: yes · lunch plans: no"
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "Lunchtime. No crew yet.",
-        "expression": "sweating",
-        "screen": "12:00"
-      },
-      {
-        "speaker": "mascot",
-        "text": "I'll just eat at my desk. Forever.",
-        "expression": "crying",
-        "screen": ""
-      },
-      {
-        "speaker": "narrator",
-        "text": "Or ask one question on day one.",
-        "expression": "thinking",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "Week 1, the social part:",
-      "lines": [
-        "Ask: 'Do you all grab lunch?'",
-        "Book 15-min chats with 3 teammates",
-        "Ask each: 'What should I learn first?'"
-      ]
-    },
-    "engagement": {
-      "type": "comment_prompt",
-      "prompt": "Where did you eat lunch on your first day?"
-    },
-    "send_line": "Send this to the friend about to eat lunch alone at their new desk.",
-    "audio_mood": "chill"
-  },
-  {
     "id": "layoffs-ai-three-hours-two-seconds",
     "topic": "layoffs_ai",
     "first_frame_text": "POV: the AI fixed it in two seconds",
@@ -2503,51 +1995,6 @@
     "audio_mood": "upbeat"
   },
   {
-    "id": "layoffs-ai-quick-call-about-offer",
-    "topic": "layoffs_ai",
-    "first_frame_text": "POV: 'a quick call about your offer'",
-    "phone_ui": {
-      "type": "email",
-      "title": "Quick call?",
-      "body": "Do you have 10 minutes today to discuss your offer?"
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "No 'congrats.' Just 'quick call?'",
-        "expression": "sweating",
-        "screen": ""
-      },
-      {
-        "speaker": "mascot",
-        "text": "Maybe they just want to say hi?",
-        "expression": "sweating",
-        "screen": ""
-      },
-      {
-        "speaker": "narrator",
-        "text": "If it's bad news, you still have moves.",
-        "expression": "thinking",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "If an offer gets rescinded:",
-      "lines": [
-        "Ask for the reason in writing",
-        "Ask if they can help you land elsewhere",
-        "Tell your career center that day",
-        "Message every recruiter you've met"
-      ]
-    },
-    "engagement": {
-      "type": "comment_prompt",
-      "prompt": "What's the scariest email subject line you've ever gotten?"
-    },
-    "send_line": "Send this to the friend whose start date keeps getting pushed back.",
-    "audio_mood": "emotional"
-  },
-  {
     "id": "group-project-week-nine-hey-guys",
     "topic": "group_project",
     "first_frame_text": "POV: group project due in 2 days",
@@ -2677,7 +2124,7 @@
       "lines": [
         "Who you are, in one line",
         "Why them: one specific detail",
-        "One small ask: '15 min this month?'",
+        "One small ask: a single question",
         "Then stop typing."
       ]
     },
@@ -2726,10 +2173,10 @@
     "payoff": {
       "title": "Instead of comparing, do this:",
       "lines": [
-        "Headline: the role you want + 1 skill",
-        "Feature 1 project with a result",
         "Mute posts that wreck your week",
-        "Message 1 person a week"
+        "Compare to you, three months ago",
+        "Ask one of them: 'How'd you apply?'",
+        "Then send one application tonight"
       ]
     },
     "engagement": {
@@ -2793,34 +2240,34 @@
   {
     "id": "gpa-round-up-or-not",
     "topic": "gpa",
-    "first_frame_text": "POV: your GPA is 3.46. Round up?",
+    "first_frame_text": "POV: your GPA is 3.44. Round up?",
     "phone_ui": {
       "type": "notes",
       "title": "Resume edits",
-      "body": "GPA: 3.46 → 3.5?? (who's checking)"
+      "body": "GPA: 3.44 → 3.5?? (who's checking)"
     },
     "lines": [
       {
         "speaker": "mascot",
-        "text": "It's 3.46. Round up?",
+        "text": "It's 3.44. Round up?",
         "expression": "smug",
-        "screen": "3.46 → 3.5?"
+        "screen": "3.44 → 3.5?"
       },
       {
         "speaker": "narrator",
         "text": "Offers can ask for transcripts. Transcripts don't round.",
         "expression": "side_eye",
-        "screen": ""
+        "screen": "3.44 rounds to 3.4, not 3.5"
       },
       {
         "speaker": "mascot",
-        "text": "So I'm stuck with 3.46?",
+        "text": "So I'm stuck with 3.44?",
         "expression": "crying",
         "screen": ""
       },
       {
         "speaker": "narrator",
-        "text": "Yes. And 3.46 is fine. Frame it right.",
+        "text": "Yes. And honestly, 3.44 is fine.",
         "expression": "smug",
         "screen": ""
       }
@@ -2828,7 +2275,7 @@
     "payoff": {
       "title": "GPA on your resume, honestly:",
       "lines": [
-        "Write it exactly: 3.46, never 3.5",
+        "Write it exactly: 3.44, never 3.5",
         "Major GPA higher? Label it 'Major GPA'",
         "Lead with projects, not grades",
         "Forms ask too: same exact number"
@@ -2836,66 +2283,15 @@
     },
     "engagement": {
       "type": "poll",
-      "question": "Do you put your GPA on your resume?",
+      "question": "How would you list a 3.44 GPA?",
       "options": [
-        "Always",
-        "Only if it's high",
-        "Never",
-        "Rounded it (oops)"
+        "Exact: 3.44",
+        "Rounded: 3.4",
+        "Rounded up: 3.5",
+        "Leave it off"
       ]
     },
-    "send_line": "Send this to the friend about to turn a 3.46 into a 3.5.",
-    "audio_mood": "upbeat"
-  },
-  {
-    "id": "offer-decision-ask-politely",
-    "topic": "offer_decision",
-    "first_frame_text": "POV: you're scared to negotiate",
-    "phone_ui": {
-      "type": "email",
-      "title": "Your offer",
-      "body": "Let us know if you have any questions!"
-    },
-    "lines": [
-      {
-        "speaker": "narrator",
-        "text": "Don't ask, and it's always no.",
-        "expression": "side_eye",
-        "screen": ""
-      },
-      {
-        "speaker": "mascot",
-        "text": "But what if they get mad?",
-        "expression": "sweating",
-        "screen": ""
-      },
-      {
-        "speaker": "narrator",
-        "text": "A polite question isn't a demand. Here's one.",
-        "expression": "thinking",
-        "screen": ""
-      }
-    ],
-    "payoff": {
-      "title": "A polite way to ask:",
-      "lines": [
-        "'I'm really excited about this offer!",
-        "Is there any flexibility on base",
-        "pay or a signing bonus?'",
-        "Ask once, by email, then decide."
-      ]
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Did you negotiate your first offer?",
-      "options": [
-        "Yes",
-        "Too scared",
-        "Didn't know I could",
-        "No offer yet"
-      ]
-    },
-    "send_line": "Send this to the friend about to sign without asking anything.",
+    "send_line": "Send this to the friend about to turn a 3.44 into a 3.5.",
     "audio_mood": "upbeat"
   },
   {
