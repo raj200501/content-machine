@@ -145,6 +145,35 @@ def test_interrupts_keep_their_spacing(tmp_path: Path) -> None:
                 assert b - a >= motion.FILL_MIN - 0.01, (name, round(a, 2), round(b, 2))
         every = sorted(set([0.0] + cuts + [mark.at for mark in reel.interrupts] + [voice.duration]))
         assert all(b - a <= motion.MAX_GAP + 0.01 for a, b in zip(every, every[1:])), name
+        # A gap-filling punch only sits closer than MIN_GAP to a neighbour when it is alone in
+        # a stretch too short for two such gaps (halving a long stretch made 1.3 s chains).
+        on_words = {w.start for line in voice.lines for w in line.words if motion.word_kind(w.text)}
+        edges = sorted(set([0.0] + cuts + marks + [voice.duration]))
+        for index in range(1, len(edges) - 1):
+            before, at, after = edges[index - 1], edges[index], edges[index + 1]
+            if at in marks and at not in on_words and min(at - before, after - at) < motion.MIN_GAP - 0.01:
+                assert after - before < 2 * motion.MIN_GAP + 0.01, (name, round(before, 2), round(at, 2), round(after, 2))
+
+
+def test_gap_fills_use_the_fewest_evenly_spaced_punches() -> None:
+    assert motion.fill_gap(3.0, 5.4, []) == []
+    assert motion.fill_gap(0.0, 2.7, []) == [pytest.approx(1.35)]  # too short for two 1.5 s gaps: the middle
+    # 5.3 s needs two punches, not the four 1.3 s gaps that repeated halving made.
+    assert [round(t, 2) for t in motion.fill_gap(5.98, 11.28, [])] == [7.75, 9.51]
+    words = [6.5 + 0.37 * i for i in range(14)]
+    snapped = motion.fill_gap(5.98, 11.28, words)
+    assert all(t in words for t in snapped)  # lands on spoken words when they are close enough
+    rng = random.Random(4)
+    for _ in range(300):
+        a = rng.uniform(0, 20)
+        b = a + rng.uniform(2.51, 14)
+        words = sorted(rng.uniform(a, b) for _ in range(rng.randint(0, 40)))
+        times = motion.fill_gap(a, b, words, quiet=[(0.0, 1.0)])
+        edges = [a] + times + [b]
+        gaps = [y - x for x, y in zip(edges, edges[1:])]
+        assert len(times) == int(-(-(b - a) // motion.MAX_GAP)) - 1 or (b - a) % motion.MAX_GAP < 1e-6
+        assert max(gaps) <= motion.MAX_GAP + 1e-6, (a, b, gaps)
+        assert min(gaps) >= min(motion.MIN_GAP, (b - a) / 2) - 1e-6, (a, b, gaps)
 
 
 def test_frame0_starter_experiment_renders_every_value(tmp_path: Path) -> None:

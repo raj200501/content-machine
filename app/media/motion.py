@@ -311,26 +311,51 @@ def plan_interrupts(
         beats.append(at)
         chosen.append(Interrupt(at, kind, sfx))
 
-    # Fill long stretches with a punch on the word nearest the middle of the gap. A fill
-    # keeps MIN_GAP from the beats on both sides; a gap too short for that (2.5-3.0 s)
-    # is split in the middle, so no two beats ever sit closer than FILL_MIN.
+    # Fill every stretch longer than MAX_GAP with the fewest punches that bring each gap
+    # under it, spaced evenly and snapped to a spoken word when one is close enough.
     end = duration if duration is not None else (lines[-1].end if lines else 0.0)
-    spoken = [w for line in lines for w in (getattr(line, "words", []) or [])]
-    for _ in range(64):
-        marks = sorted(set([0.0] + beats + [end]))
-        gaps = [(b - a, a, b) for a, b in zip(marks, marks[1:]) if b - a > MAX_GAP]
-        if not gaps:
-            break
-        size, a, b = max(gaps)
-        target = (a + b) / 2
-        room = min(MIN_GAP, size / 2)
-        words = [w for w in spoken if a + room <= w.start <= b - room]
-        at = min(words, key=lambda w: abs(w.start - target)).start if words else target
-        if any(start - 0.05 <= at <= stop for start, stop in quiet):
-            at = min(max(stop for start, stop in quiet if start - 0.05 <= at <= stop) + 0.05, b - room)
-        beats.append(at)
-        chosen.append(Interrupt(at, "punch"))
+    spoken = sorted(w.start for line in lines for w in (getattr(line, "words", []) or []))
+    marks = sorted(set([0.0] + beats + [end]))
+    for a, b in zip(marks, marks[1:]):
+        for at in fill_gap(a, b, spoken, quiet):
+            chosen.append(Interrupt(at, "punch"))
     return sorted(chosen, key=lambda i: i.at)
+
+
+WORD_SNAP = 0.4  # s a gap-filling punch may move to land on a spoken word
+
+
+def fill_gap(a: float, b: float, words: list[float], quiet: list[tuple[float, float]] | None = None) -> list[float]:
+    """Punch times that split the stretch (a, b) into gaps of MIN_GAP to MAX_GAP.
+
+    Uses the fewest punches that keep every gap at or under MAX_GAP and spaces them
+    evenly. Halving the longest gap again and again instead turned a 5.3 s stretch
+    into four 1.3 s gaps. Each punch then moves up to WORD_SNAP onto the nearest word
+    start (`words`), but only within the window that keeps the punches still to come
+    feasible. A stretch shorter than 2 x MIN_GAP (2.5-3.0 s) cannot keep both rules,
+    so its punch sits in the middle and no gap is ever shorter than FILL_MIN.
+    """
+
+    size = b - a
+    if size <= MAX_GAP:
+        return []
+    count = math.ceil(size / MAX_GAP - 1e-6) - 1
+    low = min(MIN_GAP, size / (count + 1))
+    times: list[float] = []
+    previous = a
+    for placed in range(count):
+        after = count - placed  # gaps still to come once this punch is placed
+        lo = max(previous + low, b - after * MAX_GAP)
+        hi = min(previous + MAX_GAP, b - after * low)
+        target = previous + (b - previous) / (after + 1)
+        near = [w for w in words if lo <= w <= hi and abs(w - target) <= WORD_SNAP]
+        at = min(near, key=lambda w: abs(w - target)) if near else target
+        for start, stop in quiet or []:
+            if start - 0.05 <= at <= stop:  # the starter is still moving: wait for it
+                at = max(at, min(stop + 0.05, hi))
+        times.append(at)
+        previous = at
+    return times
 
 
 @dataclass(frozen=True)
