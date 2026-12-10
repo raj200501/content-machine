@@ -26,32 +26,6 @@
     "audio_mood": "upbeat"
   },
   {
-    "id": "walk-me-through-your-resume",
-    "question": "Walk me through your resume.",
-    "answers": {
-      "A": "Two highlights: my payments internship, and an app 300 students use.",
-      "B": "Sure, top to bottom. State University, then coursework, then clubs, then skills...",
-      "C": "It's all on there. Did you have a specific question?"
-    },
-    "best": "A",
-    "why": "Curate two highlights for this role. Don't recite the page.",
-    "traps": {
-      "B": "recites the page",
-      "C": "hands it back"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which one gets the next round?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend who reads their whole resume out loud.",
-    "audio_mood": "chill"
-  },
-  {
     "id": "why-us-specifically",
     "question": "Why us, specifically?",
     "answers": {
@@ -88,7 +62,7 @@
     "best": "A",
     "why": "Know the product and who it's for. Trivia isn't research.",
     "traps": {
-      "B": "About-page trivia",
+      "B": "about-page trivia",
       "C": "didn't look"
     },
     "engagement": {
@@ -130,38 +104,12 @@
     "audio_mood": "tense"
   },
   {
-    "id": "teammates-say-youre-bad-at",
-    "question": "What would teammates say you're bad at?",
-    "answers": {
-      "A": "They'd say I overcommit. Now I check my week before I say yes.",
-      "B": "Nothing much. Everyone says I'm the easiest person to work with.",
-      "C": "That I'm too competitive? I just really like to win."
-    },
-    "best": "A",
-    "why": "They're grading self-awareness, not perfection.",
-    "traps": {
-      "B": "no self-awareness",
-      "C": "humblebrag"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which one would you hire?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to your group project partner. They know what you're bad at.",
-    "audio_mood": "upbeat"
-  },
-  {
     "id": "rate-your-python",
     "question": "Rate your Python, one to ten.",
     "answers": {
       "A": "Ten. I can do basically anything you'd want in Python. Try me.",
       "B": "Maybe a four? I'm not that good yet.",
-      "C": "Honestly, a seven. Solid on scripts and APIs, still learning async."
+      "C": "Honestly, a seven. I've built three APIs with it. Still learning async."
     },
     "best": "C",
     "why": "Back the number with what you've built. A ten gets tested.",
@@ -208,12 +156,12 @@
     "audio_mood": "chill"
   },
   {
-    "id": "thats-time-anything-else",
-    "question": "That's time. Anything else?",
+    "id": "well-be-in-touch",
+    "question": "We'll be in touch.",
     "answers": {
-      "A": "So... how do you think I did?",
-      "B": "No, I think I'm good! You covered it. Thanks so much for your time.",
-      "C": "What's the next step, and when should I expect to hear back?"
+      "A": "Okay! Wait... so how do you think I did?",
+      "B": "Perfect! I'll wait to hear from you, then.",
+      "C": "Thanks! What's the next step, and when should I expect to hear?"
     },
     "best": "C",
     "why": "Never leave without the next step and a date.",
@@ -338,32 +286,6 @@
     "audio_mood": "tense"
   },
   {
-    "id": "what-are-you-making-now",
-    "question": "What are you making now?",
-    "answers": {
-      "A": "Like $16 an hour at the campus library, so anything's an upgrade!",
-      "B": "Why do you need to know that?",
-      "C": "That's a campus job. For this role, I'm targeting $40 to $45 an hour."
-    },
-    "best": "C",
-    "why": "Your campus job isn't your anchor. Talk about this role's pay.",
-    "traps": {
-      "A": "anchors low",
-      "B": "gets defensive"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which one gets paid more?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend with a campus job and a recruiter call.",
-    "audio_mood": "tense"
-  },
-  {
     "id": "this-is-our-best-offer",
     "question": "This is our best offer.",
     "answers": {
@@ -416,84 +338,6 @@
     "audio_mood": "tense"
   },
   {
-    "id": "open-to-other-teams",
-    "question": "Are you open to other teams?",
-    "answers": {
-      "A": "Yes! Anything at all. I just really, really want to get in.",
-      "B": "No, only this one. It's the team I applied to.",
-      "C": "Yes. Backend excites me most, but I'd love to hear what's open."
-    },
-    "best": "C",
-    "why": "Be flexible, but say what you want.",
-    "traps": {
-      "A": "anything goes",
-      "B": "rigid"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which one gets the next round?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend who'd take any team, any city, any role.",
-    "audio_mood": "chill"
-  },
-  {
-    "id": "what-do-you-want-in-a-role",
-    "question": "What do you want in a role?",
-    "answers": {
-      "A": "Good pay, fully remote, and a chill manager.",
-      "B": "Honestly? Anything at this point. I just need a job. Any job.",
-      "C": "A team where interns ship real code and get it reviewed."
-    },
-    "best": "C",
-    "why": "Want something this job can actually give you.",
-    "traps": {
-      "A": "perks list",
-      "B": "sounds desperate"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which one sounds like a fit?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend whose dream job is 'remote and chill.'",
-    "audio_mood": "chill"
-  },
-  {
-    "id": "howd-you-hear-about-this-role",
-    "question": "How'd you hear about this role?",
-    "answers": {
-      "A": "Some job board, I think? I've applied to like 200 places.",
-      "B": "A friend said you pay really well.",
-      "C": "Your engineer spoke at our club, and I applied that night."
-    },
-    "best": "C",
-    "why": "Even small talk is a chance to show real interest.",
-    "traps": {
-      "A": "mass applier",
-      "B": "only the pay"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which one sounds like a hire?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend who skips every company info session.",
-    "audio_mood": "chill"
-  },
-  {
     "id": "can-you-do-tomorrow-at-nine",
     "question": "Can you do tomorrow at nine?",
     "answers": {
@@ -523,7 +367,7 @@
     "id": "whats-your-gpa",
     "question": "What's your GPA?",
     "answers": {
-      "A": "Honestly? A 3.1. But it's been a 3.6 since sophomore year.",
+      "A": "A 3.1. But it's been a 3.6 since sophomore year.",
       "B": "Like a 3.5-ish? I don't remember exactly. I'd have to check.",
       "C": "Does it matter? I'm more of a hands-on learner."
     },
@@ -570,32 +414,6 @@
     },
     "send_line": "Send this to the friend about to negotiate their first offer.",
     "audio_mood": "tense"
-  },
-  {
-    "id": "wed-love-to-make-you-an-offer",
-    "question": "We'd love to make you an offer.",
-    "answers": {
-      "A": "Yes! I accept! Oh my gosh, yes, yes, yes! When do I start?",
-      "B": "Okay. Before I get excited, is that really the best you can do?",
-      "C": "Thank you, I'm thrilled! Could you send the details in writing?"
-    },
-    "best": "C",
-    "why": "Celebrate, then get it in writing before you say yes.",
-    "traps": {
-      "A": "accepts unseen",
-      "B": "cold on the call"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which one would you say?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend who'd accept before hearing the pay.",
-    "audio_mood": "hype"
   },
   {
     "id": "no-return-offer-why",
@@ -650,44 +468,18 @@
     "audio_mood": "upbeat"
   },
   {
-    "id": "why-switch-from-biology",
-    "question": "Why switch from biology?",
-    "answers": {
-      "A": "I wrote scripts to clean our lab's data and liked that part most.",
-      "B": "Biology got too hard, so I switched.",
-      "C": "Honestly, CS pays more. That's pretty much it, if I'm being real."
-    },
-    "best": "A",
-    "why": "Frame a switch as a pull toward something, not an escape.",
-    "traps": {
-      "B": "escape story",
-      "C": "only the money"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which switch story works?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend who switched majors and feels behind.",
-    "audio_mood": "upbeat"
-  },
-  {
     "id": "we-chose-someone-else",
     "question": "We chose someone else.",
     "answers": {
       "A": "Wait, seriously? I thought my final round went really well.",
-      "B": "Thanks for telling me. I'd love to stay in touch for next cycle.",
-      "C": "That's fine. I had better offers anyway, so no worries."
+      "B": "That's fine. I had better offers anyway, so no worries.",
+      "C": "Thanks for telling me. I'd love to stay in touch for next cycle."
     },
-    "best": "B",
+    "best": "C",
     "why": "Lose the role, not the relationship.",
     "traps": {
       "A": "argues the call",
-      "C": "bitter bluff"
+      "B": "bitter bluff"
     },
     "engagement": {
       "type": "poll",
@@ -707,7 +499,7 @@
     "answers": {
       "A": "No, never. Sorry.",
       "B": "Yeah, totally. I watched a whole twelve-hour course on it last weekend.",
-      "C": "Not in production. I've shipped two apps in Docker, so I'd ramp fast."
+      "C": "Not yet. I've shipped two apps in containers, so I'd ramp up fast."
     },
     "best": "C",
     "why": "An honest gap plus your closest proof beats a bluff.",
@@ -736,7 +528,7 @@
       "C": "Yeah, most of it. Everyone does now, right? It's basically required."
     },
     "best": "A",
-    "why": "Be honest about AI, and own every line you submit.",
+    "why": "Follow their AI rules, say what you used, and own every line.",
     "traps": {
       "B": "evasive",
       "C": "can't own it"
@@ -750,34 +542,8 @@
         "C"
       ]
     },
-    "send_line": "Send this to the friend whose take-home was mostly autocomplete.",
+    "send_line": "Send this to the friend with a take-home due this week.",
     "audio_mood": "tense"
-  },
-  {
-    "id": "have-you-used-our-app",
-    "question": "Have you used our app?",
-    "answers": {
-      "A": "Not yet, but I've heard such great things about it!",
-      "B": "No. I don't use apps like that.",
-      "C": "Yes, all week. How does search stay that fast?"
-    },
-    "best": "C",
-    "why": "Use the product before the interview. Bring one real question.",
-    "traps": {
-      "A": "never opened it",
-      "B": "dismissive"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which one gets the offer?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend interviewing at an app they've never opened.",
-    "audio_mood": "upbeat"
   },
   {
     "id": "what-would-you-improve-in-our-app",
@@ -810,7 +576,7 @@
     "question": "Describe yourself in three words.",
     "answers": {
       "A": "Hardworking, passionate, team player.",
-      "B": "Debugger, organizer, explainer. My team calls me when it breaks.",
+      "B": "Debugger, organizer, explainer. My team calls me when the build breaks.",
       "C": "Um... nice, funny, and... smart? Wait, can I change one of those?"
     },
     "best": "B",
@@ -842,7 +608,7 @@
     "best": "C",
     "why": "Leadership is a call you made, not a title you had.",
     "traps": {
-      "A": "title, no action",
+      "A": "just the title",
       "B": "sells short"
     },
     "engagement": {
@@ -861,14 +627,14 @@
     "id": "teammate-goes-silent",
     "question": "A teammate goes silent. Now what?",
     "answers": {
-      "A": "I'd just do their part myself. It's faster that way.",
-      "B": "I'd ask what's blocking them, then we'd re-split the work.",
+      "A": "I'd ask what's blocking them, then we'd re-split the work.",
+      "B": "I'd just do their part myself. It's faster that way.",
       "C": "I'd email the professor right away."
     },
-    "best": "B",
+    "best": "A",
     "why": "Talk to them first. Escalate only if that fails.",
     "traps": {
-      "A": "silent martyr",
+      "B": "silent martyr",
       "C": "escalates first"
     },
     "engagement": {
@@ -962,36 +728,10 @@
     "audio_mood": "upbeat"
   },
   {
-    "id": "how-fast-do-you-learn",
-    "question": "How fast do you learn?",
-    "answers": {
-      "A": "Really fast. I'm a super quick learner. Like, scary quick.",
-      "B": "Depends on the topic. Some things take me forever.",
-      "C": "I'd never touched Go. I shipped a CLI in it within a week."
-    },
-    "best": "C",
-    "why": "Prove 'fast learner' with a timeline, not an adjective.",
-    "traps": {
-      "A": "claim, no proof",
-      "B": "undersells"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which one would you hire?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend with 'fast learner' in their resume summary.",
-    "audio_mood": "upbeat"
-  },
-  {
     "id": "tell-me-about-a-hard-bug",
     "question": "Tell me about a hard bug.",
     "answers": {
-      "A": "Passed locally, failed in CI. It was timezones. I pinned tests to UTC.",
+      "A": "Passed locally, failed in CI. I compared the two: timezones. Pinned tests to UTC.",
       "B": "There was a bug, I fixed it, and then it worked. Pretty standard stuff.",
       "C": "I pasted it into an AI and it just worked."
     },
@@ -1092,32 +832,6 @@
     "audio_mood": "chill"
   },
   {
-    "id": "what-motivates-you",
-    "question": "What motivates you?",
-    "answers": {
-      "A": "Money, honestly. I'm not gonna lie to you.",
-      "B": "Strangers using what I built. My first real user hooked me.",
-      "C": "I just love learning new things! And growing! And, um, challenges!"
-    },
-    "best": "B",
-    "why": "Back a motivation with the moment you felt it.",
-    "traps": {
-      "A": "only money",
-      "C": "buzzwords"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which motivation sounds real?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend who 'just loves learning new things.'",
-    "audio_mood": "upbeat"
-  },
-  {
     "id": "talk-me-through-your-approach",
     "question": "Talk me through your approach.",
     "answers": {
@@ -1126,7 +840,7 @@
       "C": "Brute force is n squared. Sorting first should get us to n log n."
     },
     "best": "C",
-    "why": "Say the brute force first, then improve it out loud.",
+    "why": "Explain your plan before you type. Silence reads as stuck.",
     "traps": {
       "A": "codes in silence",
       "B": "'trust me'"
@@ -1140,7 +854,7 @@
         "C"
       ]
     },
-    "send_line": "Send this to the friend who says 'trust me' in coding rounds.",
+    "send_line": "Send this to the friend who codes in total silence.",
     "audio_mood": "tense"
   },
   {
@@ -1148,13 +862,13 @@
     "question": "What's the time complexity?",
     "answers": {
       "A": "Sorting's n log n, the loop's linear, so n log n overall.",
-      "B": "Constant, since I used a hash map.",
+      "B": "Linear. There's only one loop.",
       "C": "It's pretty fast, I think? It ran instantly on the examples."
     },
     "best": "A",
     "why": "Add up each step's cost. The slowest step sets the total.",
     "traps": {
-      "B": "hash map myth",
+      "B": "forgot the sort",
       "C": "vibes, no analysis"
     },
     "engagement": {
@@ -1172,46 +886,18 @@
     "source": "https://docs.python.org/3/builtins/time-complexity.html (list table: Sort is O(n log n) and Iteration is O(n); the sort dominates, so the total is O(n log n))"
   },
   {
-    "id": "why-a-hash-map-here",
-    "question": "Why a hash map here?",
-    "answers": {
-      "A": "Fast lookups: a list scan is linear, a hash map is constant on average.",
-      "B": "It's what everyone uses for these problems. It's the standard.",
-      "C": "Hash maps are always faster than arrays. For literally everything."
-    },
-    "best": "A",
-    "why": "Justify a tool by the operation you need, not by habit.",
-    "traps": {
-      "B": "habit",
-      "C": "'always faster'"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which one shows they get it?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend who memorized patterns but not the why.",
-    "audio_mood": "tense",
-    "verification": "documented",
-    "source": "https://docs.python.org/3/builtins/time-complexity.html ('x in l' on a list is O(n); dict get item and set 'x in s' are O(1), listed as average-case times that assume few hash collisions)"
-  },
-  {
     "id": "are-you-sure-about-that",
     "question": "Are you sure about that?",
     "answers": {
       "A": "Oh no, sorry! You're totally right. Let me change it, sorry.",
-      "B": "Let me check with a quick example... yes, it holds. Here's why.",
-      "C": "Yes. I'm sure."
+      "B": "Yes. I'm sure.",
+      "C": "Let me check with a quick example... yes, it holds. Here's why."
     },
-    "best": "B",
+    "best": "C",
     "why": "Re-check out loud. Don't cave, and don't dig in.",
     "traps": {
       "A": "caves instantly",
-      "C": "digs in"
+      "B": "digs in"
     },
     "engagement": {
       "type": "poll",
@@ -1306,63 +992,11 @@
     "audio_mood": "tense"
   },
   {
-    "id": "what-would-you-fix-with-more-time",
-    "question": "What would you fix with more time?",
-    "answers": {
-      "A": "I'd split this function and add the input checks I skipped.",
-      "B": "Nothing much. It's pretty clean. I'd ship it exactly as is.",
-      "C": "Probably all of it. It's kind of bad, honestly."
-    },
-    "best": "A",
-    "why": "Critiquing your own code is a strength. Be specific.",
-    "traps": {
-      "B": "no self-review",
-      "C": "trashes own work"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which one gets the offer?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend who thinks their code is perfect.",
-    "audio_mood": "chill"
-  },
-  {
-    "id": "explain-an-api-simply",
-    "question": "Explain an API simply.",
-    "answers": {
-      "A": "It's a REST endpoint that returns JSON over HTTP, with auth tokens and...",
-      "B": "It's a waiter. You order off the menu. The kitchen does the rest.",
-      "C": "It's like... a thing that connects things? To other things?"
-    },
-    "best": "B",
-    "why": "Match the explanation to the listener.",
-    "traps": {
-      "A": "jargon wall",
-      "C": "vague"
-    },
-    "engagement": {
-      "type": "poll",
-      "question": "Which explanation lands?",
-      "options": [
-        "A",
-        "B",
-        "C"
-      ]
-    },
-    "send_line": "Send this to the friend who explains code with more code.",
-    "audio_mood": "upbeat"
-  },
-  {
     "id": "how-would-this-scale",
     "question": "How would this scale?",
     "answers": {
       "A": "It wouldn't need to. It's just a class project. Nobody's using it.",
-      "B": "The database is the bottleneck. I'd add an index, then a cache.",
+      "B": "I'd measure first. If the database is slow, add an index, then a cache.",
       "C": "We'd just add more servers, probably. Like, a lot more."
     },
     "best": "B",
