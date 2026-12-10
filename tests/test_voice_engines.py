@@ -221,6 +221,14 @@ def test_auto_without_the_aligner_uses_kokoro(tmp_path, gemini, kokoro, monkeypa
     assert result.engine == "kokoro:af_heart" and gemini["bodies"] == []
 
 
+def test_forced_gemini_without_the_aligner_spends_no_request(tmp_path, gemini, kokoro, monkeypatch) -> None:
+    # TTS_ENGINE=gemini skips the readiness check, but an untimeable take would
+    # still burn one of the few daily requests.
+    monkeypatch.setattr(align, "aligner_available", lambda settings: False)
+    result = voice.synthesize_timed_lines(LINES, tmp_path, "voiceover", _settings(tmp_path, tts_engine="gemini"))
+    assert result.engine == "kokoro:af_heart" and gemini["bodies"] == []
+
+
 @pytest.mark.parametrize("engine", ["auto", "gemini"])
 def test_a_key_for_another_llm_provider_never_reaches_google(tmp_path, gemini, kokoro, engine) -> None:
     settings = _settings(tmp_path, tts_engine=engine, llm_api_key="sk-or-v1-not-real", llm_base_url="https://openrouter.ai/api/v1")

@@ -408,6 +408,8 @@ def _gemini_voiceover(
 ) -> TimedVoiceover:
     from app.media import align, pacing, tts_gemini
 
+    if not align.aligner_available(settings):  # a take that can't be timed would waste a daily request
+        raise align.AlignmentError("speech model is not downloaded")
     started = time.monotonic()
     deadline = started + GEMINI_BUDGET_SECONDS
     ids = _speakers(len(texts), scenes)
