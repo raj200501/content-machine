@@ -140,19 +140,26 @@ SHRINK_POSTS = (10.0, 30.0, 100.0)    # min, default (fewer than 3 topics to com
 MIN_OUTPERFORMERS = 5
 
 
-def _prior_posts(topics: list[tuple[int, int]], base: float) -> float:
-    """Empirical-Bayes prior strength in posts (beta-binomial, method of moments):
-    large when the topics' outperformer rates differ no more than chance would."""
+def _prior_posts(topics: list[tuple[int, int]]) -> float | None:
+    """Empirical-Bayes prior strength in posts (beta-binomial, method of moments), or None
+    when the topics' outperformer rates differ no more than chance would (no evidence).
+
+    The spread is measured around the topics' own pooled rate, not the base: untagged
+    posts move the base, and a gap between tagged and untagged posts is no difference
+    between topics."""
 
     low, default, high = SHRINK_POSTS
     total = sum(posts for _, posts in topics)
-    if len(topics) < 3 or total <= 0 or not 0 < base < 1:
+    if len(topics) < 3 or total <= 0:
         return default
-    observed = sum(posts * (hits / posts - base) ** 2 for hits, posts in topics) / total
-    chance = base * (1 - base) * len(topics) / total
+    pooled = sum(hits for hits, _ in topics) / total
+    if not 0 < pooled < 1:
+        return None
+    observed = sum(posts * (hits / posts - pooled) ** 2 for hits, posts in topics) / total
+    chance = pooled * (1 - pooled) * len(topics) / total
     if observed <= chance:
-        return high
-    return max(low, min(high, base * (1 - base) / (observed - chance) - 1))
+        return None
+    return max(low, min(high, pooled * (1 - pooled) / (observed - chance) - 1))
 
 
 def trend_format_weights(db: Database, days: int = 30) -> dict[str, float]:
@@ -163,8 +170,10 @@ def trend_format_weights(db: Database, days: int = 30) -> dict[str, float]:
       rate = (outperformers on the format's topics + m x base) / (posts on them + m)
       weight = rate / base, bounded to TREND_BOUNDS
     An outperformer beat its own account's median by 2x or more. The shrinkage m (in
-    posts) comes from how much the topics really differ (_prior_posts). Posts with no
-    topic count toward the base only. A format with no tagged posts gets no entry (1.0).
+    posts) comes from how much the topics differ from each other (_prior_posts); when
+    they differ no more than chance would, there is no evidence and this is {} (every
+    format 1.0). Posts with no topic count toward the base only. A format with no
+    tagged posts gets no entry (1.0).
     """
 
     _ensure_table(db)
@@ -178,7 +187,9 @@ def trend_format_weights(db: Database, days: int = 30) -> dict[str, float]:
         return {}
     base = (sum(outperformed for outperformed, _ in posts) + PRIOR_POSTS * PRIOR_RATE) / (len(posts) + PRIOR_POSTS)
     by_topic = [[outperformed for outperformed, post_topics in posts if topic in post_topics] for topic in TOPIC_FORMATS]
-    strength = _prior_posts([(sum(tagged), len(tagged)) for tagged in by_topic if tagged], base)
+    strength = _prior_posts([(sum(tagged), len(tagged)) for tagged in by_topic if tagged])
+    if strength is None:
+        return {}
     low, high = TREND_BOUNDS
     weights: dict[str, float] = {}
     for fmt in sorted({fmt for formats in TOPIC_FORMATS.values() for fmt in formats}):

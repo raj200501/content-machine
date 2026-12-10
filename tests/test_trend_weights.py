@@ -44,10 +44,16 @@ def test_a_topic_that_beats_the_base_rate_lifts_its_formats_within_bounds(tmp_pa
     assert "pay_tiers" not in weights  # no posts on its topics: neutral (absent)
 
 
-def test_noise_between_topics_stays_near_neutral(tmp_path: Path) -> None:
+def test_noise_between_topics_stays_neutral(tmp_path: Path) -> None:
     db = _niche(tmp_path, [("resume", 20, 5), ("interview", 20, 3), ("job_list", 20, 4), ("search_hack", 20, 4)])
-    weights = trend_format_weights(db)
-    assert all(0.93 <= value <= 1.07 for value in weights.values())
+    assert trend_format_weights(db) == {}
+
+
+def test_topics_that_are_alike_stay_neutral_whatever_untagged_posts_do(tmp_path: Path) -> None:
+    # Every topic outperforms 3 times in 20; posts with no topic do far better. That gap
+    # says nothing about which of our formats' topics works: no evidence, no tilt.
+    alike = [("job_list", 20, 3), ("pay", 20, 3), ("interview", 20, 3), ("search_hack", 20, 3), ("resume", 20, 3)]
+    assert trend_format_weights(_niche(tmp_path, alike + [("", 60, 27)])) == {}
 
 
 def test_untagged_outperformers_only_raise_the_base(tmp_path: Path) -> None:
