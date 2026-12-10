@@ -63,6 +63,9 @@ NO_RETRY_SUBCODES = {2207042, 2207050, 2207051}
 TRANSIENT_CODES = {1, 2}
 TRANSIENT_SUBCODES = {2207001, 2207003, 2207008, 2207020, 2207032, 2207053}
 TRANSIENT_PAUSE_SECONDS = 3
+# A container Meta took but could not finish (status ERROR) gets one more container
+# without the new features; that wait is shorter, to stay well inside the run's limit.
+RETRY_READY_SECONDS = 300
 CHECK_TIMEOUT_SECONDS = 4  # each post-publish check; they never hold a post up for long
 AUDIO_LIST_TIMEOUT_SECONDS = 10
 MAX_COVER_BYTES = 8 * 1024 * 1024
@@ -78,6 +81,10 @@ class MetaAPIError(RuntimeError):
         self.code = code
         self.subcode = subcode
         self.transient = transient
+
+
+class ContainerFailed(RuntimeError):
+    """Meta took the container but could not finish it (status ERROR or EXPIRED)."""
 
 
 def _never_retry(exc: MetaAPIError) -> bool:
@@ -430,6 +437,15 @@ class InstagramMetaPublisher:
             uri = f"https://rupload.facebook.com/ig-api-upload/{self.settings.meta_graph_api_version}/{container_id}"
         return container_id, uri
 
+    def _send_video(self, data: dict, staged_path: Path, resumable: bool) -> str:
+        """The new container's id; for a direct (resumable) upload the file is sent now."""
+
+        if not resumable:
+            return str(data["id"])  # Meta fetches the video from its URL
+        container_id, upload_uri = self._upload_uri(data)
+        self.upload_video_bytes(container_id, upload_uri, staged_path)
+        return container_id
+
     def create_media_container(
         self,
         video_url: str,
@@ -552,7 +568,7 @@ class InstagramMetaPublisher:
             if status_code == "FINISHED":
                 return data
             if status_code in {"ERROR", "EXPIRED"}:
-                raise RuntimeError(f"Meta container failed: {data}")
+                raise ContainerFailed(f"Meta container failed: {data}")
             time.sleep(interval_seconds)
         raise TimeoutError(f"Timed out waiting for Meta media container {creation_id}")
 
@@ -720,7 +736,9 @@ class InstagramMetaPublisher:
         Optional extras: a normalized caption add-on (app/publishing/addons.py), an
         Instagram track (``audio``: audio_id, audio_volume, video_volume), a cover
         image and a name for the reel's original audio. Each is dropped on its own if
-        Meta refuses it. ``result["features"]`` records what was applied and verified.
+        Meta refuses it, and all of them if Meta takes the container but cannot finish
+        it (then one more container goes without them; the reel goes out with its own
+        sound). ``result["features"]`` records what was applied and verified.
         """
 
         staged_path, media_url, object_key = self.stage_media(render_path, slug)
@@ -745,24 +763,35 @@ class InstagramMetaPublisher:
                 "features": self._applied(features, {"dropped": [], "refused": [], "suspected": []}, audio, addon),
             }
 
-        trial = self.use_trial_reel(category)
-        upload = "url"
-        if media_url:
-            payload = {"media_type": "REELS", "video_url": media_url, "caption": caption, "share_to_feed": "true"}
-            data, accepted, record = self._open_container(
-                payload, {**self._base_features(thumb_offset_ms, trial), **features}, "Reel"
-            )
-            creation_id = str(data["id"])
-        else:
-            upload = "resumable"
-            trial = False  # see create_resumable_container
+        resumable = not media_url
+        trial = self.use_trial_reel(category) and not resumable  # see create_resumable_container
+        if resumable:
             payload = {"media_type": "REELS", "upload_type": "resumable", "caption": caption}
-            data, accepted, record = self._open_container(
-                payload, {**self._base_features(thumb_offset_ms, False), **features}, "Resumable reel"
-            )
-            creation_id, upload_uri = self._upload_uri(data)
-            self.upload_video_bytes(creation_id, upload_uri, staged_path)
-        container_status = self.poll_until_ready(creation_id)
+        else:
+            payload = {"media_type": "REELS", "video_url": media_url, "caption": caption, "share_to_feed": "true"}
+        label = "Resumable reel" if resumable else "Reel"
+        data, accepted, record = self._open_container(
+            payload, {**self._base_features(thumb_offset_ms, trial), **features}, label
+        )
+        creation_id = self._send_video(data, staged_path, resumable)
+        try:
+            container_status = self.poll_until_ready(creation_id)
+        except ContainerFailed as exc:
+            extras = [name for name in NEW_FEATURES if name in accepted]
+            if not extras:
+                raise
+            # Meta took the container but could not finish it. One more without this
+            # package's features, so they never cost the post; they are blamed only if
+            # that container finishes.
+            LOG.warning("%s %s; trying once more without %s", label, exc, ", ".join(extras))
+            older = {name: fields for name, fields in accepted.items() if name not in extras}
+            data, accepted, retry_record = self._open_container(payload, older, label)
+            creation_id = self._send_video(data, staged_path, resumable)
+            container_status = self.poll_until_ready(creation_id, timeout_seconds=RETRY_READY_SECONDS)
+            record["dropped"] += extras
+            record["refused" if len(extras) == 1 else "suspected"] += extras
+            for key, names in retry_record.items():
+                record[key] += names
         reply = self.publish_container_response(creation_id)
         media_id = str(reply["id"])
         applied = self._applied(accepted, record, audio, addon)
@@ -774,7 +803,7 @@ class InstagramMetaPublisher:
             "creation_id": creation_id,
             "container_status": container_status,
             "trial_reel": trial,
-            "upload": upload,
+            "upload": "resumable" if resumable else "url",
             "instagram_media_id": media_id,
             "features": applied,
         }

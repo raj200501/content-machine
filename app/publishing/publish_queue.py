@@ -11,7 +11,7 @@ from app.config import Settings
 from app.db import Database
 from app.publishing.addons import caption_for_addon, normalize_addon
 from app.publishing.feature_health import feature_enabled, record_result
-from app.publishing.ig_audio import set_music_source
+from app.publishing.ig_audio import forget_track, set_music_source
 from app.publishing.instagram_meta import InstagramMetaPublisher
 from app.utils import json_dumps, json_loads
 from app.publishing.post_history import script_hash, too_similar
@@ -147,7 +147,7 @@ def _record_health(db: Database, extras: dict, features: dict, now: datetime) ->
     together after a refusal that named none of them ("suspected"): the one at fault
     keeps missing while the others score hits on other reels. One left out with
     everything else is unknown. Covers and audio names cannot be read back, so Meta
-    taking them counts as a hit.
+    taking them counts as a hit. A track Meta refused or did not attach leaves today's list.
     """
 
     blamed = set(features.get("refused") or []) | set(features.get("suspected") or [])
@@ -162,6 +162,8 @@ def _record_health(db: Database, extras: dict, features: dict, now: datetime) ->
         checks.append(("cover", "cover", True if features.get("cover") else None))
     for health_name, name, verified in checks:
         record_result(db, health_name, False if name in blamed else verified, now)
+    if extras.get("audio") and ("audio" in blamed or features.get("audio_verified") is False):
+        forget_track(db, extras["audio"]["audio_id"])
 
 
 def publish_due_jobs(

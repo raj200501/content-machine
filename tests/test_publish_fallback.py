@@ -11,7 +11,7 @@ import requests
 
 from app.config import Settings
 from app.publishing.addons import normalize_addon
-from app.publishing.instagram_meta import MAX_COVER_BYTES, InstagramMetaPublisher, MetaAPIError
+from app.publishing.instagram_meta import MAX_COVER_BYTES, ContainerFailed, InstagramMetaPublisher, MetaAPIError
 
 TOKEN = "tok-SECRET-123"
 POLL, _ = normalize_addon({"type": "poll", "question": "Would you take this offer?", "options": ["Yes", "No"]})
@@ -45,11 +45,12 @@ def meta_error(code: int, message: str, subcode: int | None = None, user_msg: st
 class FakeGraph:
     """Meta's Graph API as far as reel publishing needs it. Records what was sent."""
 
-    def __init__(self, base_url: str, containers=(), publish_reply=None, reads=None) -> None:
+    def __init__(self, base_url: str, containers=(), publish_reply=None, reads=None, statuses=None) -> None:
         self.base = base_url + "/"
         self.container_replies = list(containers)
         self.publish_reply = publish_reply or {"id": "m1"}
         self.reads = reads or {}
+        self.statuses = statuses or {"c1": "FINISHED"}  # each container's processing status
         self.sent: list[dict] = []  # container fields, one dict per POST
         self.calls: list[tuple] = []
 
@@ -59,8 +60,8 @@ class FakeGraph:
         if method == "POST" and path == "123/media":
             self.sent.append(dict(kwargs["data"]))
             return self.container_replies.pop(0) if self.container_replies else Reply({"id": "c1"})
-        if path == "c1":
-            return Reply({"status_code": "FINISHED"})
+        if path in self.statuses:
+            return Reply({"status_code": self.statuses[path], "id": path})
         if path == "123/media_publish":
             return Reply(self.publish_reply)
         if path in self.reads:
@@ -393,6 +394,66 @@ def test_the_resumable_path_drops_only_the_refused_field(tmp_path: Path, monkeyp
     assert result["upload"] == "resumable"
     assert result["features"] == {"addon": "comment_prompt", "audio_id": None, "cover": False, "audio_name": False,
                                   "dropped": ["audio"], "refused": ["audio"], "suspected": [], "addon_verified": True}
+
+
+def _waits(publisher: InstagramMetaPublisher, monkeypatch) -> list[int]:
+    """How long publish_reel lets each container take (the real poll runs; no status here needs a pause)."""
+
+    waits: list[int] = []
+    poll = publisher.poll_until_ready
+    monkeypatch.setattr(publisher, "poll_until_ready",
+                        lambda creation_id, timeout_seconds=600: waits.append(timeout_seconds) or poll(creation_id, timeout_seconds))
+    return waits
+
+
+def test_a_container_meta_cannot_finish_goes_once_more_without_the_track(tmp_path: Path, monkeypatch) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[Reply({"id": "c1"}), Reply({"id": "c2"})],
+                                 statuses={"c1": "ERROR", "c2": "FINISHED"})
+    waits = _waits(publisher, monkeypatch)
+    video, _cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, audio=AUDIO)
+
+    first, second = fake.sent
+    assert _optional(first) == {"audio_configuration", "thumb_offset", "is_ai_generated"}
+    assert _optional(second) == {"thumb_offset", "is_ai_generated"}  # voice and effects only, still labelled
+    assert result["creation_id"] == "c2" and result["instagram_media_id"] == "m1"
+    assert result["features"] == {"addon": None, "audio_id": None, "cover": False, "audio_name": False,
+                                  "dropped": ["audio"], "refused": ["audio"], "suspected": []}
+    assert waits == [600, 300]  # the second wait is shorter, to stay inside the run's time limit
+    assert fake.reads_after_publish() == []
+
+
+def test_a_direct_upload_sends_the_file_again_for_the_second_container(tmp_path: Path, monkeypatch) -> None:
+    uri = "https://rupload.facebook.com/ig-api-upload/v24.0/"
+    publisher, fake = _publisher(tmp_path, monkeypatch, url_mode=False,
+                                 containers=[Reply({"id": "c1", "uri": uri + "c1"}), Reply({"id": "c2", "uri": uri + "c2"})],
+                                 statuses={"c1": "ERROR", "c2": "FINISHED"})
+    uploads = []
+    monkeypatch.setattr(publisher.session, "post", lambda url, **k: uploads.append(url) or Reply({"success": True}))
+    video, _cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=PROMPT, audio=AUDIO)
+
+    assert uploads == [uri + "c1", uri + "c2"]
+    assert fake.sent[1]["upload_type"] == "resumable" and fake.sent[1]["caption"] == "caption"
+    assert _optional(fake.sent[1]) == {"thumb_offset", "is_ai_generated"}
+    assert result["upload"] == "resumable" and result["creation_id"] == "c2"
+    assert result["features"]["dropped"] == ["audio", "addon"] and result["features"]["refused"] == []
+    assert result["features"]["suspected"] == ["audio", "addon"]  # either one could have failed it
+
+
+@pytest.mark.parametrize(("extras", "containers"), [({"audio": AUDIO}, 2), ({}, 1)])
+def test_a_container_that_fails_without_new_features_fails_the_publish(tmp_path: Path, monkeypatch, extras, containers) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[Reply({"id": "c1"}), Reply({"id": "c2"})],
+                                 statuses={"c1": "ERROR", "c2": "ERROR"})
+    video, _cover = _files(tmp_path)
+
+    with pytest.raises(ContainerFailed, match="Meta container failed"):
+        publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, **extras)
+
+    assert len(fake.sent) == containers  # nothing new on it: failed as before, with no second container
+    assert not any(path == "123/media_publish" for _method, path, _timeout, _kw in fake.calls)
 
 
 @pytest.mark.parametrize(("name", "size"), [("cover.png", 10), ("cover.jpg", 0), ("gone.jpg", None),

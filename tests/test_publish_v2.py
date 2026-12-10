@@ -41,12 +41,13 @@ class Reply:
 class FakeMeta:
     """Every HTTP call the publisher makes, answered like Meta would."""
 
-    def __init__(self, publish_reply=None, reads=None, containers=(), refuse=None) -> None:
+    def __init__(self, publish_reply=None, reads=None, containers=(), refuse=None, statuses=()) -> None:
         self.publish_reply = publish_reply or {"id": "m1"}
         self.reads = reads or {}
         self.container_replies = list(containers)
         self.refuse = refuse  # container fields -> Meta's refusal, or None to accept
         self.status = "FINISHED"  # the container's processing status
+        self.statuses = list(statuses)  # one per container, before falling back to .status
         self.sent: list[dict] = []
         self.uploads: list[str] = []
         self.paths: list[str] = []
@@ -65,7 +66,7 @@ class FakeMeta:
             refusal = self.refuse(kwargs["data"]) if self.refuse else None
             return refusal or Reply({"id": "c1", "uri": "https://rupload.facebook.com/ig-api-upload/v24.0/c1"})
         if path == "c1":
-            return Reply({"status_code": self.status})
+            return Reply({"status_code": self.statuses.pop(0) if self.statuses else self.status})
         if path == "123/media_publish":
             return Reply(self.publish_reply)
         if path == "123":
@@ -472,6 +473,52 @@ def test_the_experiment_arm_is_the_music_the_reel_went_out_with(tmp_path: Path, 
     assert job_meta["features"]["music_source"] == post_meta["features"]["music_source"] == source
     # Rendered without the bed: a reel whose track did not attach is scored as neither arm.
     assert json.loads(db.script_by_id(script_id)["metadata_json"])["variant"] == {"music_source": source, "voice_speed": 1.0}
+
+
+def test_a_track_meta_cannot_process_costs_one_container_and_leaves_today_s_list(tmp_path: Path, monkeypatch, caplog) -> None:
+    from app.publishing.ig_audio import daily_tracks
+
+    settings, db = _setup(tmp_path, monkeypatch, ig_audio_mode="always")
+    monkeypatch.setattr(InstagramMetaPublisher, "trending_music", lambda self: [
+        {"audio_id": "a1", "title": "Lofi Study Session", "display_artist": "Cafe Beats", "duration_in_ms": 60000},
+        {"audio_id": "a2", "title": "Rainy Night Piano", "display_artist": "Cafe Beats", "duration_in_ms": 60000}])
+    day = _now(settings).date()
+    assert [track["audio_id"] for track in daily_tracks(settings, db, day)] == ["a1", "a2"]
+    fake = _meta(monkeypatch, statuses=["ERROR", "FINISHED"])  # Meta takes the track but cannot process it
+    script_id = _job(db, tmp_path, 1, {"format": "chat", "variant": {"music_source": "ig_audio"}},
+                     {"format": "chat", "thumb_offset_ms": 300, "music_plan": MUSIC, "music_source": "ig_audio"})
+    caplog.set_level(logging.DEBUG)
+
+    stats = _publish(db, settings)
+
+    assert stats["published"] == 1 and stats["failed"] == 0  # out in the same run, not hours later
+    first, second = fake.sent
+    assert "audio_configuration" in first and _optional(second) == {"thumb_offset", "is_ai_generated"}
+    job_meta, _caption, _post = _records(db, script_id)
+    assert "publish_failures" not in job_meta
+    assert job_meta["features"]["refused"] == ["audio"] and job_meta["features"]["music_source"] == "none"
+    assert _health(db) == {"ig_audio": (1, "miss")}
+    assert [track["audio_id"] for track in daily_tracks(settings, db, day)] == ["a2"]  # no other reel gets it today
+    assert TOKEN not in caplog.text
+
+
+@pytest.mark.parametrize(("audio_type", "left"), [("ORIGINAL_SOUND", ["a2"]), ("MUSIC", ["a1", "a2"])])
+def test_a_track_missing_from_the_published_reel_leaves_today_s_list(tmp_path: Path, monkeypatch, audio_type, left) -> None:
+    from app.publishing.ig_audio import daily_tracks
+
+    settings, db = _setup(tmp_path, monkeypatch, ig_audio_mode="always")
+    monkeypatch.setattr(InstagramMetaPublisher, "trending_music", lambda self: [
+        {"audio_id": "a1", "title": "Lofi Study Session", "display_artist": "Cafe Beats", "duration_in_ms": 60000},
+        {"audio_id": "a2", "title": "Rainy Night Piano", "display_artist": "Cafe Beats", "duration_in_ms": 60000}])
+    day = _now(settings).date()
+    daily_tracks(settings, db, day)
+    _meta(monkeypatch, reads={"m1": Reply({"media_audio_type": audio_type})})
+    _job(db, tmp_path, 1, {"format": "chat"},
+         {"format": "chat", "thumb_offset_ms": 300, "music_plan": MUSIC, "music_source": "ig_audio"})
+
+    assert _publish(db, settings)["published"] == 1
+
+    assert [track["audio_id"] for track in daily_tracks(settings, db, day)] == left  # a track that attached stays
 
 
 def test_voice_free_reels_get_loud_music(tmp_path: Path, monkeypatch) -> None:

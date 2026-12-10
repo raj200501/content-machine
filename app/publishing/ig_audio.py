@@ -17,7 +17,8 @@ or no usable track mean "bed", exactly as before, and so does a reel whose publi
 already failed twice (publishing then leaves new features out). If attaching fails
 at publish time the reel goes out with voice and sound effects only, and that is
 recorded: its experiment arm (``variant.music_source``) becomes "none"
-(``set_music_source``).
+(``set_music_source``), and a track Meta refused leaves today's list
+(``forget_track``).
 """
 
 from __future__ import annotations
@@ -205,6 +206,15 @@ def daily_tracks(settings: Settings, db: Database, day: date) -> list[dict]:
             (key,),
         ).fetchall()
     return [{"audio_id": r[0], "title": r[1], "artist": r[2], "duration_ms": r[3]} for r in rows]
+
+
+def forget_track(db: Database, audio_id: str) -> None:
+    """Take a track Meta refused or could not attach off today's list, so no other reel
+    gets it today (the next day's list may bring it back)."""
+
+    _ensure_table(db)
+    with db.connect() as conn:
+        conn.execute("DELETE FROM ig_audio_tracks WHERE audio_id = ?", (str(audio_id),))
 
 
 def recent_audio_ids(db: Database, script_id: int, limit: int = RECENT_REELS) -> set[str]:
