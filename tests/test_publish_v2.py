@@ -128,8 +128,14 @@ def _cover(tmp_path: Path) -> str:
     return str(cover)
 
 
+def _now(settings: Settings) -> datetime:
+    """The run's fixed clock: every check of a feature's pause uses it, never today's date."""
+
+    return datetime(2026, 12, 9, 14, 0, tzinfo=settings.tzinfo)
+
+
 def _publish(db: Database, settings: Settings, limit: int = 5) -> dict:
-    return publish_queue.publish_due_jobs(db, settings, now=datetime(2026, 12, 9, 14, 0, tzinfo=settings.tzinfo), limit=limit)
+    return publish_queue.publish_due_jobs(db, settings, now=_now(settings), limit=limit)
 
 
 def _records(db: Database, script_id: int) -> tuple[dict, str, dict]:
@@ -251,7 +257,7 @@ def test_add_ons_that_cannot_go_out_are_recorded_and_never_block_the_post(
     fake = _meta(monkeypatch)
     if paused:
         for _ in range(3):
-            record_result(db, "poll", False)
+            record_result(db, "poll", False, _now(settings))
     script_id = _job(db, tmp_path, 1, {"format": "chat", "addon": addon}, {"format": "chat"})
 
     assert _publish(db, settings)["published"] == 1
@@ -274,8 +280,10 @@ def test_three_polls_meta_could_not_attach_pause_polls(tmp_path: Path, monkeypat
         job_meta, _caption, post_meta = _records(db, script_id)
         assert job_meta["features"]["addon_verified"] is False
         assert post_meta["caption_add_on_attachment_status"] == "POLL_CREATION_FAILURE"
-    assert not feature_enabled(db, "poll")
-    assert feature_enabled(db, "poll", datetime.now(settings.tzinfo) + timedelta(days=7, minutes=1))
+    # Measured on the run's own clock, so the test does not depend on today's date.
+    assert not feature_enabled(db, "poll", _now(settings))
+    assert not feature_enabled(db, "poll", _now(settings) + timedelta(days=6, hours=23))
+    assert feature_enabled(db, "poll", _now(settings) + timedelta(days=7, minutes=1))
 
     late = _job(db, tmp_path, 4, {"format": "chat", "addon": POLL}, {"format": "chat"})
     _publish(db, settings)
