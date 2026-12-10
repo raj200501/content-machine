@@ -62,7 +62,7 @@ GAP_SECONDS = 21  # stay under small free-tier per-minute caps
 
 
 def list_tts_models(key: str) -> list[str]:
-    response = requests.get(f"{HOST}/models", params={"key": key, "pageSize": 200}, timeout=30)
+    response = requests.get(f"{HOST}/models", params={"pageSize": 200}, headers={"x-goog-api-key": key}, timeout=30)
     response.raise_for_status()
     names = [str(m.get("name", "")).removeprefix("models/") for m in response.json().get("models", [])]
     available = {n for n in names if "tts" in n}
@@ -77,7 +77,7 @@ def synthesize(key: str, model: str, text: str, speech_config: dict) -> tuple[in
     }
     started = time.monotonic()
     try:
-        response = requests.post(f"{HOST}/models/{model}:generateContent", params={"key": key}, json=body, timeout=180)
+        response = requests.post(f"{HOST}/models/{model}:generateContent", headers={"x-goog-api-key": key}, json=body, timeout=180)
     except requests.RequestException as exc:
         print(f"  request failed: {type(exc).__name__}", flush=True)
         return 0, b"", time.monotonic() - started

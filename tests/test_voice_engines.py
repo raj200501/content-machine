@@ -446,3 +446,26 @@ def test_record_voice_arm_leaves_other_scripts_alone(tmp_path) -> None:
     voice.record_voice_arm(Broken(), 1, {"voice": "kokoro:af_heart"})  # never raises
     voice.record_voice_arm(Broken(), 1, {"caption_size": 66})  # no voice arm: nothing to do
     voice.record_voice_arm(Broken(), 1, None)
+
+
+def test_studio_renders_a_two_speaker_dialogue_through_the_merged_renderer(tmp_path, kokoro) -> None:
+    # Voice v2 + Visual v2 together: speakers in the scenes reach the voice, each line gets
+    # its speaker's voice, and the render credits the arm with the narrator's voice.
+    from app.media.studio import render_studio
+    from app.writing import formats
+
+    settings = Settings(_env_file=None, output_dir=tmp_path, assets_dir=tmp_path / "assets", tts_engine="kokoro",
+                        capture_postings=False, render_fps=4, music_bed=False, sound_effects=False,
+                        database_path=tmp_path / "state.db")
+    script = formats.chat(0, random.Random(0))
+    lines = list(script.lines[:4])
+    scenes = [dict(scene, speaker=speaker) for scene, speaker in
+              zip(script.scenes[:4], ["interviewer", "narrator", "interviewer", "narrator"])]
+    meta = {"format": "chat", "scenes": scenes, "variant": {"voice": "kokoro:af_heart", "caption_size": 66}}
+    row = {"id": 7, "full_script": "\n".join(lines), "metadata_json": json.dumps(meta)}
+    artifact = render_studio(settings, row, tmp_path / "dialogue")
+    assert artifact.video_path.exists() and artifact.duration_seconds > 0
+    assert [voice_id for _text, voice_id, _speed in kokoro.calls] == ["am_puck", "af_heart", "am_puck", "af_heart"]
+    assert artifact.metadata["tts_engine"] == "kokoro:af_heart+am_puck"
+    assert artifact.metadata["voice_mode"] == "tts"
+    assert artifact.metadata["variant"] == {"voice": "kokoro:af_heart", "caption_size": 66}
