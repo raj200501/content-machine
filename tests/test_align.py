@@ -134,6 +134,19 @@ def test_real_model_transcribes_speech_when_available(tmp_path) -> None:
     assert result.matched >= 0.85
 
 
+def test_hundreds_amounts_match_the_digits_the_recognizer_writes() -> None:
+    # The voice says "$4,500" as "forty-five hundred"; the recognizer writes "$4,500".
+    assert canonical_tokens("forty-five hundred") == canonical_tokens("4,500") == ["four", "thousand", "five", "hundred"]
+    assert canonical_tokens("fifteen hundred") == canonical_tokens("1500")
+    assert canonical_tokens("five hundred") == ["five", "hundred"]
+    lines = ["The stipend is $4,500/mo.", "Plus a $1,500 bonus."]
+    heard = _heard(_sequence(["The", "stipend", "is", "$4,500", "a", "month."], 0.0))
+    heard += _heard(_sequence(["Plus", "a", "$1,500", "bonus."], 2.5))
+    result = align_lines(lines, heard, audio_seconds=4.0)
+    assert result.matched == 1.0
+    assert result.lines[0].words[3] == pytest.approx((0.9, 1.75))  # "$4,500/mo" spans "$4,500 a month."
+
+
 def test_plus_amounts_match() -> None:
     lines = ["Four roles pay $45+/hr."]
     result = align_lines(lines, _heard(_sequence(["Four", "roles", "pay", "45", "plus", "an", "hour."], 0.0)))

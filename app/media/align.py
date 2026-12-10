@@ -83,6 +83,8 @@ _PAIRS = {
     ("per", "cent"): "percent",
 }
 _SCALE_WORDS = {"hundred", "thousand", "million", "billion"}
+# The voice says "$4,500" as "forty-five hundred"; the recognizer writes 4,500.
+_HUNDREDS = {tuple(number_words(n).replace("-", " ").split()): n * 100 for n in range(11, 100) if n % 10}
 
 
 def _ordinal(n: int) -> str:
@@ -137,12 +139,28 @@ def normalize_tokens(text: str) -> list[str]:
     return [token for token in (word.strip("'") for word in s.split()) if token]
 
 
+def _hundreds(tokens: list[str], index: int) -> tuple[int, int] | None:
+    """'forty five hundred' at ``index`` -> (4500, tokens used)."""
+
+    for size in (2, 1):
+        words = tuple(tokens[index : index + size])
+        if len(words) == size and words in _HUNDREDS and tokens[index + size : index + size + 1] == ["hundred"]:
+            return _HUNDREDS[words], size + 1
+    return None
+
+
 def _canonical(tokens: list[str]) -> list[tuple[str, int, int]]:
     """Merge known spellings across tokens; each result keeps the [first, last] source index."""
 
     out: list[tuple[str, int, int]] = []
     index = 0
     while index < len(tokens):
+        found = _hundreds(tokens, index)
+        if found:  # "forty five hundred" -> "four thousand five hundred"
+            value, used = found
+            out += [(word, index, index + used - 1) for word in number_words(value).split()]
+            index += used
+            continue
         token = tokens[index]
         following = tokens[index + 1] if index + 1 < len(tokens) else ""
         merged = _PAIRS.get((token, following))
