@@ -45,7 +45,7 @@ class FakeGraph:
     def __init__(self) -> None:
         self.media: dict[str, list[dict]] = {}
         self.calls: list[tuple] = []
-        self.errors: dict[tuple[str, str], tuple[int, int]] = {}
+        self.errors: dict[tuple[str, str], tuple[int, ...]] = {}  # (status, code) or (status, code, subcode)
         self.drops: dict[tuple[str, str], bool] = {}  # connection drops; True = the write landed first
         self.ids = itertools.count(9000)
 
@@ -76,8 +76,9 @@ class FakeGraph:
         body = dict(params or {}) | dict(data or {})
         self.calls.append((method, path, body, json))
         if (method, path) in self.errors:
-            status, code = self.errors[(method, path)]
-            return FakeResponse({"error": {"code": code, "message": "denied"}}, status)
+            status, code, *subcode = self.errors[(method, path)]
+            error = {"code": code, "message": "denied"} | ({"error_subcode": subcode[0]} if subcode else {})
+            return FakeResponse({"error": error}, status)
         landed = self.drops.get((method, path))
         if landed is False:
             raise requests.ConnectionError(f"connection dropped calling {url}")
@@ -690,6 +691,71 @@ def test_a_post_meta_refused_is_tried_again_by_a_later_run(tmp_path, write) -> N
     assert len(seeded) == 1 and len(answers) == 1
     rows = _rows(db)
     assert rows["seed:m1"]["status"] == "seeded" and rows[fan]["status"] == "replied"
+
+
+@pytest.mark.parametrize("error", [(400, 368), (400, 341), (400, 2), (403, 25, 2207050)])
+def test_a_policy_block_ends_the_run_and_its_comment_is_answered_later(tmp_path, error) -> None:
+    settings = _settings(tmp_path)
+    db = _db(settings)
+    _post(db, "m1", hours_ago=2)
+    graph = FakeGraph()
+    fans = [graph.add("m1", "thanks, so helpful!", user=f"fan{index}", minutes_ago=60 - index) for index in range(6)]
+    for cid in fans:
+        graph.errors[("POST", f"{cid}/replies")] = error  # "wait and retry", a limit or a restricted account
+
+    first = _run(db, settings, graph)
+
+    assert first["stopped"].startswith(f"HTTP {error[0]} code {error[1]}") and len(graph.posted("/replies")) == 1
+    assert _rows(db)[fans[0]]["status"] == "pending"  # nothing was posted, so it is not lost
+    graph.errors.clear()
+    assert _run(db, settings, graph)["replied"] == 6
+    assert sorted(_targets(graph)[1:]) == sorted(fans)
+
+
+@pytest.mark.parametrize("error", [(400, 20, 1772111), (400, 4, 2207051)])
+@pytest.mark.parametrize("write", ["seed", "reply"])
+def test_a_comment_rejected_as_spam_pauses_every_write_for_a_day(tmp_path, write, error) -> None:
+    settings = _settings(tmp_path, comment_hide_spam=True)
+    db = _db(settings)
+    _post(db, "m1", hours_ago=1, metadata={"first_comment": "Which line would you cut?"} if write == "seed" else {})
+    graph = FakeGraph()
+    fans = [graph.add("m1", "thanks, so helpful!", user=f"fan{index}", minutes_ago=50 - index) for index in range(3)]
+    graph.errors[("POST", "m1/comments" if write == "seed" else f"{fans[0]}/replies")] = error
+
+    first = _run(db, settings, graph)
+
+    assert first["stopped"] == "HTTP {} code {}/{}".format(*error)
+    assert _rows(db)["seed:m1" if write == "seed" else fans[0]]["status"] == "flagged"  # never tried again
+    graph.errors.clear()
+    graph.add("m1", "Free templates at linktr.ee/freebies", user="bot_one", minutes_ago=10)
+    before = len(graph.calls)
+    paused = _run(db, settings, graph, now=NOW + timedelta(hours=23))
+    assert paused["paused"] == 1 and paused["replied"] == paused["seeded"] == paused["hidden"] == 0
+    assert [call[0] for call in graph.calls[before:]] == ["GET", "GET"]  # reads only: no reply, seed or hide
+
+    before = len(graph.posted("/replies"))
+    resumed = _run(db, settings, graph, now=NOW + timedelta(hours=25))
+    assert "paused" not in resumed
+    assert len(graph.posted("/comments")) == (1 if write == "seed" else 0)  # the flagged seed is never retried
+    answered = fans if write == "seed" else fans[1:]
+    assert sorted(_targets(graph)[before:]) == sorted(answered)
+
+
+def test_writes_are_spaced_out_even_after_a_failed_one(tmp_path, monkeypatch) -> None:
+    settings = _settings(tmp_path)
+    db = _db(settings)
+    _post(db, "m1", hours_ago=2)
+    graph = FakeGraph()
+    fans = [graph.add("m1", "thanks, so helpful!", user=f"fan{index}", minutes_ago=50 - index) for index in range(3)]
+    graph.errors[("POST", f"{fans[0]}/replies")] = (400, 100)  # this reply alone is refused; the run goes on
+    sleeps: list[float] = []
+    monkeypatch.setattr(comments, "JITTER_SECONDS", (1.0, 3.0))
+    monkeypatch.setattr(comments.time, "sleep", sleeps.append)
+
+    stats = _run(db, settings, graph)
+
+    assert stats["failed"] == 1 and stats["replied"] == 2 and len(graph.posted("/replies")) == 3
+    assert len(sleeps) == 2 and all(1.0 <= pause <= 3.0 for pause in sleeps)  # before every write but the first
 
 
 @pytest.mark.parametrize(

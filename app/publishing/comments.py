@@ -43,17 +43,24 @@ BUDGET_SECONDS = 45.0  # one whole run: fetches, the seeded comment, replies, mo
 CALL_SECONDS = 10.0  # one Graph API call
 MODEL_SECONDS = 12.0  # one model call
 MODEL_CALLS_PER_RUN = 3
-JITTER_SECONDS = (1.0, 3.0)  # pause between replies
+JITTER_SECONDS = (1.0, 3.0)  # pause between write POSTs, failed ones too
 POST_WINDOW = timedelta(days=7)
 SEED_WINDOW = timedelta(hours=6)
 MAX_COMMENT_AGE = timedelta(days=3)
+FLAG_PAUSE = timedelta(hours=24)  # after Instagram rejects one of our comments as spam, write nothing
 MAX_REPLY_CHARS = 180
 MAX_SEED_CHARS = 300
 COMMENT_FIELDS = "id,timestamp,text,username,hidden,replies{id,timestamp,text,username,hidden}"
-# Throttling, missing permission or a bad token: stop this run and try again next tick.
-STOP_CODES = {4, 10, 17, 32, 190, 200, 613, 80001, 80002}
+# Meta refused the call, so stop this run and try again next tick: throttling and app limits (4, 17, 32,
+# 341, 613), "wait and retry" (1, 2, 368: a temporary policy block), a restricted account (25), missing
+# permission (10, 200-299) or a bad token (102, 190).
+STOP_CODES = {1, 2, 4, 10, 17, 25, 32, 102, 190, 341, 368, 613, 80001, 80002, *range(200, 300)}
+# Instagram rejected the comment itself as spam (20/1772111; 4/2207051 when publishing): that one is never
+# retried, and the engine writes nothing for FLAG_PAUSE.
+FLAG_CODES = {20}
+FLAG_SUBCODES = {1772111, 2207051}
 REPLY_KINDS = ("quiz", "question", "disagree", "praise", "emoji")
-DONE = {"replied", "skipped", "failed", "hidden", "expired"}
+DONE = {"replied", "skipped", "failed", "flagged", "hidden", "expired"}
 GOOGLE_URLS = (
     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
     "https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent",
@@ -307,11 +314,12 @@ the recruiter. Reply with the reply text only."""
 
 
 class _Stop(Exception):
-    """End this run early (budget spent, throttled, missing permission, network trouble)."""
+    """End this run early (budget spent, throttled, blocked, missing permission, network trouble)."""
 
-    def __init__(self, reason: str, *, refused: bool = False) -> None:
+    def __init__(self, reason: str, *, refused: bool = False, flagged: bool = False) -> None:
         super().__init__(reason)
-        self.refused = refused  # Meta answered with a refusal, so the call changed nothing
+        self.refused = refused or flagged  # Meta answered with a refusal, so the call changed nothing
+        self.flagged = flagged  # Instagram rejected this comment as spam: never retry it
 
 
 def _utc(value: datetime | None) -> datetime:
@@ -662,14 +670,24 @@ def _graph(publisher: InstagramMetaPublisher, method: str, path: str, timeout: f
         raise _Stop(type(exc).__name__) from None
     if response.status_code >= 400:
         try:
-            code = int((response.json().get("error") or {}).get("code"))
+            error = response.json().get("error") or {}
+            code, subcode = error.get("code"), error.get("error_subcode")
         except (ValueError, TypeError, AttributeError):
-            code = None
-        reason = f"HTTP {response.status_code} code {code}"
-        if response.status_code >= 500 or response.status_code == 429 or code in STOP_CODES:
-            raise _Stop(reason, refused=response.status_code < 500)
+            code = subcode = None
+        code, subcode = _int(code), _int(subcode)
+        reason = f"HTTP {response.status_code} code {code}" + (f"/{subcode}" if subcode else "")
+        flagged = code in FLAG_CODES or subcode in FLAG_SUBCODES
+        if flagged or response.status_code >= 500 or response.status_code == 429 or code in STOP_CODES:
+            raise _Stop(reason, refused=response.status_code < 500, flagged=flagged)
         raise MetaAPIError(reason, code=code)
     return response.json()
+
+
+def _int(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _recent_posts(db: Database, now: datetime) -> list[dict]:
@@ -766,7 +784,8 @@ class _Run:
         self.own_ids: set[str] = set()
         self.replies_left = 0
         self.model_calls_left = MODEL_CALLS_PER_RUN
-        self.posted = 0
+        self.writes = 0  # write POSTs sent this run, failed ones too
+        self.paused = False  # Instagram flagged one of our comments as spam within FLAG_PAUSE
 
     def left(self) -> float:
         return self.deadline - time.monotonic()
@@ -777,10 +796,21 @@ class _Run:
             raise _Stop("time budget")
         return _graph(self.publisher, method, path, min(CALL_SECONDS, left), **kwargs)
 
+    def pause(self) -> None:
+        """A short random pause before every write POST but the first, failed ones included.
+        Called before an intent is recorded, so running out of time here loses nothing."""
+
+        if self.writes:
+            pause = random.uniform(*JITTER_SECONDS)
+            if self.left() < pause + 5:
+                raise _Stop("time budget")
+            time.sleep(pause)
+
     def send(self, path: str, message: str) -> dict:
         """POST a comment or reply whose intent is already recorded. The budget is checked
         before the intent, never here: stopping now would lose the write for good."""
 
+        self.writes += 1
         return _graph(self.publisher, "POST", path, max(3.0, min(CALL_SECONDS, self.left())),
                       data={"message": message, "access_token": self.token})
 
@@ -802,6 +832,11 @@ class _Run:
         with self.db.connect() as conn:
             conn.execute("UPDATE ig_comments SET status = 'expired' WHERE status = 'pending' AND created_at < ?",
                          (_iso(self.now - MAX_COMMENT_AGE),))
+            flagged = conn.execute("SELECT COUNT(*) FROM ig_comments WHERE status = 'flagged' AND replied_at >= ?",
+                                   (_iso(self.now - FLAG_PAUSE),)).fetchone()[0]
+        if flagged:
+            self.paused, self.replies_left = True, 0  # comments are still read and stored, never answered
+            self.stats["paused"] = 1
 
     def is_self(self, comment: dict) -> bool:
         name = str(comment.get("username") or "").lower()
@@ -897,11 +932,7 @@ class _Run:
         if self.left() < 8:
             raise _Stop("time budget")
         message, used_model, judged = self.compose(post, str(comment.get("text") or ""), cid, kind)
-        if self.posted:
-            pause = random.uniform(*JITTER_SECONDS)
-            if self.left() < pause + 5:
-                raise _Stop("time budget")
-            time.sleep(pause)
+        self.pause()
         if self.left() < 5:
             raise _Stop("time budget")
         stamp = _iso(self.now)
@@ -915,7 +946,9 @@ class _Run:
             self.stats["failed"] += 1
             return
         except _Stop as stop:
-            if stop.refused:  # throttled or no permission: nothing was posted, so a later run may try
+            if stop.flagged:  # rejected as spam: never again for this comment, and no writes for a while
+                self.save(cid, post, created, kind=kind, status="flagged", replied_at=stamp)
+            elif stop.refused:  # throttled, blocked or no permission: nothing was posted, so a later run may try
                 self.save(cid, post, created, kind=kind, status="pending")
             raise
         reply_id = str(data.get("id") or "")
@@ -925,7 +958,6 @@ class _Run:
             self.own_ids.add(reply_id)
         ours.append({"id": reply_id, "timestamp": stamp})
         self.replies_left -= 1
-        self.posted += 1
         self.stats["replied"] += 1
         self.stats["judged"] += int(judged)
         self.stats["model"] += int(used_model)
@@ -947,6 +979,10 @@ class _Run:
         return _pick(TEMPLATES[kind], cid), False, False
 
     def hide(self, cid: str) -> bool:
+        if self.paused:
+            return False
+        self.pause()
+        self.writes += 1
         try:
             self.call("POST", cid, data={"hide": "true", "access_token": self.token})
         except MetaAPIError as exc:
@@ -982,6 +1018,9 @@ class _Run:
                 or DELIVERY.search(text) or KEYWORD_CTA.search(text)):
             self.save(key, post, self.now, kind="seed", status="blocked", from_self=True)
             return
+        if self.paused:
+            return
+        self.pause()
         if self.left() < 5:
             raise _Stop("time budget")
         intent = {"comment_id": key, "media_id": post["media_id"], "post_id": post["post_id"],
@@ -998,7 +1037,9 @@ class _Run:
             self.stats["failed"] += 1
             return
         except _Stop as stop:
-            if stop.refused:  # throttled or no permission: nothing was posted, so a later run may try
+            if stop.flagged:  # rejected as spam: never again, and no writes for a while
+                self.save(key, post, self.now, kind="seed", status="flagged", from_self=True, replied_at=_iso(self.now))
+            elif stop.refused:  # throttled or no permission: nothing was posted, so a later run may try
                 with self.db.connect() as conn:
                     conn.execute("DELETE FROM ig_comments WHERE comment_id = ? AND status = 'seeding'", (key,))
                 self.rows.pop(key, None)
