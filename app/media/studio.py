@@ -1921,6 +1921,16 @@ def stand_ins(events: list[tuple[float, str]]) -> list[tuple[float, str]]:
     return extra
 
 
+CUT_LEAD = 0.3  # s before a cut that a sound still reads as the cut's own
+CUT_COVER = 0.75  # s into the incoming shot: its opening sound is the cut's sound
+
+
+def cut_covered(events: list[tuple[float, str]], cut: float, audible: set[str] | None) -> bool:
+    """True when something audible plays from just before the cut to CUT_COVER after it."""
+
+    return any(-CUT_LEAD < at - cut < CUT_COVER and (audible is None or name in audible) for at, name in events)
+
+
 def sound_events(shots: list[Shot]) -> list[tuple[float, str]]:
     """(time, name) sound events, names only from motion.SFX_NAMES (CONTRACTS section 3)."""
 
@@ -1984,10 +1994,12 @@ def sound_events(shots: list[Shot]) -> list[tuple[float, str]]:
         elif mark.kind == "shake":
             events.append((mark.at, "buzzer"))
     events += stand_ins(events)
-    # A cut with nothing audible on it still gets a soft whoosh.
+    # A shot that opens with its own sound (the cash register as the pay lands, the
+    # buzzer on the bad answer) needs nothing on its cut. Only a cut that would stay
+    # silent gets a soft whoosh, never a whoosh plus a second hit a moment later.
     audible = playable_sounds()
     for shot in shots[1:]:
-        if not any(abs(at - shot.line.start) < 0.3 and (audible is None or name in audible) for at, name in events):
+        if not cut_covered(events, shot.line.start, audible):
             events.append((shot.line.start, "whoosh"))
     seen, unique = set(), []
     for at, name in sorted(events):
