@@ -16,7 +16,8 @@ Graph API calls (Facebook Login; the token has instagram_manage_comments):
 - POST /{comment-id}/replies  message=...         always on the top-level comment of the thread
 - POST /{media-id}/comments   message=...         the seeded first comment
 - POST /{comment-id}          hide=true           sure spam (links, follow bait, scams), only with COMMENT_HIDE_SPAM
-Private replies (POST /{ig-user-id}/messages) stay dormant behind ``messaging_capable``.
+Private replies (POST /{ig-user-id}/messages) stay dormant behind ``messaging_capable``, which
+reads the token's scopes (GET /debug_token) once per process, only with DM_FUNNEL_ENABLED.
 """
 
 from __future__ import annotations
@@ -34,7 +35,6 @@ import requests
 from app.config import Settings
 from app.db import Database
 from app.publishing.instagram_meta import InstagramMetaPublisher, MetaAPIError
-from app.publishing.token_health import token_health
 from app.utils import json_loads
 
 LOG = logging.getLogger(__name__)
@@ -226,6 +226,11 @@ DELIVERY = re.compile(
     r"review|look|check|reply|answer|cover|make|help)\b"
     r"|\b(?:it'?s|they'?re) (?:all )?yours\b",
     re.I,
+)
+# A keyword call to action ("Comment GUIDE", "comment 'SHEET' for the list"): it only works with a DM behind it.
+KEYWORD_CTA = re.compile(
+    r"\b(?i:comment|type|reply|write|drop)\s+(?:(?i:the\s+word)\s+)?[\"'“”‘’]?[A-Z][A-Z0-9]+\b[\"'“”‘’]?"
+    r"(?=\s*(?:$|[!.,:;👇⬇]|(?i:and|for|to|if|below)\b|&))"
 )
 LINK_PROMISE = re.compile(
     r"\b(?:link in (?:my |our |the )?bio|bio link|links? below|click|tap the link|pinned|"
@@ -971,8 +976,10 @@ class _Run:
         if self.now - post["published_at"] > SEED_WINDOW:
             return
         text = post["first_comment"]
-        if len(text) > MAX_SEED_CHARS or URL.search(text) or (DM_PROMISE.search(text)
-                                                               and not messaging_capable(self.settings)):
+        # Nothing turns a keyword comment into a DM yet (see messaging_capable), so a first comment
+        # never promises one, nor anything sent later, whatever the DM gate says.
+        if (len(text) > MAX_SEED_CHARS or LINK.search(text) or DOMAIN.search(text) or DM_PROMISE.search(text)
+                or DELIVERY.search(text) or KEYWORD_CTA.search(text)):
             self.save(key, post, self.now, kind="seed", status="blocked", from_self=True)
             return
         if self.left() < 5:
@@ -1041,21 +1048,40 @@ def sync_and_reply(db: Database, settings: Settings, now: datetime | None = None
 # --- Dormant DM funnel ----------------------------------------------------------------------
 
 
+class _QuickPublisher(InstagramMetaPublisher):
+    """One attempt per Graph API call with a short timeout: for checks that must never hold a run up."""
+
+    def _request(self, method: str, path: str, **kwargs) -> dict:
+        return _graph(self, method, path.lstrip("/"), CALL_SECONDS, **kwargs)
+
+
+_MESSAGING: dict[str, bool] = {}  # per process, by a hash of the token: one check however often asked
+
+
 def messaging_capable(settings: Settings) -> bool:
     """True only when a private reply (DM) can really be sent: DM_FUNNEL_ENABLED is on and the
-    token carries instagram_manage_messages. Formats check this before promising a DM.
+    token carries instagram_manage_messages. ``private_reply`` sends nothing otherwise.
+
+    True is not enough to promise a DM. Nothing turns a keyword comment into a private reply
+    yet, so no reel, caption or first comment may promise one ("Comment GUIDE and I'll DM
+    you"), whatever this returns; seeded first comments that do are blocked. That step, once
+    built, goes behind this gate, rate-limited, with a public reply sent as well.
 
     The account must also allow message access (Instagram app > Messages > Connected tools),
-    which the API cannot show in advance; keep DM_FUNNEL_ENABLED off until it does."""
+    which the API cannot show in advance; keep DM_FUNNEL_ENABLED off until it does. The token
+    is checked once per process, in one short call without retries."""
 
     if not settings.dm_funnel_enabled or settings.dry_run or not settings.instagram_access_token:
         return False
-    try:
-        health = token_health(settings, datetime.now(timezone.utc))
-    except Exception as exc:
-        LOG.info("Messaging check failed (%s); private replies stay off", type(exc).__name__)
-        return False
-    return bool(health.get("valid")) and "instagram_manage_messages" in (health.get("scopes") or [])
+    key = hashlib.sha256(settings.instagram_access_token.encode("utf-8")).hexdigest()
+    if key not in _MESSAGING:
+        try:
+            status = _QuickPublisher(settings).token_status()
+        except Exception as exc:  # status codes only, never Meta's text
+            LOG.info("Messaging check failed (%s); private replies stay off", type(exc).__name__)
+            status = {}
+        _MESSAGING[key] = bool(status.get("valid")) and "instagram_manage_messages" in (status.get("scopes") or [])
+    return _MESSAGING[key]
 
 
 def private_reply(settings: Settings, comment_id: str, text: str, *,

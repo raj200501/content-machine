@@ -131,7 +131,8 @@ class Settings(BaseSettings):
     # Hide sure spam (links, follow-for-follow, scams); other promotion is only skipped.
     comment_hide_spam: bool = False
     # Private-reply DMs: also need instagram_manage_messages on the token and message access
-    # allowed on the account. Formats never promise a DM unless comments.messaging_capable().
+    # allowed on the account. Nothing sends a DM for a keyword comment yet, so no reel, caption
+    # or first comment may promise one; seeded first comments that do are blocked.
     dm_funnel_enabled: bool = False
     # --- end comments package ---
 

@@ -107,6 +107,7 @@ class FakeGraph:
 @pytest.fixture(autouse=True)
 def _fast_and_offline(monkeypatch):
     monkeypatch.setattr(comments, "JITTER_SECONDS", (0.0, 0.0))
+    monkeypatch.setattr(comments, "_MESSAGING", {})  # the DM gate's per-process cache starts empty
 
     def no_network(*args, **kwargs):
         raise AssertionError("no network in tests")
@@ -691,16 +692,36 @@ def test_a_post_meta_refused_is_tried_again_by_a_later_run(tmp_path, write) -> N
     assert rows["seed:m1"]["status"] == "seeded" and rows[fan]["status"] == "replied"
 
 
-def test_a_first_comment_that_promises_a_dm_is_never_posted(tmp_path) -> None:
-    settings = _settings(tmp_path)
+@pytest.mark.parametrize(
+    ("first_comment", "posted"),
+    [
+        ("Comment SHEET and I'll send you the list in your DMs", False),
+        ("Comment GUIDE and I'll DM you the checklist", False),
+        ("Comment GUIDE and we'll get you our free resume template", False),
+        ("Comment LIST and it's yours 👇", False),
+        ("Want the 40 internships paying $50+/hr? Comment SHEET", False),
+        ("Comment your answer below 👇", True),
+        ("Which would you pick? Comment A, B or C", True),
+    ],
+)
+def test_a_first_comment_that_promises_a_dm_is_never_posted(tmp_path, monkeypatch, first_comment, posted) -> None:
+    # Nothing turns a keyword comment into a DM, so the promise is blocked even with the DM gate open.
+    monkeypatch.setattr(comments, "messaging_capable", lambda settings: True)
+
+    def never(*args, **kwargs):
+        raise AssertionError("no DM is ever sent from a run")
+
+    monkeypatch.setattr(comments, "private_reply", never)
+    settings = _settings(tmp_path, dm_funnel_enabled=True)
     db = _db(settings)
-    _post(db, "fresh", hours_ago=1, metadata={"first_comment": "Comment SHEET and I'll send you the list in your DMs"})
+    _post(db, "fresh", hours_ago=1, metadata={"first_comment": first_comment})
     graph = FakeGraph()
+    graph.add("fresh", "GUIDE", user="fan_one")
 
     _run(db, settings, graph)
 
-    assert not graph.posted("/comments")
-    assert _rows(db)["seed:fresh"]["status"] == "blocked"
+    assert len(graph.posted("/comments")) == int(posted) and not graph.posted("/messages")
+    assert _rows(db)["seed:fresh"]["status"] == ("seeded" if posted else "blocked")
 
 
 def test_logs_stats_and_db_never_hold_comment_text_or_usernames(tmp_path, monkeypatch, caplog) -> None:
@@ -748,11 +769,31 @@ def test_private_replies_stay_dormant_until_the_gate_opens(tmp_path, monkeypatch
     assert graph.calls == []
 
     scopes.append("instagram_manage_messages")
+    assert comments.messaging_capable(opened) is False  # the token is checked once per process
+    comments._MESSAGING.clear()  # a new process
     assert comments.messaging_capable(opened) is True
     assert comments.private_reply(opened, "c1", "Here you go", publisher=_publisher(opened, graph)) == "m_1"
     method, path, body, payload = graph.calls[-1]
     assert (method, path, body) == ("POST", "111/messages", {"access_token": "token"})
     assert payload == {"recipient": {"comment_id": "c1"}, "message": {"text": "Here you go"}}
+
+
+def test_the_dm_gate_checks_the_token_once_quickly_and_without_retries(tmp_path, monkeypatch) -> None:
+    timeouts: list[float] = []
+
+    def dropped(self, method, url, timeout=None, **kwargs):
+        timeouts.append(timeout)
+        raise requests.ConnectionError("connection dropped")
+
+    monkeypatch.setattr(requests.Session, "request", dropped)
+    settings = _settings(tmp_path, dm_funnel_enabled=True)
+    started = time.monotonic()
+
+    assert comments.messaging_capable(settings) is False
+    assert comments.messaging_capable(settings) is False
+
+    assert timeouts == [comments.CALL_SECONDS]  # one short attempt, no retries, then the cached answer
+    assert time.monotonic() - started < 5
 
 
 def test_a_spent_budget_or_missing_permission_ends_the_run_quietly(tmp_path, monkeypatch) -> None:
