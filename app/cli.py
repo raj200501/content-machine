@@ -321,7 +321,7 @@ def grow_preview() -> None:
     import tempfile
 
     from app.db import Database
-    from app.writing.library_growth import generated_items, grow_libraries
+    from app.writing.library_growth import CONTENT_KINDS, generated_items, grow_libraries
 
     logging.basicConfig(level=logging.INFO)
     with tempfile.TemporaryDirectory() as tmp:
@@ -332,9 +332,10 @@ def grow_preview() -> None:
         for reason in stats.get("rejected", [])[:20]:
             print(f"  rejected: {reason}")
         print(f"grades: {stats.get('grades')}")
+        print(f"content rotation: {stats.get('rotation')}")
         for note in stats.get("notes", []):
             print(f"  note: {note[:400]}")
-        for kind in ("redline", "chat"):
+        for kind in ("redline", "chat", *CONTENT_KINDS):
             for key, item in generated_items(scratch, kind):
                 print(f"({kind} {key}) " + json.dumps(item)[:600])
 

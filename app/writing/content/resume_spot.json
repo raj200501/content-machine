@@ -1,0 +1,743 @@
+[
+  {
+    "id": "fraud-model-99-accuracy",
+    "role_context": "ML intern resume (example)",
+    "bullets": [
+      "Labeled 3,000 chargeback disputes to build a training set",
+      "Built a fraud model with 99% accuracy",
+      "Served the model behind FastAPI at 40 ms p95",
+      "Wrote a drift monitor that alerts when inputs shift"
+    ],
+    "weak_index": 1,
+    "why_weak": "If 99% of payments are legit, guessing 'legit' scores 99% too.",
+    "rewrite": "Caught 84% of fraud (was 61%) at a 2% false-alarm rate",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line hides a problem?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend whose model is 99% accurate.",
+    "verification": "documented",
+    "source": "https://developers.google.com/machine-learning/crash-course/classification/accuracy-precision-recall (section 'Accuracy': if one class appears 1% of the time, a model that always predicts the other class scores 99% accuracy 'despite being useless')"
+  },
+  {
+    "id": "word-excel-powerpoint",
+    "role_context": "SWE intern resume (example)",
+    "bullets": [
+      "Wrote a Rust duplicate-photo finder with 310 GitHub stars",
+      "Proficient in Word, Excel, and PowerPoint",
+      "Built a QR check-in app 600 lab students use each week"
+    ],
+    "weak_index": 1,
+    "why_weak": "Everyone's assumed to know these. Spend the line on proof.",
+    "rewrite": "Built a spreadsheet-to-SQL sync that saves the lab 5 hours a week",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line would you delete?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3"
+      ]
+    },
+    "send_line": "Send this to the friend with PowerPoint listed under Skills."
+  },
+  {
+    "id": "company-description",
+    "role_context": "Fintech intern resume (example)",
+    "bullets": [
+      "Fast-growing fintech startup serving 2M users nationwide",
+      "Built the card-freeze feature, used 9,000 times in month 1",
+      "Cut flaky tests from 40 to 3 by isolating shared test data",
+      "Added alerts that caught 2 payment outages in under 5 min"
+    ],
+    "weak_index": 0,
+    "why_weak": "That's the company's win, not yours. Context goes in the header line.",
+    "rewrite": "Rebuilt password reset for 2M users; lockout tickets fell 18%",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line isn't the intern's win?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend whose first bullet is their company's pitch."
+  },
+  {
+    "id": "weather-app-tutorial",
+    "role_context": "Frontend intern resume (example)",
+    "bullets": [
+      "Rebuilt a club sign-up form; drop-offs fell from 40% to 12%",
+      "Made a course planner 1,100 students used at enrollment",
+      "Built a weather app using a public API",
+      "Fixed 23 screen-reader bugs from an accessibility audit"
+    ],
+    "weak_index": 2,
+    "why_weak": "No one checks your app for the weather. Build something people use.",
+    "rewrite": "Built a bus-arrival widget for 3 campus stops; 240 riders a day",
+    "engagement": {
+      "type": "poll",
+      "question": "Which project proves the least?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend whose portfolio is three weather apps."
+  },
+  {
+    "id": "attended-standups",
+    "role_context": "Backend new grad resume (example)",
+    "bullets": [
+      "Added rate limiting that blocks 2M bot requests a day",
+      "Attended daily standups and sprint planning",
+      "Moved 14 cron jobs to a queue, ending missed nightly runs",
+      "Wrote the runbook on-call uses for payment failures"
+    ],
+    "weak_index": 1,
+    "why_weak": "Everyone on the team attended. What did only you do?",
+    "rewrite": "Demoed 4 features at sprint review; all shipped to 8,000 users",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line is doing no work?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the new grad whose resume lists their meetings."
+  },
+  {
+    "id": "detail-oriented-typo",
+    "role_context": "New grad resume (example)",
+    "bullets": [
+      "Detail-oriented and thorough with documentaton",
+      "Built a meal-swap app 1,500 students use each semester",
+      "Cut API error rate from 3% to 0.2% with input validation",
+      "Wrote a retry queue that recovered 4,000 failed uploads"
+    ],
+    "weak_index": 0,
+    "why_weak": "It claims attention to detail. Now check how it spells documentation.",
+    "rewrite": "Caught 6 billing bugs in code review before they shipped",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line just failed its own test?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend who calls themselves detail-oriented."
+  },
+  {
+    "id": "tickets-closed-count",
+    "role_context": "SWE intern resume (example)",
+    "bullets": [
+      "Built an alert bot that pages on-call within 30 seconds",
+      "Cut CI time from 22 to 7 minutes by caching dependencies",
+      "Wrote a migration that moved 2M rows with zero downtime",
+      "Closed 87 tickets in 12 weeks"
+    ],
+    "weak_index": 3,
+    "why_weak": "Tickets count effort, not impact. Which one actually mattered?",
+    "rewrite": "Fixed a timezone bug behind 40% of support tickets",
+    "engagement": {
+      "type": "poll",
+      "question": "Which number here means nothing?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the intern bragging about their ticket count."
+  },
+  {
+    "id": "titanic-survival-model",
+    "role_context": "Data science intern resume (example)",
+    "bullets": [
+      "Forecast dining-hall traffic from 8 weeks of swipe data",
+      "Built an A/B test readout the growth team reused 11 times",
+      "Predicted Titanic survival with a random forest"
+    ],
+    "weak_index": 2,
+    "why_weak": "It's the classic starter dataset. Bring data nobody else has.",
+    "rewrite": "Predicted club event turnout within 8 people from 2 years of RSVPs",
+    "engagement": {
+      "type": "comment_prompt",
+      "prompt": "What dataset did you train your first model on?"
+    },
+    "send_line": "Send this to the friend whose only model predicts the Titanic.",
+    "verification": "community",
+    "source": "Community-reported: Dataquest's 'Kaggle Fundamentals: The Titanic Competition' calls it the most popular of Kaggle's competitions designed for beginners (https://www.dataquest.io/blog/kaggle-fundamentals/)"
+  },
+  {
+    "id": "familiar-with-git",
+    "role_context": "First internship resume (example)",
+    "bullets": [
+      "Built a carpool board for commuters; 900 rides matched",
+      "Wrote a bash script that sets up the lab VM in 4 minutes",
+      "Fixed a race condition that double-booked club tickets",
+      "Familiar with Git, Linux, and Docker"
+    ],
+    "weak_index": 3,
+    "why_weak": "Familiar means you've heard of it. Show something you shipped with it.",
+    "rewrite": "Dockerized a 3-service app so new members run it with 1 command",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line is dead weight?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend who's 'familiar with' everything."
+  },
+  {
+    "id": "high-school-honor-society",
+    "role_context": "CS junior resume (example)",
+    "bullets": [
+      "Built a course-swap board; 700 students traded sections",
+      "Built a refund API as a fintech intern; 1,200 calls a day",
+      "Ran 3 intro-to-Git workshops for 120 freshmen",
+      "National Honor Society member, high school"
+    ],
+    "weak_index": 3,
+    "why_weak": "High school did its job. Your college work beats it now.",
+    "rewrite": "Built the club's ranked-choice voting tool; 1,400 ballots cast",
+    "engagement": {
+      "type": "comment_prompt",
+      "prompt": "When did you take high school off your resume?"
+    },
+    "send_line": "Send this to the junior whose resume still mentions high school."
+  },
+  {
+    "id": "typing-speed-wpm",
+    "role_context": "Sophomore's first resume (example)",
+    "bullets": [
+      "Built a lost-and-found site for 2 dorms; 58 items returned",
+      "Tutored 12 students in intro Java, 3 hours a week",
+      "Ranked 4th of 62 in the campus programming contest",
+      "Typing speed: 95 WPM"
+    ],
+    "weak_index": 3,
+    "why_weak": "It's a number, just not one they're hiring for.",
+    "rewrite": "Built a grade calculator 900 classmates used during finals week",
+    "engagement": {
+      "type": "poll",
+      "question": "Which number belongs on a different resume?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend who brags about their typing speed."
+  },
+  {
+    "id": "stock-price-lstm",
+    "role_context": "Quant intern resume (example)",
+    "bullets": [
+      "Built a backtester that replays 5 years of minute data",
+      "Predicted stock prices with an LSTM",
+      "Cut a pricing script from 40 minutes to 3 with NumPy"
+    ],
+    "weak_index": 1,
+    "why_weak": "Did it beat guessing yesterday's price? Without that, it's noise.",
+    "rewrite": "Beat a 'same as yesterday' baseline with 4% lower forecast error",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line would a quant roast?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3"
+      ]
+    },
+    "send_line": "Send this to the friend whose LSTM 'predicts' the stock market.",
+    "verification": "documented",
+    "source": "https://otexts.com/fpp3/toolbox.html#sec-simple-methods (Forecasting: Principles and Practice, 3rd ed., 'Naive method': forecast = the last observed value; 'works remarkably well for many economic and financial time series'; used as a benchmark)"
+  },
+  {
+    "id": "nine-languages-list",
+    "role_context": "Systems intern resume (example)",
+    "bullets": [
+      "Wrote a C++ chess engine that beats 1,800-rated bots",
+      "Shipped a Go service that resizes 50,000 images a day",
+      "Cut a test suite's runtime from 11 minutes to 90 seconds",
+      "Languages: Python, Java, C, C++, C#, Go, Rust, JS, Swift"
+    ],
+    "weak_index": 3,
+    "why_weak": "Nine languages reads like none. Keep the ones you could be quizzed on.",
+    "rewrite": "C++, Go, Python: 2+ years each, all used in the projects above",
+    "engagement": {
+      "type": "comment_prompt",
+      "prompt": "How many languages belong on a student resume?"
+    },
+    "send_line": "Send this to the friend who 'knows' nine languages."
+  },
+  {
+    "id": "leveraged-data-driven",
+    "role_context": "Data analyst intern resume (example)",
+    "bullets": [
+      "Leveraged data-driven insights to drive strategic impact",
+      "Built a churn dashboard 14 account managers check daily",
+      "Found a pricing-page bug costing about 300 sign-ups a month",
+      "Wrote 22 SQL checks that catch bad rows before reports run"
+    ],
+    "weak_index": 0,
+    "why_weak": "Seven words, zero facts. Which data? What impact?",
+    "rewrite": "Traced 30% of churn to one onboarding step; it was cut in a week",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line says the least?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend who says 'leverage' in every bullet."
+  },
+  {
+    "id": "references-on-request",
+    "role_context": "New grad resume, bottom half (example)",
+    "bullets": [
+      "Built a bike-share map for 4 campuses; 2,300 monthly users",
+      "Skills: Go, Python, Postgres, Docker, Terraform",
+      "Dean's List, 5 semesters",
+      "References available upon request"
+    ],
+    "weak_index": 3,
+    "why_weak": "If they want references, they'll ask. That line could hold a project.",
+    "rewrite": "Wrote a Terraform module my lab uses to spin up 12 GPU servers",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line can go right now?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend whose resume ends with 'references available'."
+  },
+  {
+    "id": "lines-of-code-count",
+    "role_context": "New grad SWE resume (example)",
+    "bullets": [
+      "Wrote 15,000 lines of Java across 3 services",
+      "Cut search API p99 latency from 900 ms to 250 ms",
+      "Added feature flags so 6 teams could ship behind toggles",
+      "Built load tests that caught 2 memory leaks before launch"
+    ],
+    "weak_index": 0,
+    "why_weak": "More code isn't the goal. What did those lines actually do?",
+    "rewrite": "Merged 3 legacy services into 1, cutting on-call pages by 60%",
+    "engagement": {
+      "type": "poll",
+      "question": "Which number isn't a result?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend who measures progress in lines of code."
+  },
+  {
+    "id": "cloud-exposure",
+    "role_context": "DevOps intern resume (example)",
+    "bullets": [
+      "Set up blue-green deploys for 6 services, zero downtime",
+      "Cut the cloud bill $3,100 a month by deleting idle volumes",
+      "Wrote a job that rotates 80 secrets every night",
+      "Gained exposure to cloud technologies"
+    ],
+    "weak_index": 3,
+    "why_weak": "Exposure means you were in the room. What did you touch?",
+    "rewrite": "Set up autoscaling for 4 services; peak-hour errors fell 60%",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line is just vibes?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend who got 'exposure' all summer."
+  },
+  {
+    "id": "positive-feedback",
+    "role_context": "SWE intern resume (example)",
+    "bullets": [
+      "Built a feature-flag dashboard used in every release",
+      "Cut the Docker image from 1.8 GB to 240 MB",
+      "Received positive feedback from my manager"
+    ],
+    "weak_index": 2,
+    "why_weak": "Nobody lists the negative feedback. Show what earned the praise.",
+    "rewrite": "Earned a return offer after shipping 2 features in 12 weeks",
+    "engagement": {
+      "type": "comment_prompt",
+      "prompt": "What's the best feedback you've gotten on your code?"
+    },
+    "send_line": "Send this to the intern whose manager said 'great job' once."
+  },
+  {
+    "id": "intro-coursework",
+    "role_context": "Sophomore SWE resume (example)",
+    "bullets": [
+      "Coursework: Intro to Programming, Calculus I, English 101",
+      "Built a browser extension that hides spoilers; 1,200 users",
+      "Wrote a malloc in C that beat the class baseline by 30%"
+    ],
+    "weak_index": 0,
+    "why_weak": "Everyone takes these. List the hard ones, or skip the line.",
+    "rewrite": "Coursework: Algorithms, Systems (built a shell and a 2-pass assembler)",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line tells them nothing new?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3"
+      ]
+    },
+    "send_line": "Send this to the sophomore listing Calculus I as coursework."
+  },
+  {
+    "id": "efficiency-300-percent",
+    "role_context": "Backend intern resume (example)",
+    "bullets": [
+      "Built a feature that lets users undo deletes for 30 days",
+      "Increased team efficiency by 300%",
+      "Moved uploads to a queue; timeouts fell from 4% to 0.2%",
+      "Wrote a cleanup job that frees 9 GB of stale logs nightly"
+    ],
+    "weak_index": 1,
+    "why_weak": "Efficiency of what, measured how? A big number can't save a vague line.",
+    "rewrite": "Automated access requests; approvals went from 2 days to 3 hours",
+    "engagement": {
+      "type": "poll",
+      "question": "Which number can't be checked?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend who improved everything by 300%."
+  },
+  {
+    "id": "mmo-engine-in-progress",
+    "role_context": "Game dev intern resume (example)",
+    "bullets": [
+      "Cut level load times from 14 to 4 seconds",
+      "Building an MMO game engine from scratch (in progress)",
+      "Built a dialogue tool 3 writers used to script 400 lines",
+      "Shipped a game-jam entry played 6,000 times in a month"
+    ],
+    "weak_index": 1,
+    "why_weak": "In progress since when? Show the piece that already works.",
+    "rewrite": "Shipped a 2-player demo on my own engine; 1,300 downloads",
+    "engagement": {
+      "type": "comment_prompt",
+      "prompt": "How long has your biggest project said 'in progress'?"
+    },
+    "send_line": "Send this to the friend with five unfinished games on their drive."
+  },
+  {
+    "id": "presented-to-leadership",
+    "role_context": "Data science intern resume (example)",
+    "bullets": [
+      "Built a model that flags late deliveries 2 days early",
+      "Cut model training from 6 hours to 40 minutes on 1 GPU",
+      "Presented my intern project to company leadership",
+      "Wrote a feature store that 4 teams now share"
+    ],
+    "weak_index": 2,
+    "why_weak": "A presentation is an event. What happened after the demo?",
+    "rewrite": "Presented a delivery model to 3 VPs; it now reroutes 400 orders a day",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line is an event, not a result?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the intern rehearsing their final presentation."
+  },
+  {
+    "id": "big-data-in-excel",
+    "role_context": "Data analyst intern resume (example)",
+    "bullets": [
+      "Built a sales forecast the ops team uses every Monday",
+      "Cut a report's runtime from 40 minutes to 2 with SQL indexes",
+      "Analyzed big data using Python and Excel",
+      "Found 3 duplicate-charge bugs in 2 years of payment logs"
+    ],
+    "weak_index": 2,
+    "why_weak": "If Excel can open it, it isn't big data. Give the real size.",
+    "rewrite": "Analyzed 900K order rows in Python; 3 products caused 40% of returns",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line gets a data engineer's side-eye?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend who calls every CSV 'big data'.",
+    "verification": "documented",
+    "source": "https://support.microsoft.com/en-us/office/excel-specifications-and-limits-1672b34d-7043-467e-8e27-269d656771c3 ('Total number of rows and columns on a worksheet': 1,048,576 rows by 16,384 columns)"
+  },
+  {
+    "id": "interests-line",
+    "role_context": "Freshman's first resume (example)",
+    "bullets": [
+      "Made a dining-hall menu site 400 students check daily",
+      "Volunteered 40 hours teaching Scratch to 4th graders",
+      "Interests: coding, gaming, music, travel"
+    ],
+    "weak_index": 2,
+    "why_weak": "Coding as an interest, on a coding resume? Make the line count.",
+    "rewrite": "Interests: speedcubing (12-second average), film photography",
+    "engagement": {
+      "type": "comment_prompt",
+      "prompt": "What's on your Interests line right now?"
+    },
+    "send_line": "Send this to the freshman writing their first resume tonight."
+  },
+  {
+    "id": "prompt-engineering-skill",
+    "role_context": "AI engineer intern resume (example)",
+    "bullets": [
+      "Built an eval harness that scores 500 answers in 3 minutes",
+      "Cut a support bot's response time from 6 s to 1.8 s",
+      "Added citations so every bot answer links its source page",
+      "Skilled in prompt engineering"
+    ],
+    "weak_index": 3,
+    "why_weak": "Everyone prompts now. Show what your prompts changed, with a number.",
+    "rewrite": "Rewrote a support bot's prompts; escalations fell from 30% to 12%",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line wouldn't survive one follow-up?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend with 'prompt engineer' in their bio."
+  },
+  {
+    "id": "read-40-papers",
+    "role_context": "ML research intern resume (example)",
+    "bullets": [
+      "Read 40+ papers on diffusion models",
+      "Reproduced a paper's main result within 0.8 FID on 1 GPU",
+      "Cut sampling from 50 steps to 20 at the same FID",
+      "Built the lab's experiment tracker, used for 300 runs"
+    ],
+    "weak_index": 0,
+    "why_weak": "Reading is prep, not proof. Line two shows what it turned into.",
+    "rewrite": "Found a noise schedule that cut training time 35% in 120 runs",
+    "engagement": {
+      "type": "poll",
+      "question": "Which number proves the least?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend with 60 papers open in tabs right now."
+  },
+  {
+    "id": "strong-foundation-in-dsa",
+    "role_context": "SWE intern resume (example)",
+    "bullets": [
+      "Strong foundation in data structures and algorithms",
+      "Built a REST API that serves 1,500 requests a minute at peak",
+      "Added pagination that cut the orders page from 8 s to 0.9 s",
+      "Moved image resizing to a worker; uploads 3x faster"
+    ],
+    "weak_index": 0,
+    "why_weak": "Every CS grad can claim it. Show one place it made something faster.",
+    "rewrite": "Swapped a nested-loop dedupe for a hash set; 2 hours to 4 minutes",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line could any CS grad write?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend whose resume says 'strong foundation in DSA'."
+  },
+  {
+    "id": "shadowed-seniors",
+    "role_context": "Platform intern resume (example)",
+    "bullets": [
+      "Wrote a Terraform check that blocks public storage buckets",
+      "Cut container start time from 40 to 9 seconds",
+      "Shadowed senior engineers on the platform team",
+      "Built a dashboard that tracks error budgets for 120 services"
+    ],
+    "weak_index": 2,
+    "why_weak": "Shadowing is the warm-up. What did you take over afterward?",
+    "rewrite": "Took 2 on-call shifts solo after 3 weeks of shadowing",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line shows the least?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the intern whose whole summer was 'shadowing'."
+  },
+  {
+    "id": "leetcode-count",
+    "role_context": "SWE new grad resume (example)",
+    "bullets": [
+      "Built a split-the-bill app 2,000 students use each month",
+      "Rewrote a nightly batch job in Go; 3 hours down to 20 min",
+      "Solved 600+ LeetCode problems",
+      "Shipped 2 features in a 30-person startup internship"
+    ],
+    "weak_index": 2,
+    "why_weak": "The OA will test that anyway. Spend the line on something you built.",
+    "rewrite": "Built a code judge for club contests; 140 users, 5-second grading",
+    "engagement": {
+      "type": "comment_prompt",
+      "prompt": "Does a LeetCode count belong on a resume?"
+    },
+    "send_line": "Send this to the friend on LeetCode problem 600."
+  },
+  {
+    "id": "portfolio-site-bullet",
+    "role_context": "Frontend new grad resume (example)",
+    "bullets": [
+      "Cut a dashboard's JS bundle from 2.1 MB to 600 KB",
+      "Built a drag-and-drop schedule editor for 40 clinics",
+      "Shipped dark mode; 63% of users turned it on in week 1",
+      "Built my personal portfolio website"
+    ],
+    "weak_index": 3,
+    "why_weak": "Your header link already shows it. Don't spend a bullet on it.",
+    "rewrite": "Built an open-source date picker with 420 GitHub stars",
+    "engagement": {
+      "type": "poll",
+      "question": "Which bullet is redundant?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend on their fourth portfolio redesign."
+  },
+  {
+    "id": "clean-code-claim",
+    "role_context": "Backend intern resume (example)",
+    "bullets": [
+      "Wrote clean, scalable, maintainable code",
+      "Split a 4,000-line module into 5 tested packages",
+      "Added tracing that cut bug triage from hours to minutes",
+      "Built the CSV import 300 customers use each month"
+    ],
+    "weak_index": 0,
+    "why_weak": "Everyone claims clean code. Line two actually proves it.",
+    "rewrite": "Added types and lint rules to 3 services; prod bugs fell 40%",
+    "engagement": {
+      "type": "comment_prompt",
+      "prompt": "How would you prove 'clean code' on a resume?"
+    },
+    "send_line": "Send this to the friend whose code is 'clean' by their own review."
+  },
+  {
+    "id": "fine-tuned-llm",
+    "role_context": "ML new grad resume (example)",
+    "bullets": [
+      "Built a retrieval index over 2M papers with 80 ms search",
+      "Fine-tuned an LLM",
+      "Cut GPU memory 40% with mixed precision and checkpointing",
+      "Wrote an eval suite of 1,200 hand-checked examples"
+    ],
+    "weak_index": 1,
+    "why_weak": "Which model, on what data, and did it beat anything?",
+    "rewrite": "LoRA-tuned a 7B model on 3K tickets; tag accuracy 52% to 71%",
+    "engagement": {
+      "type": "poll",
+      "question": "Which bullet tells them nothing?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3",
+        "Line 4"
+      ]
+    },
+    "send_line": "Send this to the friend whose resume just says 'fine-tuned an LLM'."
+  },
+  {
+    "id": "founded-a-startup",
+    "role_context": "Student founder resume (example)",
+    "bullets": [
+      "Founded a startup",
+      "Built the payments flow, with refunds, in 2 weeks",
+      "Ran 30 user interviews before writing any code"
+    ],
+    "weak_index": 0,
+    "why_weak": "Founded what? Did anyone use it, pay for it, or sign up?",
+    "rewrite": "Founded a tutoring marketplace; 140 paid sessions in 4 months",
+    "engagement": {
+      "type": "poll",
+      "question": "Which line raises the most questions?",
+      "options": [
+        "Line 1",
+        "Line 2",
+        "Line 3"
+      ]
+    },
+    "send_line": "Send this to the friend with a startup idea and a domain name."
+  }
+]

@@ -1,0 +1,635 @@
+"""Weekly growth of the content libraries (app/writing/library_growth.py) and the merged
+accessor content_library.items(). The model is always a fake: these tests never touch the
+network. The tip libraries (redlines, chats) keep their own test in test_formats.py."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from datetime import datetime, timezone
+
+import pytest
+
+import app.writing.library_growth as growth
+from app.config import Settings
+from app.db import Database
+from app.writing import content_library, content_lint
+
+SETTINGS = Settings(llm_api_key="k", llm_base_url="https://llm.test/v1")
+KINDS = growth.CONTENT_KINDS
+
+# Two hand-written items per library, for a temporary content folder: the examples the model
+# imitates, and what a generated item may not repeat.
+HANDWRITTEN = {
+    "pov_memes": [
+        {
+            "id": "oa-link-arrived", "topic": "oa", "first_frame_text": "POV: the OA link just arrived",
+            "phone_ui": {"type": "email", "title": "Online Assessment", "body": "90 minutes · 2 questions"},
+            "lines": [
+                {"speaker": "narrator", "text": "Ninety minutes. Two questions.", "expression": "shocked", "screen": ""},
+                {"speaker": "narrator", "text": "Read the constraints first.", "expression": "thinking",
+                 "screen": "n ≤ 10^5"},
+            ],
+            "payoff": {"title": "Before you code:", "lines": ["Read constraints", "Pick the complexity", "Then code"]},
+            "engagement": {"type": "poll", "question": "How'd your last OA go?",
+                           "options": ["Passed", "Pain", "Didn't start"]},
+            "send_line": "Send this to whoever has an OA this week.", "audio_mood": "tense",
+        },
+        {
+            "id": "ghosted-after-final", "topic": "ghosting", "first_frame_text": "POV: day 12 after the final round",
+            "phone_ui": {"type": "email", "title": "Inbox", "body": "0 new messages"},
+            "lines": [
+                {"speaker": "mascot", "text": "Twelve days. Zero emails.", "expression": "crying", "screen": "Inbox (0)"},
+                {"speaker": "narrator", "text": "Send one short follow-up, then keep applying.", "expression": "neutral",
+                 "screen": ""},
+            ],
+            "payoff": {"title": "After a final round:", "lines": ["Day 7: one follow-up", "Keep applying meanwhile"]},
+            "engagement": {"type": "comment_prompt", "prompt": "What's the longest you've waited after a final round?"},
+            "send_line": "Send this to the friend refreshing their inbox.", "audio_mood": "emotional",
+        },
+    ],
+    "code_puzzles": [
+        {
+            "id": "list-aliasing-grid", "language": "python", "concept": "aliasing",
+            "code": "a = [[0] * 3] * 3\na[0][0] = 1\nprint(a[1][0])", "question": "What does this print?",
+            "options": ["0", "1", "Error"], "answer_index": 1, "explain": "* copies the same inner list 3 times.",
+            "difficulty": "medium", "send_line": "Send this to the friend who swears they know Python.",
+        },
+        {
+            "id": "mutable-default-list", "language": "python", "concept": "mutable_default",
+            "code": "def add(x, seen=[]):\n    seen.append(x)\n    return seen\nadd(1)\nprint(add(2))",
+            "question": "What does this print?", "options": ["[2]", "[1, 2]", "Error"], "answer_index": 1,
+            "explain": "The default list is made once and shared by every call.", "difficulty": "medium",
+            "send_line": "Send this to the friend who uses lists as default arguments.",
+        },
+    ],
+    "hot_takes": [
+        {
+            "id": "leetcode-isnt-the-problem", "first_frame_text": "LeetCode isn't your problem.",
+            "lines": [
+                {"text": "LeetCode isn't your problem.", "role": "hook"},
+                {"text": "No OAs at all? That's your resume.", "role": "context"},
+                {"text": "Failing the OAs? Then it's LeetCode.", "role": "reveal"},
+            ],
+            "payoff": {"title": "Find your bottleneck",
+                       "lines": ["No OAs → resume", "No interviews → OAs", "No offers → interviews"]},
+            "engagement": {"type": "poll", "question": "Agree?", "options": ["Agree", "Cope"]},
+            "send_line": "Send this to the friend on problem 500.", "opinion": True,
+        },
+        {
+            "id": "optional-cover-letters", "first_frame_text": "Cover letters? Don't bother.",
+            "lines": [
+                {"text": "Cover letters? Don't bother.", "role": "hook"},
+                {"text": "Spend that hour tailoring your resume instead.", "role": "reveal"},
+            ],
+            "payoff": {"title": "Where the hour goes", "lines": ["Tailor the top 3 bullets", "Match the posting's words"]},
+            "engagement": {"type": "poll", "question": "Do you write optional cover letters?",
+                           "options": ["Always", "Never", "Only for dream jobs"]},
+            "send_line": "Send this to the friend on cover letter number nine.", "opinion": True,
+        },
+    ],
+    "resume_spot": [
+        {
+            "id": "responsible-for-tasks", "role_context": "SWE intern resume (example)",
+            "bullets": ["Built a React dashboard used by 40 TAs", "Responsible for various tasks",
+                        "Cut API latency 35% with Redis caching", "Led 4-person team to ship a club app"],
+            "weak_index": 1, "why_weak": "No action, no result, no number.",
+            "rewrite": "Automated grading for 300 students, saving TAs 6 hrs/week",
+            "engagement": {"type": "poll", "question": "Which line wastes space?",
+                           "options": ["Line 1", "Line 2", "Line 3", "Line 4"]},
+            "send_line": "Send this to the friend fixing their resume tonight.",
+        },
+        {
+            "id": "tutorial-todo-app", "role_context": "Frontend intern resume (example)",
+            "bullets": ["Built a to-do app following a tutorial", "Shipped a study planner 120 classmates use weekly",
+                        "Cut bundle size from 2 MB to 600 KB"],
+            "weak_index": 0, "why_weak": "Everyone followed that tutorial. Show what you built alone.",
+            "rewrite": "Built a habit tracker with offline sync; 45 daily users",
+            "engagement": {"type": "poll", "question": "Which line wastes space?",
+                           "options": ["Line 1", "Line 2", "Line 3"]},
+            "send_line": "Send this to the friend with three tutorial apps on their resume.",
+        },
+    ],
+    "answer_abc": [
+        {
+            "id": "why-should-we-hire-you", "question": "Why should we hire you?",
+            "answers": {"A": "Honestly, I'm the best candidate you'll see.", "B": "I'm hardworking and a fast learner.",
+                        "C": "I shipped a scheduling app 300 students use. I'd bring that here."},
+            "best": "C", "why": "Specific proof beats adjectives.", "traps": {"A": "arrogant", "B": "generic"},
+            "engagement": {"type": "poll", "question": "Which gets the offer?", "options": ["A", "B", "C"]},
+            "send_line": "Send this to the friend with an interview this week.",
+        },
+        {
+            "id": "greatest-weakness", "question": "What's your greatest weakness?",
+            "answers": {"A": "I'm a perfectionist, honestly.",
+                        "B": "I froze presenting once, so I joined a demo club. Much better now.",
+                        "C": "I don't really have any weaknesses."},
+            "best": "B", "why": "A real weakness plus what you did about it.", "traps": {"A": "cliche", "C": "dodges"},
+            "engagement": {"type": "poll", "question": "Which answer gets the offer?", "options": ["A", "B", "C"]},
+            "send_line": "Send this to the friend whose weakness is perfectionism.",
+        },
+    ],
+    "playbooks": [
+        {
+            "id": "ghosted-follow-up", "situation": "ghosted", "first_frame_text": "Day 23 of 'we'll be in touch'",
+            "hook": "Day twenty-three. Still nothing.",
+            "steps": ["Send one follow-up on day 7–10", "Keep it to two sentences", "Then keep applying"],
+            "template": "Hi [name], I'm still very interested in [role]. Any update on timing?",
+            "engagement": {"type": "poll", "question": "Longest you've been ghosted?",
+                           "options": ["1 week", "1 month", "Still waiting"]},
+            "send_line": "Send this to the friend refreshing their inbox.",
+        },
+        {
+            "id": "first-week-broke-the-build", "situation": "first_week", "first_frame_text": "Broke the build on day 2?",
+            "hook": "Day two. You broke the build.",
+            "steps": ["Say it in the team channel first", "Post the fix or the revert", "Add a test so it can't repeat"],
+            "template": "Heads up: my change in [PR] broke the build. Reverting now, fix with a test by [time].",
+            "engagement": {"type": "poll", "question": "Ever broken something in your first week?",
+                           "options": ["Yes", "Not yet", "Don't ask"]},
+            "send_line": "Send this to the intern who just broke the build.",
+        },
+    ],
+}
+
+# One valid model draft per library: no id (growth adds it), and nothing it repeats above.
+DRAFTS = {
+    "pov_memes": {
+        "topic": "career_fair", "first_frame_text": "POV: the booth line is 40 deep",
+        "phone_ui": {"type": "notes", "title": "Career fair plan", "body": "Booth 12 · Booth 30 · Booth 7"},
+        "lines": [
+            {"speaker": "narrator", "text": "Forty people. One recruiter.", "expression": "shocked", "screen": "Line: 40"},
+            {"speaker": "mascot", "text": "My pitch is twelve seconds long, max.", "expression": "sweating", "screen": ""},
+            {"speaker": "narrator", "text": "Lead with one project, then ask one question.", "expression": "thinking",
+             "screen": "project → question"},
+        ],
+        "payoff": {"title": "Your 20-second pitch:",
+                   "lines": ["Name and year", "One project with a result", "One question about the team"]},
+        "engagement": {"type": "comment_prompt", "prompt": "What's the first line of your career fair pitch?"},
+        "send_line": "Send this to the friend rehearsing their pitch in line.", "audio_mood": "upbeat",
+    },
+    "code_puzzles": {
+        "language": "python", "concept": "slicing", "code": "s = \"stressed\"\nprint(s[::-1])",
+        "question": "What does this print?", "options": ["stressed", "desserts", "Error"], "answer_index": 1,
+        "explain": "A step of -1 walks the string backwards.", "difficulty": "easy",
+        "send_line": "Send this to the friend who reverses strings with a loop.", "audio_mood": "upbeat",
+    },
+    "hot_takes": {
+        "first_frame_text": "Side projects need users, not stars.",
+        "lines": [
+            {"text": "Side projects need users, not stars.", "role": "hook"},
+            {"text": "Ten real users teach you more than a thousand stars.", "role": "context"},
+            {"text": "Ship it to your dorm floor first. Then fix what breaks.", "role": "reveal"},
+        ],
+        "payoff": {"title": "Before you add features:",
+                   "lines": ["Get 10 people to use it", "Watch where they get stuck", "Fix that first"]},
+        "engagement": {"type": "poll", "question": "How many people use your side project?",
+                       "options": ["Just me", "Friends", "Strangers", "It's not live"]},
+        "send_line": "Send this to the friend polishing a project nobody has opened.", "opinion": True,
+        "audio_mood": "hype",
+    },
+    "resume_spot": {
+        "role_context": "Data intern resume (example)",
+        "bullets": ["Built an ETL job loading 2M rows nightly into Postgres", "Worked with data to find insights",
+                    "Cut a dashboard query from 40 s to 3 s with an index"],
+        "weak_index": 1, "why_weak": "Which data? What insight? Who used it?",
+        "rewrite": "Found 3 checkout drop-off points in 90 days of event logs",
+        "engagement": {"type": "poll", "question": "Which line would you cut?", "options": ["Line 1", "Line 2", "Line 3"]},
+        "send_line": "Send this to the friend whose resume says 'insights' twice.", "audio_mood": "tense",
+    },
+    "answer_abc": {
+        "question": "Walk me through a bug you fixed.",
+        "answers": {"A": "Honestly, my code doesn't really have bugs.",
+                    "B": "Empty carts crashed checkout. I wrote a failing test, then fixed it.",
+                    "C": "There were a lot of bugs, so I just kept debugging until it worked."},
+        "best": "B", "why": "Symptom, method, fix. That's the whole story.", "traps": {"A": "arrogant", "C": "no method"},
+        "engagement": {"type": "poll", "question": "Which answer gets the offer?", "options": ["A", "B", "C"]},
+        "send_line": "Send this to the friend whose debugging method is print statements.",
+    },
+    "playbooks": {
+        "situation": "offer_deadline", "first_frame_text": "Offer due in 48 hours?",
+        "hook": "Two offers. Forty-eight hours.",
+        "steps": ["Thank them and confirm the deadline", "Tell the other team your timeline",
+                  "Ask once for a short extension"],
+        "template": "Hi [name], thank you for the offer! I'm finishing one other process. Could I have until [date] "
+                    "to decide?",
+        "engagement": {"type": "poll", "question": "Ever asked for more time on an offer?",
+                       "options": ["Yes, got it", "Yes, they said no", "Too scared to ask"]},
+        "send_line": "Send this to the friend with an offer and a final round.", "audio_mood": "tense",
+    },
+}
+OTHER_SEND_LINE = "Send this to the friend with a deadline on Monday."
+
+
+def changed(kind: str, changes: dict | None = None, base: dict | None = None) -> dict:
+    """A copy of a draft with fields set; paths like "lines.0.text" reach inside."""
+
+    item = copy.deepcopy(base if base is not None else DRAFTS[kind])
+    for path, value in (changes or {}).items():
+        *parents, last = path.split(".")
+        target = item
+        for key in parents:
+            target = target[int(key)] if isinstance(target, list) else target[key]
+        target[int(last) if isinstance(target, list) else last] = value
+    return item
+
+
+def generated(kind: str, changes: dict | None = None) -> dict:
+    """A draft as growth stores it: under its "g-" id."""
+
+    item = changed(kind, changes)
+    return {"id": growth.generated_id(kind, item), **item}
+
+
+class FakeModel:
+    """Stands in for the model. Drafts what a test queues per library; grades every item with
+    `grade` the first time and `regrade` after a rewrite; rewrites return `revised`."""
+
+    def __init__(self, drafts=None, grade=9, regrade=9, revised=None):
+        self.drafts = drafts if drafts is not None else {kind: [copy.deepcopy(DRAFTS[kind])] for kind in KINDS}
+        self.grade, self.regrade, self.revised = grade, regrade, revised or {}
+        self.calls: list[tuple[str, str | None]] = []
+
+    def __call__(self, settings, messages, max_tokens=3000):
+        system, prompt = messages[0]["content"], messages[-1]["content"]
+        if "grade these" in prompt:
+            kind = next((k for k in KINDS if growth.GRADER_NOTES[k] in system), None)
+            again = ("grade", kind) in self.calls
+            self.calls.append(("grade", kind))
+            count = len(json.loads(prompt[prompt.rindex("\n["):]))
+            return json.dumps([{"grade": self.regrade if again else self.grade, "fix": "sharper hook"}] * count)
+        kind = next((k for k in KINDS if growth.FORMAT_HELP[k] in prompt), None)
+        if prompt.startswith("Rewrite each item"):
+            self.calls.append(("revise", kind))
+            return json.dumps(self.revised.get(kind, []))
+        self.calls.append(("draft", kind))  # kind None: a tip library (redlines, chats)
+        reply = self.drafts.get(kind, [])
+        return reply if isinstance(reply, str) else json.dumps(reply)
+
+
+@pytest.fixture
+def library(tmp_path, monkeypatch):
+    folder = tmp_path / "content"
+    folder.mkdir()
+    for kind, items in HANDWRITTEN.items():
+        (folder / f"{kind}.json").write_text(json.dumps(items), encoding="utf-8")
+    monkeypatch.setattr(content_library, "CONTENT_DIR", folder)
+    content_library.clear_cache()
+    yield folder
+    content_library.clear_cache()
+
+
+@pytest.fixture
+def db(tmp_path):
+    database = Database(tmp_path / "db.sqlite")
+    database.init_db()
+    return database
+
+
+def new_stats() -> dict:
+    return {"generated": 0, "kept": 0, "rejected": []}
+
+
+def grow(db, kind: str, model: FakeModel, monkeypatch) -> tuple[int, dict]:
+    monkeypatch.setattr(growth, "_chat", model)
+    stats = new_stats()
+    return growth.grow_kind(db, SETTINGS, kind, stats=stats), stats
+
+
+def store(db, kind: str, item: dict, *, active: int = 1, created_at: str | None = None) -> None:
+    growth._ensure_table(db)
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO generated_items(kind, payload_json, score, created_at, active) VALUES (?, ?, 9, ?, ?)",
+            (kind, json.dumps(item), created_at or datetime.now(timezone.utc).isoformat(), active),
+        )
+
+
+def use(db, kind: str, item_ids: list[str]) -> None:
+    """Scripts that used these items, as the planner records them."""
+
+    topic = db.insert_content_topic({
+        "day": "2026-12-01", "slot_index": 0, "scheduled_at": "2026-12-01T09:00:00", "category": "x",
+        "hook_style": "x", "title": "x", "angle": "x", "company": "", "source_item_ids": [], "freshness_score": 0,
+    })
+    for item_id in item_ids:
+        db.insert_script({
+            "topic_id": topic, "script_date": "2026-12-01", "scheduled_at": "2026-12-01T09:00:00", "hook": "x",
+            "beats": [], "cta": "", "full_script": "x", "caption": "x", "hashtags": "", "source_notes": "",
+            "compliance_notes": "", "fact_status": "ok", "evidence": [],
+            "metadata": {"hook_id": content_library.hook_id(kind, item_id)},
+        })
+
+
+# ---------------------------------------------------------------- the fixtures themselves
+
+
+def test_fixtures_are_valid():
+    for kind in KINDS:
+        report = content_lint.lint_library(kind, HANDWRITTEN[kind])
+        assert report["errors"] == [], (kind, report["errors"])
+        assert growth.check_generated(kind, generated(kind)) == [], kind
+
+
+# ---------------------------------------------------------------- one library at a time
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_valid_draft_is_kept_under_a_stable_generated_id(kind, library, db, monkeypatch):
+    model = FakeModel()
+    kept, stats = grow(db, kind, model, monkeypatch)
+    assert kept == 1 and stats["kept"] == 1, stats["rejected"]
+    [(key, item)] = growth.generated_items(db, kind)
+    assert key == item["id"] and re.fullmatch(r"g-[0-9a-f]{10}", key)
+    assert item == generated(kind)  # the id is a hash of the content: same item, same id
+    assert content_lint.lint_item(kind, item) == []
+    assert content_library.items(kind, db)[-1] == item
+    assert model.calls == [("draft", kind), ("grade", kind)]
+    assert stats["grades"][kind] == [9.0]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_draft_that_fails_lint_never_reaches_the_grader(kind, library, db, monkeypatch):
+    broken = {key: value for key, value in DRAFTS[kind].items() if key != "send_line"}
+    model = FakeModel(drafts={kind: [broken]})
+    kept, stats = grow(db, kind, model, monkeypatch)
+    assert kept == 0 and growth.generated_items(db, kind) == []
+    assert any(reason.startswith(f"{kind}: send_line: missing") for reason in stats["rejected"]), stats["rejected"]
+    assert model.calls == [("draft", kind)]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_draft_graded_below_8_is_not_kept(kind, library, db, monkeypatch):
+    model = FakeModel(grade=5)
+    kept, stats = grow(db, kind, model, monkeypatch)
+    assert kept == 0 and growth.generated_items(db, kind) == []
+    assert stats["grades"][kind] == [5.0]
+    assert ("revise", kind) not in model.calls  # 5 is too far off for a rewrite
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_near_miss_gets_one_rewrite_and_must_score_8_again(kind, library, db, monkeypatch):
+    rewrite = changed(kind, {"send_line": OTHER_SEND_LINE})
+    kept, stats = grow(db, kind, FakeModel(grade=7, regrade=7, revised={kind: [rewrite]}), monkeypatch)
+    assert kept == 0 and stats["grades"][f"{kind}_revised"] == [7.0]
+    model = FakeModel(grade=7, regrade=9, revised={kind: [{"item": rewrite, "editor_note": "echoed back"}]})
+    kept, stats = grow(db, kind, model, monkeypatch)
+    assert kept == 1 and model.calls == [("draft", kind), ("grade", kind), ("revise", kind), ("grade", kind)]
+    [(_key, item)] = growth.generated_items(db, kind)
+    assert item["send_line"] == OTHER_SEND_LINE and item["id"] == growth.generated_id(kind, rewrite)
+
+
+def test_drafts_lose_ids_sources_and_unknown_keys(library, db, monkeypatch):
+    draft = {**DRAFTS["playbooks"], "id": "my-own-id", "source": "https://example.com/made-up", "verification": "documented",
+             "retired": False, "notes": "extra"}
+    draft["hook"] = "  Two offers.   Forty-eight hours. "
+    kept, _stats = grow(db, "playbooks", FakeModel(drafts={"playbooks": [draft]}), monkeypatch)
+    assert kept == 1
+    [(key, item)] = growth.generated_items(db, "playbooks")
+    assert item == generated("playbooks") and key != "my-own-id"
+
+
+def test_a_model_reply_cut_off_midway_keeps_its_complete_items(library, db, monkeypatch):
+    whole = json.dumps([DRAFTS["hot_takes"], changed("hot_takes", {"first_frame_text": "Users beat stars. Always."})])
+    reply = "```json\n" + whole[: whole.rindex("Users beat") + 5]  # the second item never finishes
+    kept, stats = grow(db, "hot_takes", FakeModel(drafts={"hot_takes": reply}), monkeypatch)
+    assert kept == 1 and stats["generated"] == 1
+    assert growth._json_items('{"items": [{"a": 1}]}') == [{"a": 1}]
+    assert growth._json_items('[{"a": 1}, {"b": [2]}, {"c": "unfini') == [{"a": 1}, {"b": [2]}]
+    assert growth._json_items("no JSON here") == []
+
+
+# ---------------------------------------------------------------- the extra rules for model-written text
+
+RULE_CASES = [
+    ("hot_takes", {"lines.1.text": "Strangers pay $5 a month. Friends just say cool."}, "pay or money figure"),
+    ("pov_memes", {"phone_ui.body": "Class of 2027 career fair · Booth 12"}, "names a year"),
+    ("playbooks", {"steps.1": 'Search intitle:"new grad" jobs'}, "search tricks are checked by hand"),
+    ("code_puzzles", {"code": 's = "Google"\nprint(s.lower())', "options": ["google", "Google", "Error"],
+                      "answer_index": 0}, "names a real company"),
+    ("answer_abc", {"answers.A": "I'd need visa sponsorship first, honestly."}, "legal, visa, tax and medical"),
+    ("resume_spot", {"why_weak": "Which data? Which insight? It's 100% vague."}, "percentage reads as a statistic"),
+    ("hot_takes", {"payoff.title": "**Ship it first**"}, "markdown"),
+    ("pov_memes", {"lines.1.text": "This trick guarantees an offer, trust me."}, "promises an outcome"),
+    ("answer_abc", {"answers.C": "I'd bring what I learned at amazon last summer."}, "names a real company"),
+]
+
+
+@pytest.mark.parametrize("kind, changes, problem", RULE_CASES)
+def test_rules_for_model_written_text(kind, changes, problem, library, db, monkeypatch):
+    item = generated(kind, changes)
+    assert any(problem in error for error in growth.check_generated(kind, item)), growth.check_generated(kind, item)
+    kept, stats = grow(db, kind, FakeModel(drafts={kind: [changed(kind, changes)]}), monkeypatch)
+    assert kept == 0 and any(problem in reason for reason in stats["rejected"])
+
+
+def test_figures_stay_allowed_where_they_are_examples_or_code():
+    bullet = generated("resume_spot", {"bullets.0": "Saved the club $2K a year on hosting"})
+    assert growth.check_generated("resume_spot", bullet) == []
+    answer = generated("answer_abc", {"answers.B": "I cut our build time 40% by caching."})
+    assert growth.check_generated("answer_abc", answer) == []
+    puzzle = generated("code_puzzles", {"code": "print(7 % 3 ** 2)", "options": ["7", "1", "4"], "answer_index": 0})
+    assert growth.check_generated("code_puzzles", puzzle) == []
+
+
+def test_stored_items_need_a_generated_id_and_no_source():
+    item = generated("hot_takes")
+    assert any("generated ids start with 'g-'" in e for e in growth.check_generated("hot_takes", {**item, "id": "slug"}))
+    assert any("no source" in e for e in growth.check_generated("hot_takes", {**item, "source": "https://example.com"}))
+
+
+# ---------------------------------------------------------------- repeats
+
+
+def test_repeats_of_hand_written_and_generated_items_are_rejected(library, db, monkeypatch):
+    copy_of_handwritten = changed("pov_memes", {"first_frame_text": "POV: your OA link just arrived!"})
+    twins = [DRAFTS["pov_memes"], changed("pov_memes", {"first_frame_text": "POV: the booth line is 40 people deep",
+                                                        "lines.0.text": "Forty students. One recruiter."})]
+    kept, stats = grow(db, "pov_memes", FakeModel(drafts={"pov_memes": [copy_of_handwritten, *twins]}), monkeypatch)
+    assert kept == 1  # the first twin; the second repeats it and the first draft repeats the library
+    assert sum("repeat of an existing item" in reason for reason in stats["rejected"]) == 2
+    kept, stats = grow(db, "pov_memes", FakeModel(drafts={"pov_memes": twins}), monkeypatch)
+    assert kept == 0 and len(growth.generated_items(db, "pov_memes")) == 1  # both repeat last week's item
+
+
+def test_a_code_puzzle_with_new_names_is_still_a_repeat(library, db, monkeypatch):
+    renamed = changed("code_puzzles", {
+        "concept": "mutable_default",
+        "code": "def push(v, acc=[]):\n    acc.append(v)\n    return acc\npush(5)\nprint(push(6))",
+        "options": ["[6]", "[5, 6]", "Error"], "answer_index": 1,
+    })
+    kept, stats = grow(db, "code_puzzles", FakeModel(drafts={"code_puzzles": [renamed]}), monkeypatch)
+    assert kept == 0 and any("repeat" in reason for reason in stats["rejected"]), stats["rejected"]
+
+
+# ---------------------------------------------------------------- code puzzles run
+
+
+def test_a_code_puzzle_must_print_its_marked_answer(library, db, monkeypatch):
+    wrong = changed("code_puzzles", {"answer_index": 0})
+    kept, stats = grow(db, "code_puzzles", FakeModel(drafts={"code_puzzles": [wrong]}), monkeypatch)
+    assert kept == 0 and any("the code prints 'desserts'" in reason for reason in stats["rejected"]), stats["rejected"]
+
+
+def test_a_code_puzzle_must_print_the_same_on_every_run(library, db, monkeypatch):
+    assert len(content_library.load("code_puzzles")) == 2  # read (and run) the examples before faking runs
+    outputs = iter(["desserts\n"] + ["stressed\n"] * 10)
+    monkeypatch.setattr(content_lint, "run_puzzle", lambda code: (next(outputs), ""))
+    kept, stats = grow(db, "code_puzzles", FakeModel(drafts={"code_puzzles": [DRAFTS["code_puzzles"]]}), monkeypatch)
+    assert kept == 0 and any("changes from run to run" in reason for reason in stats["rejected"]), stats["rejected"]
+
+
+# ---------------------------------------------------------------- rotation
+
+
+def fake_grow_kind(grown: list[str], keeps: dict[str, int] | None = None):
+    """A stand-in for grow_kind that records the order and stores a row when it 'keeps' items."""
+
+    def grow_kind(db, settings, kind, **_kwargs):
+        grown.append(kind)
+        kept = (keeps or {}).get(kind, 1)
+        if kept:
+            store(db, kind, {"placeholder": True})
+        return kept
+
+    return grow_kind
+
+
+def test_unused_counts_cover_hand_written_and_generated_items(library, db):
+    use(db, "playbooks", ["ghosted-follow-up"])
+    use(db, "pov_memes", ["not-in-the-library"])
+    item = generated("hot_takes")
+    store(db, "hot_takes", item)
+    assert growth.unused_counts(db) == {
+        "pov_memes": 2, "code_puzzles": 2, "hot_takes": 3, "resume_spot": 2, "answer_abc": 2, "playbooks": 1,
+    }
+    use(db, "hot_takes", [item["id"]])
+    assert growth.unused_counts(db, ["hot_takes"]) == {"hot_takes": 2}
+
+
+def test_each_run_grows_two_libraries_fewest_unused_first(library, db, monkeypatch):
+    use(db, "playbooks", ["ghosted-follow-up", "first-week-broke-the-build"])
+    use(db, "answer_abc", ["greatest-weakness"])
+    grown: list[str] = []
+    monkeypatch.setattr(growth, "grow_kind", fake_grow_kind(grown))
+    model = FakeModel(drafts={})
+    monkeypatch.setattr(growth, "_chat", model)
+    stats = growth.grow_libraries(db, SETTINGS)
+    assert grown == ["playbooks", "answer_abc"]
+    assert stats["rotation"]["unused"]["playbooks"] == 0 and stats["rotation"]["unused"]["answer_abc"] == 1
+    assert stats["rotation"]["waiting"] == ["pov_memes", "code_puzzles", "hot_takes", "resume_spot"]
+    assert model.calls == [("draft", None), ("draft", None)]  # the tips were due too, and went first, as before
+    growth.grow_libraries(db, SETTINGS)
+    growth.grow_libraries(db, SETTINGS)
+    assert grown[2:] == ["pov_memes", "code_puzzles", "hot_takes", "resume_spot"]
+    stats = growth.grow_libraries(db, SETTINGS)  # every content library grew this week
+    assert len(grown) == 6 and "rotation" not in stats
+
+
+def test_a_library_that_kept_nothing_waits_for_the_others(library, db, monkeypatch):
+    use(db, "playbooks", ["ghosted-follow-up", "first-week-broke-the-build"])
+    grown: list[str] = []
+    monkeypatch.setattr(growth, "grow_kind", fake_grow_kind(grown, keeps={"playbooks": 0}))
+    monkeypatch.setattr(growth, "_chat", FakeModel(drafts={}))
+    for _ in range(4):
+        growth.grow_libraries(db, SETTINGS)
+    assert grown == ["playbooks", "pov_memes", "code_puzzles", "hot_takes", "resume_spot", "answer_abc", "playbooks"]
+    with db.connect() as conn:
+        row = conn.execute("SELECT metric_value FROM daily_metrics WHERE metric_name = 'library_growth:playbooks'").fetchone()
+    assert row[0] == 0  # tried, kept nothing
+
+
+def test_no_library_starts_without_enough_time_left(library, db, monkeypatch):
+    grown: list[str] = []
+    monkeypatch.setattr(growth, "grow_kind", fake_grow_kind(grown))
+    monkeypatch.setattr(growth, "_chat", FakeModel(drafts={}))
+    monkeypatch.setattr(growth, "GROWTH_BUDGET_SECONDS", growth.MIN_SECONDS_PER_KIND - 30)
+    stats = growth.grow_libraries(db, SETTINGS)
+    assert grown == [] and stats["rotation"]["waiting"] == list(KINDS)
+
+
+def test_a_well_stocked_library_skips_its_turn(library, db, monkeypatch):
+    use(db, "hot_takes", ["leetcode-isnt-the-problem"])
+    grown: list[str] = []
+    monkeypatch.setattr(growth, "grow_kind", fake_grow_kind(grown))
+    monkeypatch.setattr(growth, "_chat", FakeModel(drafts={}))
+    monkeypatch.setattr(growth, "ENOUGH_UNUSED", 2)
+    stats = growth.grow_libraries(db, SETTINGS, content_kinds_per_run=6)
+    assert grown == ["hot_takes"] and set(stats["rotation"]["stocked"]) == set(KINDS) - {"hot_takes"}
+
+
+def test_growth_is_off_without_a_key_and_skips_when_nothing_is_due(library, db, monkeypatch):
+    assert growth.grow_libraries(db, Settings(llm_api_key="", llm_base_url=""))["skipped"].startswith("no LLM")
+    for kind in ("redline", "chat", *KINDS):
+        store(db, kind, {"placeholder": True})
+    monkeypatch.setattr(growth, "_chat", FakeModel())
+    assert growth.grow_libraries(db, SETTINGS)["skipped"] == "grew recently"
+
+
+# ---------------------------------------------------------------- hacks are never generated
+
+
+def test_search_hacks_are_never_generated(library, db, monkeypatch):
+    assert "hacks_v2" not in KINDS and "hacks_v2" in content_library.HAND_ONLY
+    assert "hacks_v2" not in growth.FORMAT_HELP and "hack" not in growth.FORMAT_HELP
+    with pytest.raises(ValueError):
+        growth.grow_kind(db, SETTINGS, "hacks_v2")
+    with pytest.raises(ValueError):
+        growth.check_generated("hacks_v2", {})
+    model = FakeModel()
+    monkeypatch.setattr(growth, "_chat", model)
+    for _ in range(4):
+        growth.grow_libraries(db, SETTINGS)
+    drafted = [kind for what, kind in model.calls if what == "draft" and kind]
+    assert sorted(drafted) == sorted(KINDS)  # two a run, each once, then nothing was due
+    with db.connect() as conn:
+        stored = sorted(row[0] for row in conn.execute("SELECT kind FROM generated_items"))
+    assert stored == sorted(KINDS)
+    hack = {"id": "g-0123456789", "site": "Google", "hook": "Find jobs before they hit job boards."}
+    store(db, "hacks_v2", hack)  # even a row put there by hand is never served
+    assert content_library.items("hacks_v2", db) == content_library.load("hacks_v2") == []
+    assert content_library.by_id("hacks_v2", hack["id"], db=db) is None
+
+
+# ---------------------------------------------------------------- the merged accessor
+
+
+def test_items_serves_hand_written_items_then_active_generated_ones(library, db):
+    first = generated("hot_takes")
+    later = generated("hot_takes", {"first_frame_text": "Ship first. Polish never.",
+                                    "lines.0.text": "Ship first. Polish never."})
+    inactive = generated("hot_takes", {"first_frame_text": "Stars are not users."})
+    failing = generated("hot_takes", {"first_frame_text": "Users over stars?", "send_line": "Send this to everyone."})
+    clash = generated("hot_takes", {"first_frame_text": "LeetCode isn't your problem!"})  # a hand-written headline
+    slug = {**generated("hot_takes", {"first_frame_text": "Polish is procrastination."}), "id": "polish-is-procrastination"}
+    for item, active in [(first, 1), (inactive, 0), (failing, 1), (clash, 1), (slug, 1), (later, 1)]:
+        store(db, "hot_takes", item, active=active)
+    handwritten = content_library.load("hot_takes")
+    assert [item["id"] for item in handwritten] == ["leetcode-isnt-the-problem", "optional-cover-letters"]
+    assert content_library.items("hot_takes") == handwritten
+    assert content_library.items("hot_takes", db) == handwritten + [first, later]
+    assert content_library.by_id("hot_takes", first["id"]) is None
+    assert content_library.by_id("hot_takes", first["id"], db=db) == first
+    assert content_library.by_id("hot_takes", inactive["id"], db=db) is None
+    assert content_library.by_id("hot_takes", "leetcode-isnt-the-problem", db=db) == handwritten[0]
+    assert content_library.hook_id("hot_takes", first["id"]) == f"fmt:hot_take:{first['id']}"
+    assert content_library.is_generated(first["id"]) and not content_library.is_generated(handwritten[0]["id"])
+    items = content_library.items("hot_takes", db)
+    items[-1]["lines"].append("changed by a caller")
+    assert content_library.items("hot_takes", db)[-1] == later
+
+
+def test_items_falls_back_to_hand_written_when_the_database_fails(library, caplog):
+    class Broken:
+        def connect(self):
+            raise RuntimeError("database is down")
+
+    assert content_library.items("playbooks", Broken()) == content_library.load("playbooks")
+    assert "Generated playbooks items are unreadable" in caplog.text
+
+
+def test_hand_written_ids_cannot_take_the_generated_prefix():
+    item = {**HANDWRITTEN["playbooks"][0], "id": "g-ghosted"}
+    report = content_lint.lint_library("playbooks", [item])
+    assert ("g-ghosted", "id: 'g-' starts generated ids; pick another") in report["errors"]
+    assert content_lint.lint_item("playbooks", item) == []  # one generated item, on its own, may use it
