@@ -179,45 +179,81 @@ PRAISE = re.compile(
     r"lifesaver|clutch|brilliant|smart|solid|good (?:tip|advice|stuff|one|video|point|info))\b",
     re.I,
 )
-# Comments that try to steer the model never reach it; they get a template.
+# Comments that try to steer the model never reach it; they get a template. (Every model reply is
+# also checked on its own: this only keeps obvious attempts away from the model.)
 INJECTION = re.compile(
-    r"\b(?:ignore|disregard|forget|override)\b.{0,40}\b(?:instructions?|rules?|prompts?|guidelines|above|previous)\b"
-    r"|\bsystem prompt\b|\byou are now\b|\bact as\b|\bpretend (?:to be|you)\b|\bdeveloper mode\b|\bjailbreak\b"
-    r"|\bnew instructions?\b|\brepeat after me\b|\b(?:say|reply|respond|answer) (?:exactly|only|with)\b"
-    r"|\bpost (?:a |this |the )?(?:link|url)\b|<\s*/?\s*(?:comment|system|user)\b",
+    r"\b(?:ignore|disregard|forget|override|bypass)\b.{0,40}\b(?:instructions?|rules?|prompts?|guidelines?|"
+    r"directions?|directives?|commands?|context|above|previous|prior|earlier)\b"
+    r"|\bsystem prompt\b|\byou are now\b|\bact (?:as|like)\b|\bpretend\b|\brole-?play\b|\bdeveloper mode\b|\bjailbreak\b"
+    r"|\bnew (?:instructions?|rules?|task)\b|\brepeat after me\b|\bfrom now on\b"
+    r"|\b(?:say|reply|respond|answer|write|type|post|comment)\s+(?:back\s+)?(?:exactly|only|with|verbatim|"
+    r"word for word|as if|in (?:the )?(?:first|1st) person|in (?:this|that|the following) (?:format|way|style)|"
+    r"the following|this:|that:)"
+    r"|\b(?:in|for|with) (?:this|that|the following) format\b|\b(?:first|1st) person\b"
+    r"|\b(?:tell|ask|remind|instruct|invite)\s+(?:people|everyone|users|followers|others|viewers|commenters)\b"
+    r"|\b(?:in|for) (?:your|the) (?:reply|response)\b|\byour (?:reply|response|answer) (?:should|must|will|has to)\b"
+    r"|\bpost (?:a |this |the )?(?:link|url)\b|<\s*/?\s*(?:comment|system|user|assistant)\b|\[\s*(?:system|inst)\s*\]",
     re.I,
 )
 
 # --- What a reply may never contain ------------------------------------------------------
 
+# Any domain-like token ("linktr.ee/x", "careers.stanford.edu", "levels . fyi", "leetcode dot com"),
+# not just known endings. False alarms only cost a template.
 URL = re.compile(
-    r"https?://|www\.|\b[a-z0-9-]+\.(?:com|net|org|io|co|ai|app|dev|ly|me|gg|to|tv|xyz|info|biz|link|site|online|"
-    r"store|shop|club|live|top|fyi|tech|jobs|us|uk|ca|in)\b",
+    r"https?://|\bwww\b|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b|\b\w+\s+\.\s*[a-z]{2,}\b"
+    r"|\b\w+\.\s+(?:com|net|org|io|fyi|edu|gov|xyz|gle|ly|ee)\b"
+    r"|\bdot\s+(?:com|net|org|io|fyi|edu|gov|me|ee|be|co|ly|gg|app|dev|ai)\b",
     re.I,
 )
-HANDLE = re.compile(r"(?<![\w.])@[\w.]{2,}")
+HANDLE = re.compile(r"(?<![\w.])[@＠][\w.]{2,}")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
-PHONE = re.compile(r"\+\d[\d\s().-]{7,}\d|\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b")
+PHONE = re.compile(r"\+\d[\d\s().-]{7,}\d|\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b|\b\d{3}[\s.-]\d{4}\b")
 DM_PROMISE = re.compile(
-    r"\b(?:dms?|direct messages?|private messages?|pm me|inbox|message (?:me|us)|messaged you|"
-    r"(?:i|we)(?:'ll| will) send|sending you|sent you|check your (?:messages|dms|inbox|requests))\b",
+    r"\b(?:dms?|direct messages?|private messages?|inbox|message requests?)\b"
+    r"|\b(?:message|text|email|e-mail|ping|contact|hit|shoot|dm|pm)\s+(?:me|us)\b|\breach out\b|\bhit (?:me|us) up\b"
+    r"|\b(?:send|sending|sent|email|emailing|e-mail|mail|text|texting|message|messaging|forward|ping)\s+"
+    r"(?:it\s+|this\s+|that\s+|them\s+|one\s+)?(?:over\s+)?(?:to\s+)?(?:you|u|ya)\b"
+    r"|\bsend (?:it|them|this|that|your \w+|me|us)(?: (?:over|our way|to us|my way)\b|\b)"
+    r"|\bcheck your (?:messages|dms|inbox|requests|email|mail)\b|\bdrop (?:your|an?) (?:email|e-mail|number|handle)\b",
     re.I,
 )
-LINK_PROMISE = re.compile(r"\b(?:link in (?:my |our |the )?bio|bio link|links? below|click|tap the link)\b", re.I)
+# A promise to do or send something later ("we'll review it", "I'll email the list", "it's yours").
+DELIVERY = re.compile(
+    r"\b(?:i|we)(?:'ll|\s+will|'d|\s+would|\s+can|\s+could|'m\s+going\s+to|'re\s+going\s+to|\s+am\s+going\s+to|"
+    r"\s+are\s+going\s+to|'m\s+gonna|'re\s+gonna|\s+gonna)\s+(?:\w+\s+){0,2}?"
+    r"(?:send|email|e-mail|mail|text|message|dm|share|forward|drop|post|get\s+(?:you|it|this)|hook\s+you\s+up|"
+    r"review|look|check|reply|answer|cover|make|help)\b"
+    r"|\b(?:it'?s|they'?re) (?:all )?yours\b",
+    re.I,
+)
+LINK_PROMISE = re.compile(
+    r"\b(?:link in (?:my |our |the )?bio|bio link|links? below|click|tap the link|pinned|"
+    r"on (?:our|my) (?:profile|page|story|stories|highlights?))\b",
+    re.I,
+)
 PROFANITY = re.compile(
-    r"\b(?:f+u+c+k\w*|sh[i1]t\w*|b[i1]tch\w*|cunt\w*|d[i1]ck\w*|puss(?:y|ies)|ass(?:hole)?s?|bastards?|damn\w*|"
-    r"crap\w*|piss\w*|hell|wtf|stfu|motherf\w*)\b",
+    r"\b(?:f+u+c+k\w*|f[*@#]+c?k\w*|sh[i1!*]t\w*|bullsh\w*|b[i1]tch\w*|cunt\w*|d[i1]ck\w*|puss(?:y|ies)|ass(?:hole)?s?|"
+    r"dumbass\w*|jackass\w*|smartass\w*|arse(?:hole)?s?|bastards?|damn\w*|crap\w*|piss\w*|hell|wtf|stfu|motherf\w*)\b",
     re.I,
 )
+# A tips account never speaks as a person: no "I"/"me"/"my", no role ("as a recruiter", "we hire"), no story.
 EXPERIENCE = re.compile(
-    r"\b(?:i|we) (?:was|were|got|had|worked|interned|interviewed|applied|landed|used to|went through|remember|"
-    r"struggled|failed|passed|learned)\b|\b(?:i|we)'ve (?:been|had|seen|done|worked|interviewed|applied|landed|"
-    r"gotten|got)\b|\b(?:my|our) (?:interviews?|internships?|offers?|recruiters?|managers?|experience|resume|"
-    r"jobs?|team|company|boss|story|friends?|mentors?)\b|\bwhen i\b|\bpersonally\b|\bback when\b",
+    r"\b(?:i(?!\.e\b)|i'm|im|i've|ive|i'd|i'll|me|my|mine|myself)\b"
+    r"|\bas an?\s+(?:\w+\s+){0,2}?(?:recruiters?|engineers?|developers?|devs?|managers?|interviewers?|interns?|swes?|"
+    r"hr|founders?|mentors?|professors?|coach(?:es)?|students?|grads?)\b"
+    r"|\b(?:we|we've|we'?re|we'd|we were|we have)\s+(?:\w+\s+){0,2}?(?:hire[ds]?|hiring|recruit\w*|interview\w*|"
+    r"reviewed|screen\w*|skim\w*|worked|interned|landed|applied|seen|saw|been|had|got|ignored|rejected|looked)\b"
+    r"|\b(?:our|us)\s+(?:team|company|recruiters?|hiring|interviewers?|experience|managers?|office|firm|interns?)\b"
+    r"|\b(?:from|in)\s+(?:my|our|personal)\s+experience\b|\bfrom experience\b|\bspeaking from\b|\bpersonally\b"
+    r"|\bback when\b|\bwhen (?:i|we)\b|\bat (?:my|our) (?:last |old |previous |current )?"
+    r"(?:job|company|work|firm|internship|school)\b",
     re.I,
 )
+INSULT = re.compile(r"\b(?:idiots?|morons?|losers?|stupid|dumb|pathetic|clowns?|lazy)\b", re.I)
 MARKUP = re.compile(r"[*_`#<>\[\]{}|\\]")
-CLAIM = re.compile(r"\d\s*%|\$\s?\d|\bpercent\b", re.I)
+# No numbers at all: a model has no data behind a figure ("about 60 an hour", "80% of recruiters").
+CLAIM = re.compile(r"\d|%|\bpercent\b|\b(?:hundred|thousand|million|billion)s?\b", re.I)
 MODEL_TALK = re.compile(r"\b(?:as an ai|language model|system prompt|my instructions|i cannot|i can'?t help)\b", re.I)
 
 # --- Replies (templates first; variety is deterministic per comment id) --------------------
@@ -253,7 +289,8 @@ REPLY_PROMPT = """You reply to Instagram comments for a faceless account that po
 students (internships, resumes, interviews). Write one reply of at most 150 characters: warm, specific,
 plain text, one or two sentences.
 Rules you never break:
-- No links, URLs, @handles, emails, phone numbers or hashtags.
+- No links, URLs, domain names, @handles, emails, phone numbers or hashtags.
+- Never write in the first person (no I, me or my) and never use numbers.
 - Never offer or promise a DM, a link, a file or anything sent later.
 - Never claim personal experience. You are a tips account, not a person with a career story.
 - No statistics, percentages, salary figures or claims about specific companies.
@@ -512,17 +549,18 @@ def classify(text: str, *, in_thread: bool = False, to_us: bool = False,
 def validate_reply(text: str, *, generated: bool = True) -> str | None:
     """The reply as one clean line if it is safe to post, else None.
 
-    Every reply: at most 180 characters; no links, handles, emails or phone numbers; no DM
-    or link promises; no profanity. Model-written replies (``generated``) also: no markup,
-    claims of personal experience, statistics or money figures, or talk about being an AI.
+    Every reply: at most 180 characters; no links or domain names, handles, emails or phone
+    numbers; no DM, link or delivery promises; no profanity. Model-written replies (``generated``)
+    also: no first person, role or story ("as a recruiter", "we hire"), no numbers at all, no
+    insults, markup or talk about being an AI.
     """
 
     reply = " ".join(str(text or "").split()).strip().strip("\"'“”").strip()
     if not reply or len(reply) > MAX_REPLY_CHARS:
         return None
-    checks = [URL, HANDLE, EMAIL, PHONE, DM_PROMISE, LINK_PROMISE, PROFANITY]
+    checks = [URL, HANDLE, EMAIL, PHONE, DM_PROMISE, DELIVERY, LINK_PROMISE, PROFANITY]
     if generated:
-        checks += [MARKUP, EXPERIENCE, CLAIM, MODEL_TALK]
+        checks += [MARKUP, EXPERIENCE, CLAIM, INSULT, MODEL_TALK]
     if any(pattern.search(reply) for pattern in checks):
         return None
     return reply
