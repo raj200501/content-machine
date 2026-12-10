@@ -127,6 +127,21 @@ def test_young_reels_do_not_count_for_reach_lift() -> None:
     assert "young" not in performance._reach_lifts([young, *old])
 
 
+def test_reach_lift_is_zero_for_an_average_group_of_any_size() -> None:
+    # One reel in eight reaches almost nobody (5), the rest the usual 100: raw log lifts
+    # average below 0. A group with the account's own mix is average, big or small.
+    reels = [
+        Reel(f"r{i}", published_at=NOW - timedelta(days=3, hours=i), fetched_at=NOW, reach=5 if i % 8 == 0 else 100,
+             format="big" if i < 32 else "small")
+        for i in range(40)
+    ]
+    assert sum(performance._reach_lifts(reels).values()) < -1  # the heavy lower tail
+    groups = score_groups(reels, _by_format)
+    assert abs(groups["big"].reach_lift) < 1e-9 and abs(groups["small"].reach_lift) < 1e-9
+    split = score_groups(reels, lambda reel: "tiny" if reel.reach < 20 else "usual")
+    assert split["usual"].reach_lift > 0 > split["tiny"].reach_lift
+
+
 def test_render_time_variant_keys_join_the_script_variant(tmp_path: Path) -> None:
     db = new_db(tmp_path)
     add_reel(db, "v1", variant={"voice_speed": 1.08}, render_variant={"music_source": "library"})

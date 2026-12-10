@@ -37,11 +37,14 @@ log scale where 0 is the account average:
 
 3. Reach lift (tertiary, weight 0.2)
      lift       = log(max(reach, REACH_FLOOR) / max(rolling median, REACH_FLOOR))
+                  - the mean lift of all the reels scored, so the average reel is 0
      reach_lift = sum of the group's lifts / (n + K_REACH)
    The rolling median is the median reach of the account's other reels published
    within ROLLING_DAYS either side, so a slow drift of the whole account does not
    count for or against one group. Only reels at least MIN_AGE_HOURS old at their
-   last fetch count here (younger reach is still growing).
+   last fetch count here (younger reach is still growing). Centring matters: a
+   few reels far under the median (reach of 1-20) pull the raw mean below 0, which
+   would mark an ordinary group down, and a big group more than a small one.
 
 score = 0.5 x retention + 0.3 x engagement + 0.2 x reach_lift
 
@@ -317,7 +320,9 @@ def _baseline(reels: list[Reel]) -> _Baseline:
     weighted = sum(EVENT_WEIGHTS[name] * total for name, total in totals.items())
     squared = sum(EVENT_WEIGHTS[name] ** 2 * total for name, total in totals.items())
     exposure = sum(reel.exposure for reel in reels)
-    lifts = _reach_lifts(reels)
+    raw = _reach_lifts(reels)
+    centre = statistics.fmean(raw.values()) if raw else 0.0
+    lifts = {media_id: lift - centre for media_id, lift in raw.items()}  # 0 = the account's average reel
     return _Baseline(
         hold=_mean_sd([reel.hold for reel in reels if reel.hold is not None], PRIOR_HOLD[1]),
         watch=_mean_sd([reel.watch for reel in reels if reel.watch is not None], PRIOR_WATCH[1]),
