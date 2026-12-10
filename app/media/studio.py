@@ -67,7 +67,8 @@ HOOK_CARD = (150, 716, 890, 1204)  # the proof object, centred on (520, 960)
 SAFE_BASE = (106.0, 364.0, 894.0)
 LABEL_AT = 1.0  # labels and the handle never show before 1 s
 END_CARD_MAX = 1.2
-BANNER_Y = 1330  # the send line, above Instagram's caption area
+BANNER_Y = 1365  # the send line's centre: clear of the hook card's pill, above Instagram's caption area
+BANNER_TEXT = 680  # text width; with the padding the banner spans at most x 100-940
 
 
 # ------------------------------------------------------------------ text --
@@ -1160,15 +1161,27 @@ def end_card_seconds(shot: Shot) -> float:
     return END_CARD_MAX
 
 
+PAYOFF_HOOKS = ("alert_hook", "spotlight_intro")
+
+
+def payoff_source(shot: Shot) -> Shot | None:
+    """The shot whose visual stays up under the send line. Job alerts and spotlights end
+    on their hook card, the strongest number of the reel (a spotlight's roles run from
+    highest to lowest pay, so the shot before the close is the weakest); others on the
+    shot before the close."""
+
+    reel = reel_of(shot)
+    if reel.shots and reel.shots[0].kind in PAYOFF_HOOKS:
+        return reel.shots[0]
+    if shot.index > 0 and reel.shots and shot.index - 1 < len(reel.shots):
+        return reel.shots[shot.index - 1]
+    return None
+
+
 def _payoff(frame: Image.Image, shot: Shot, u: float, banner_from: float = 0.0) -> None:
     """The payoff visual stays up while the send line plays on top of it."""
 
-    reel = reel_of(shot)
-    source = None
-    if reel.shots and reel.shots[0].kind == "alert_hook":
-        source = reel.shots[0]
-    elif shot.index > 0 and reel.shots:
-        source = reel.shots[shot.index - 1]
+    source = payoff_source(shot)
     if source is not None and source is not shot:
         su = shot.line.start - source.line.start + u
         DRAWERS.get(source.kind, scene_tip)(frame, source, max(su, 9.0) if source.index == 0 else su)
@@ -1182,7 +1195,10 @@ def draw_send_banner(frame: Image.Image, shot: Shot, u: float) -> None:
     world = shot.world
     tile = _banner_tile(world.name, text)
     pop = back_out(progress(u, 0.05, 0.3))
-    paste_scaled(frame, tile, (CX, BANNER_Y), 0.7 + 0.3 * pop, alpha=clamp(pop * 1.5))
+    scale = 0.7 + 0.3 * pop
+    paste_scaled(frame, tile, (CX, BANNER_Y), scale, alpha=clamp(pop * 1.5))
+    half_w, half_h = tile.width * scale / 2, tile.height * scale / 2
+    note("banner", (CX - half_w, BANNER_Y - half_h, CX + half_w, BANNER_Y + half_h), text=text)
 
 
 @lru_cache(maxsize=16)
@@ -1193,7 +1209,7 @@ def _banner_tile(world_name: str, text: str) -> Image.Image:
         "paper": (world.ink, world.bg),
         "phone": (world.brand, world.on_brand),
     }.get(world.name, (world.brand, world.on_brand))
-    fit = frame_qa.fit_text(text, lambda s: world.font("text", s, 800), 720, start=52, minimum=38, lines=1, max_lines=2)
+    fit = frame_qa.fit_text(text, lambda s: world.font("text", s, 800), BANNER_TEXT, start=52, minimum=38, lines=1, max_lines=2)
     pitch = fit.size * 1.22
     height = int(pitch * len(fit.lines) + 52)
     width = int(max(fit.font.getlength(line) for line in fit.lines) + 160)
