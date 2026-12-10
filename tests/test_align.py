@@ -1,5 +1,6 @@
 import importlib.util
 
+import numpy as np
 import pytest
 
 from app.config import Settings
@@ -151,3 +152,24 @@ def test_plus_amounts_match() -> None:
     lines = ["Four roles pay $45+/hr."]
     result = align_lines(lines, _heard(_sequence(["Four", "roles", "pay", "45", "plus", "an", "hour."], 0.0)))
     assert result.matched == 1.0
+
+
+def test_recognizer_searches_several_readings(monkeypatch) -> None:
+    # Greedy decoding sometimes skips a whole line at a 30 s window edge.
+    calls = []
+
+    class Word:
+        word, start, end = " Okay", 0.1, 0.4
+
+    class Segment:
+        words = [Word()]
+
+    class Model:
+        def transcribe(self, audio, **options):
+            calls.append(options)
+            return iter([Segment()]), None
+
+    monkeypatch.setattr(align, "_load", lambda settings: Model())
+    words = align.transcribe(np.zeros(24000, dtype=np.float32), 24000, Settings(_env_file=None))
+    assert words == [(" Okay", 0.1, 0.4)]
+    assert calls[0]["beam_size"] == 5 and calls[0]["word_timestamps"] is True

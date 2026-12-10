@@ -39,7 +39,7 @@ from app.media.spoken import number_words, spoken_words
 LOG = logging.getLogger(__name__)
 
 WHISPER_RATE = 16000
-BEAM_SIZE = 1  # greedy: as accurate as beam 5 on our takes and about twice as fast
+BEAM_SIZE = 5  # greedy decoding sometimes skips a whole line at a 30 s window edge; beam 5 has not
 MIN_MATCHED = 0.85  # share of the script's spoken words that must be heard
 LINE_MIN_HEARD = 0.4  # share of each line's words that must be heard
 SECONDS_PER_TOKEN = 1 / 3.0  # rough speaking time per spoken word, for sanity checks
