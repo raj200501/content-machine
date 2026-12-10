@@ -28,7 +28,8 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 W, H = 1080, 1920
 CX = 520
-FONT_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts"
+# Kept in a subfolder: the older card renderer picks the first *.ttf in assets/fonts.
+FONT_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts" / "kit"
 FONT_FILES = {
     "anton": "Anton-Regular.ttf",
     "inter": "Inter-Variable.ttf",

@@ -11,9 +11,14 @@ license file sits next to it. They were downloaded as raw files from the
 | File | Family | Used for | Source path in google/fonts | License |
 |---|---|---|---|---|
 | `Montserrat-Variable.ttf` | Montserrat (variable weight) | "classic" world, general text | `ofl/montserrat` | `Montserrat-OFL.txt` |
-| `Anton-Regular.ttf` | Anton | "alert" world headlines and big numbers | `ofl/anton/Anton-Regular.ttf` | `Anton-OFL.txt` |
-| `Inter-Variable.ttf` | Inter (variable optical size and weight) | "phone" world UI text and headlines | `ofl/inter/Inter[opsz,wght].ttf` | `Inter-OFL.txt` |
-| `Newsreader-Variable.ttf` | Newsreader (variable weight and optical size) | "paper" world headlines and resume text | `ofl/newsreader/Newsreader[opsz,wght].ttf` | `Newsreader-OFL.txt` |
+| `kit/Anton-Regular.ttf` | Anton | "alert" world headlines and big numbers | `ofl/anton/Anton-Regular.ttf` | `kit/Anton-OFL.txt` |
+| `kit/Inter-Variable.ttf` | Inter (variable optical size and weight) | "phone" world UI text and headlines | `ofl/inter/Inter[opsz,wght].ttf` | `kit/Inter-OFL.txt` |
+| `kit/Newsreader-Variable.ttf` | Newsreader (variable weight and optical size) | "paper" world headlines and resume text | `ofl/newsreader/Newsreader[opsz,wght].ttf` | `kit/Newsreader-OFL.txt` |
+
+The studio fonts (Anton, Inter, Newsreader) live in `kit/` with their licenses.
+The older image-card renderer (`app/media/image_scene_builder.py`) uses the first
+`.ttf` it finds directly in this folder, so only Montserrat sits at the top level
+and those cards keep their look.
 
 Files were renamed to drop the brackets in the upstream names; the font data is
 unchanged. SHA-256:
