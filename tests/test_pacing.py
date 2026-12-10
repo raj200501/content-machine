@@ -119,3 +119,65 @@ def test_real_atempo_keeps_pitch_and_shortens() -> None:
     spectrum = np.abs(np.fft.rfft(faster))
     peak_hz = np.argmax(spectrum) * RATE / faster.size
     assert peak_hz == pytest.approx(200, abs=5)
+
+
+def _quiet_tone(seconds: float, level: float) -> np.ndarray:
+    return (level / 0.5 * _tone(seconds)).astype(np.float32)
+
+
+def test_a_line_keeps_its_last_sound_after_a_short_closure() -> None:
+    # "internships": the word, an 80 ms closure, then a quieter final "s" the recognizer leaves out.
+    audio = np.concatenate([_silence(0.3), _tone(0.5), _silence(0.08), _quiet_tone(0.1, 0.05), _silence(0.6), _tone(0.5), _silence(0.3)])
+    first = _line(0.3, 0.8, [(0.3, 0.8)], 0.0, 1.58)
+    second = _line(1.58, 2.08, [(1.58, 2.08)], 0.8, 2.38)
+    result = pacing.retime(audio, Alignment([first, second], 1.0, 2), [0.16, 0.45], [1, 1], target_wpm=0)
+    (s0, _e0, p0, _w0), _second = result.lines
+    assert p0 - s0 == pytest.approx(pacing.LEAD_IN + 0.5 + 0.08 + 0.1 + pacing.TAIL, abs=0.02)
+
+
+def test_a_line_keeps_its_first_sound_before_a_short_closure_but_not_a_breath() -> None:
+    def second_line_lead(before_word: np.ndarray) -> float:
+        # Line 2 is "S" (or a breath), an 80 ms closure, then the word the recognizer heard.
+        audio = np.concatenate([_tone(0.5), _silence(0.6), before_word, _silence(0.08), _tone(0.5), _silence(0.3)])
+        word = 0.5 + 0.6 + before_word.size / RATE + 0.08
+        first = _line(0.0, 0.5, [(0.0, 0.5)], 0.0, word)
+        second = _line(word, word + 0.5, [(word, word + 0.5)], 0.5, word + 0.8)
+        result = pacing.retime(audio, Alignment([first, second], 1.0, 2), [0.16, 0.45], [1, 1], target_wpm=0)
+        _first, (s1, _e1, _p1, w1) = result.lines
+        return w1[0][0] - s1
+
+    assert second_line_lead(_quiet_tone(0.1, 0.25)) == pytest.approx(pacing.LEAD_IN + 0.1 + 0.08, abs=0.02)  # "Stop"
+    assert second_line_lead(_quiet_tone(0.1, 0.02)) == pytest.approx(pacing.LEAD_IN, abs=0.02)  # a breath stays out
+
+
+def test_the_last_line_may_run_to_the_end_of_the_take() -> None:
+    # The recognizer ends the last word at 2.0 s; its sound runs to 2.3 s, the take ends at 2.4 s.
+    audio = np.concatenate([_silence(0.5), _tone(0.5), _silence(0.6), _tone(0.7), _silence(0.1)])
+    first = _line(0.5, 1.0, [(0.5, 1.0)], 0.0, 1.6)
+    last = _line(1.6, 2.0, [(1.6, 2.0)], 1.0, 2.4)
+    result = pacing.retime(audio, Alignment([first, last], 1.0, 2), [0.16, 0.45], [1, 1], target_wpm=0)
+    _first, (s1, _e1, p1, _w1) = result.lines
+    assert p1 - s1 == pytest.approx(pacing.LEAD_IN + 0.7 + pacing.TAIL, abs=0.02)
+
+
+def test_lines_run_together_by_the_recognizer_are_cut_in_the_pause_between_them() -> None:
+    # Line 1 ends at 1.2 s, then a 0.4 s pause, then "Wait", a longer dramatic pause, and the
+    # rest of line 2. The recognizer ends line 1 at 1.0 s and stretches "Wait" over the pause.
+    audio = np.concatenate([_silence(0.3), _tone(0.9), _silence(0.4), _tone(0.3), _silence(0.7), _tone(0.4), _silence(0.3)])
+    first = _line(0.3, 1.0, [(0.3, 1.0)], 0.0, 1.0)
+    second = _line(1.0, 3.0, [(1.0, 1.95), (2.6, 3.0)], 1.0, 3.3)
+    result = pacing.retime(audio, Alignment([first, second], 1.0, 2), [0.16, 0.45], [1, 2], target_wpm=0)
+    (s0, _e0, p0, _w0), (s1, _e1, p1, _w1) = result.lines
+    assert p0 - s0 == pytest.approx(pacing.LEAD_IN + 0.9 + pacing.TAIL, abs=0.02)  # all of line 1, no "Wait"
+    # "Wait", the dramatic pause shortened to 0.18 s, and the rest: nothing of line 1.
+    assert p1 - s1 == pytest.approx(pacing.LEAD_IN + 0.3 + pacing.SHORT_SILENCE + 0.4 + pacing.TAIL, abs=0.02)
+
+
+def test_every_sound_of_the_take_is_used_once() -> None:
+    # Line 1's last word was not heard and is placed up to line 2; the voice ran the lines together.
+    audio = np.concatenate([_silence(0.3), _tone(0.5), _silence(0.2), _tone(1.2), _silence(0.3)])
+    first = _line(0.3, 1.5, [(0.3, 0.8), (0.8, 1.5)], 0.0, 1.6)
+    second = _line(1.6, 2.2, [(1.6, 2.2)], 0.8, 2.5)
+    result = pacing.retime(audio, Alignment([first, second], 1.0, 2), [0.16, 0.45], [2, 1], target_wpm=0)
+    assert result.speech_seconds == pytest.approx(pacing.LEAD_IN + 1.9 + pacing.TAIL, abs=0.02)
+

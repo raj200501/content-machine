@@ -191,8 +191,8 @@ def reference_tokens(texts: list[str], prefix: str = "") -> list[tuple[str, int,
     return [(token, raw[first][1], raw[first][2]) for token, first, _last in _canonical([item[0] for item in raw])]
 
 
-def heard_tokens(words: list[tuple[str, float, float]]) -> list[tuple[str, float, float]]:
-    """(token, start, end) from recognized words; multi-token words share their span."""
+def _heard(words: list[tuple[str, float, float]]) -> list[tuple[str, float, float, int]]:
+    """(token, start, end, recognized word number) from recognized words."""
 
     joined: list[tuple[str, float, float]] = []
     for text, start, end in words:
@@ -201,8 +201,8 @@ def heard_tokens(words: list[tuple[str, float, float]]) -> list[tuple[str, float
             joined[-1] = (previous[0] + text, previous[1], float(end))
         else:
             joined.append((text, float(start), float(end)))
-    raw: list[tuple[str, float, float]] = []
-    for text, start, end in joined:
+    raw: list[tuple[str, float, float, int]] = []
+    for number, (text, start, end) in enumerate(joined):
         tokens = normalize_tokens(text)
         if not tokens:
             continue
@@ -211,9 +211,15 @@ def heard_tokens(words: list[tuple[str, float, float]]) -> list[tuple[str, float
         cursor = float(start)
         for token, weight in zip(tokens, weights):
             span = (float(end) - float(start)) * weight / total
-            raw.append((token, cursor, cursor + span))
+            raw.append((token, cursor, cursor + span, number))
             cursor += span
-    return [(token, raw[first][1], raw[last][2]) for token, first, last in _canonical([item[0] for item in raw])]
+    return [(token, raw[first][1], raw[last][2], raw[last][3]) for token, first, last in _canonical([item[0] for item in raw])]
+
+
+def heard_tokens(words: list[tuple[str, float, float]]) -> list[tuple[str, float, float]]:
+    """(token, start, end) from recognized words; multi-token words share their span."""
+
+    return [(token, start, end) for token, start, end, _number in _heard(words)]
 
 
 # -------------------------------------------------------------- alignment --
@@ -273,7 +279,8 @@ def align_lines(
     """Times for every line and caption word of ``texts`` in the recognized audio."""
 
     reference = reference_tokens(texts, prefix)
-    heard = heard_tokens(recognized)
+    tokens_heard = _heard(recognized)
+    heard = [(token, start, end) for token, start, end, _number in tokens_heard]
     if not heard:
         raise AlignmentError("nothing was recognized")
     end_of_audio = float(audio_seconds) if audio_seconds is not None else heard[-1][2]
@@ -281,12 +288,14 @@ def align_lines(
     spans: dict[int, tuple[float, float]] = {}
     exact: set[int] = set()
     owner: dict[int, int] = {}  # heard token -> script line it belongs to
+    matched_to: dict[int, int] = {}  # heard token -> reference token
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
             for offset in range(i2 - i1):
                 spans[i1 + offset] = heard[j1 + offset][1:]
                 exact.add(i1 + offset)
                 owner[j1 + offset] = reference[i1 + offset][1]
+                matched_to[j1 + offset] = i1 + offset
         elif tag == "replace" and j2 - j1 <= 2 * (i2 - i1) + 2 and i2 - i1 <= 2 * (j2 - j1) + 2:
             # Misheard words: share the heard span among the expected words.
             start, end = heard[j1][1], heard[j2 - 1][2]
@@ -301,6 +310,18 @@ def align_lines(
                 middle = (heard[j][1] + heard[j][2]) / 2
                 index = next((i for i in range(i1, i2) if spans[i][1] >= middle), i2 - 1)
                 owner[j] = reference[index][1]
+                matched_to[j] = index
+
+    def word_end(j: int) -> int:
+        """The last token of heard token j's recognized word, through tokens nothing matched.
+
+        "the eight." heard as "the 8%.": "percent" matches nothing, and "eight" lasts
+        until the recognized word ends.
+        """
+
+        while j + 1 < len(heard) and j + 1 not in owner and tokens_heard[j + 1][3] == tokens_heard[j][3]:
+            j += 1
+        return j
 
     script = [index for index, item in enumerate(reference) if item[1] >= 0]
     matched = sum(1 for index in script if index in exact) / max(len(script), 1)
@@ -320,8 +341,16 @@ def align_lines(
                 word_spans[word] = [start, end] if current is None else [min(current[0], start), max(current[1], end)]
         owned = [j for j, line in owner.items() if line == line_index]
         first, last = min(owned), max(owned)
-        before = heard[first - 1][2] if first > 0 else 0.0
-        after = heard[last + 1][1] if last + 1 < len(heard) else end_of_audio
+        tail = word_end(last)
+        if tail > last:
+            last_word = word_spans[reference[matched_to[last]][2]]
+            last_word[1] = max(last_word[1], heard[tail][2])
+        # The neighbouring speech is the nearest word that matched the script: the recognizer
+        # sometimes invents words over silence ("see you in the next video"), and a stray
+        # word must not cut into this line.
+        earlier = [j for j in owner if j < first]
+        before = max([heard[j][2] for j in earlier] + [heard[word_end(max(earlier))][2]]) if earlier else 0.0
+        after = min((heard[j][1] for j in owner if j > last), default=end_of_audio)
         timed = _fill_gaps(word_spans, words, before, after)
         timing = LineTiming(timed[0][0], timed[-1][1], timed, before, after)
         expected = max(len(tokens), 1) * SECONDS_PER_TOKEN

@@ -24,9 +24,14 @@ LOG = logging.getLogger(__name__)
 SAMPLE_RATE = 24000
 FRAME = 0.01  # seconds per energy frame
 QUIET_BELOW_LOUD_DB = 32.0  # quieter than the take's loud speech by this much = silence
+SPEECH_BELOW_LOUD_DB = 15.0  # within this much of loud speech = a speech sound, not a breath
 LEAD_IN = 0.04  # kept before each line's first sound
 TAIL = 0.06  # kept after each line's last sound
 MAX_REACH = 0.35  # how far past the recognizer's word edges a cut may move
+# A word's sounds can be split by a short quiet dip: the closure before the final
+# "s" of "internships", the "t" of "eight", or after the "s" of "Stop" and the "O"
+# of "Okay". Dips up to this long inside a line's first and last word are kept.
+BRIDGE = 0.12
 LONG_SILENCE = 0.25  # silences inside a line longer than this ...
 SHORT_SILENCE = 0.18  # ... are shortened to this
 FADE = 0.008
@@ -81,7 +86,97 @@ def _energy(samples: np.ndarray) -> np.ndarray:
     return np.sqrt((frames**2).mean(axis=1) + 1e-12)
 
 
-def _cut(energy: np.ndarray, quiet: float, start: float, end: float, low: float, high: float) -> tuple[float, float]:
+def _sound_end(energy: np.ndarray, quiet: float, b: int, hi: int) -> int:
+    """The frame after the last sound from ``b`` on, across quiet dips up to BRIDGE long."""
+
+    bridge = int(round(BRIDGE / FRAME))
+    while b < hi:
+        if energy[b] > quiet:
+            b += 1
+            continue
+        resume = b
+        while resume < hi and energy[resume] <= quiet and resume - b < bridge:
+            resume += 1
+        if resume < hi and energy[resume] > quiet:
+            b = resume  # more of the word after a short dip
+        else:
+            break
+    return b
+
+
+def _silences(energy: np.ndarray, quiet: float) -> list[tuple[int, int]]:
+    """[first, last) frames of every quiet run longer than BRIDGE (a pause, not a closure)."""
+
+    bridge = int(round(BRIDGE / FRAME))
+    runs = []
+    index = 0
+    while index < energy.size:
+        if energy[index] > quiet:
+            index += 1
+            continue
+        end = index
+        while end < energy.size and energy[end] <= quiet:
+            end += 1
+        if end - index > bridge:
+            runs.append((index, end))
+        index = end
+    return runs
+
+
+def _handover(silences: list[tuple[int, int]], point: float, first: float, last: float) -> float:
+    """Where one line hands over to the next.
+
+    ``point`` is halfway between the two lines' recognized speech. The recognizer
+    sometimes runs two lines together (the pause between them counted into the
+    next word), and then that lands inside a word. The middle of the nearest
+    pause reaching into the adjoining words is used instead, kept within them
+    (``first`` is where the earlier line's last word starts, but at most
+    MAX_REACH before that line's recognized end; ``last`` is where the next
+    line's first word ends).
+    """
+
+    frame = int(point / FRAME)
+    if any(a <= frame < b for a, b in silences):
+        return point
+    near = [
+        (max(a * FRAME - point, point - b * FRAME), a - b, a, b)  # nearest, then longest
+        for a, b in silences
+        if a * FRAME < last and b * FRAME > first
+    ]
+    if not near:
+        return point
+    _distance, _length, a, b = min(near)
+    return min(max((a + b) / 2 * FRAME, first), last)
+
+
+def _sound_start(energy: np.ndarray, quiet: float, speech: float, a: int, lo: int) -> int:
+    """The line's first sound from ``a`` back, across quiet dips up to BRIDGE long.
+
+    Only speech-level sound counts before a dip: a breath before the line stays out.
+    """
+
+    bridge = int(round(BRIDGE / FRAME))
+    while a > lo:
+        if energy[a - 1] > quiet:
+            a -= 1
+            continue
+        sound = a - 1
+        while sound > lo and energy[sound] <= quiet and a - sound <= bridge:
+            sound -= 1
+        if energy[sound] <= quiet:
+            break
+        first = sound
+        while first > lo and energy[first - 1] > quiet:
+            first -= 1
+        if float(energy[first : sound + 1].max()) <= speech:
+            break
+        a = first  # more of the word before a short dip
+    return a
+
+
+def _cut(
+    energy: np.ndarray, quiet: float, speech: float, start: float, end: float, low: float, high: float
+) -> tuple[float, float]:
     """Move a line's edges out to the nearest silence, never past low/high."""
 
     lo = max(int(max(low, start - MAX_REACH) / FRAME), 0)
@@ -99,6 +194,9 @@ def _cut(energy: np.ndarray, quiet: float, start: float, end: float, low: float,
         b -= 1
     if b <= a:  # nothing loud found: keep the recognizer's span
         return max(start, low), min(end, high)
+    # Keep every sound of the first and last word, also past a short closure.
+    a = _sound_start(energy, quiet, speech, a, lo)
+    b = _sound_end(energy, quiet, b, hi)
     return max(a * FRAME - LEAD_IN, low), min(b * FRAME + TAIL, high)
 
 
@@ -174,11 +272,25 @@ def retime(
     energy = _energy(samples)
     loud = float(np.percentile(energy, 90)) if energy.size else 0.0
     quiet = max(loud * 10 ** (-QUIET_BELOW_LOUD_DB / 20), 1e-4)
+    speech = max(loud * 10 ** (-SPEECH_BELOW_LOUD_DB / 20), quiet)
+    silences = _silences(energy, quiet)
+    lines = alignment.lines
+    # Each line's cut stays between the hand-overs to its neighbours: halfway to their
+    # speech, or in the pause between them when halfway lands inside a word.
+    lows = [(timing.before + timing.start) / 2 if timing.before > 0 else 0.0 for timing in lines]
+    highs = [(timing.end + timing.after) / 2 for timing in lines]
+    highs[-1] = lines[-1].after  # the last line may run to the end of the take
+    for index in range(len(lines) - 1):
+        first = max(lines[index].words[-1][0], lines[index].end - MAX_REACH)
+        moved = _handover(silences, highs[index], first, lines[index + 1].words[0][1])
+        if moved != highs[index]:
+            highs[index] = lows[index + 1] = moved
     pieces = []
-    for timing in alignment.lines:
-        low = (timing.before + timing.start) / 2 if timing.before > 0 else 0.0
-        high = (timing.end + timing.after) / 2
-        a, b = _cut(energy, quiet, timing.start, timing.end, low, high)
+    previous_end = 0.0
+    for timing, low, high in zip(lines, lows, highs):
+        # Never back into the line before.
+        a, b = _cut(energy, quiet, speech, timing.start, timing.end, max(low, previous_end), high)
+        previous_end = b
         start, end = int(a * SAMPLE_RATE), max(int(b * SAMPLE_RATE), int(a * SAMPLE_RATE) + 1)
         audio, source, output = _compress(samples[start:end], quiet)
         words = [

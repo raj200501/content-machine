@@ -154,6 +154,26 @@ def test_plus_amounts_match() -> None:
     assert result.matched == 1.0
 
 
+def test_a_word_heard_with_an_extra_token_keeps_its_whole_span() -> None:
+    # "the eight." heard as "the 8%.": the line's last word lasts until the recognized word ends.
+    lines = ["Here's how to be the eight.", "Wait for number one."]
+    heard = _heard(_sequence(["Here's", "how", "to", "be", "the"], 0.0)) + [(" 8%.", 1.5, 2.1)]
+    heard += _heard(_sequence(["Wait", "for", "number", "one."], 2.6))
+    first, second = align_lines(lines, heard, audio_seconds=4.0).lines
+    assert first.words[-1] == pytest.approx((1.5, 2.1)) and first.end == pytest.approx(2.1)
+    assert first.after == pytest.approx(2.6) and second.before == pytest.approx(2.1)
+
+
+def test_words_the_recognizer_invented_over_silence_do_not_bound_a_line() -> None:
+    lines = ["Send this to a friend.", "Then follow for more."]
+    heard = _heard(_sequence(["Send", "this", "to", "a", "friend."], 0.0)) + [(" Um,", 1.8, 1.9)]
+    heard += _heard(_sequence(["Then", "follow", "for", "more."], 2.5))
+    heard += _heard(_sequence(["See", "you", "next", "time."], 4.0))  # an invented sign-off
+    first, second = align_lines(lines, heard, audio_seconds=6.0).lines
+    assert first.after == pytest.approx(2.5) and second.before == pytest.approx(1.45)
+    assert second.after == pytest.approx(6.0)  # the end of the take
+
+
 def test_recognizer_searches_several_readings(monkeypatch) -> None:
     # Greedy decoding sometimes skips a whole line at a 30 s window edge.
     calls = []
