@@ -178,6 +178,47 @@ def test_backfill_reads_older_blind_reels_once(monkeypatch, tmp_path: Path) -> N
     assert insights._backfill_candidates(db, 14, 30) == []  # read once, never again
 
 
+GONE = "Meta API 400 on {0}/insights: GraphMethodException 100: Unsupported get request. Object with ID '{0}' does not " \
+       "exist, cannot be loaded due to missing permissions, or does not support this operation."
+
+
+def test_a_deleted_reel_never_holds_up_the_backfill(monkeypatch, tmp_path: Path) -> None:
+    from app.publishing.instagram_meta import MetaAPIError
+
+    db = new_db(tmp_path)
+    add_reel(db, "deleted", age_days=20)  # the newest candidate, removed by the owner
+    for i in range(5):
+        add_reel(db, f"old-{i}", age_days=21 + i)
+    responses = {"deleted": MetaAPIError(GONE.format("deleted"), code=100), **{f"old-{i}": FULL for i in range(5)}}
+    asked = _serve(monkeypatch, responses)
+    stats = insights.backfill_insights(db, live_settings(tmp_path))
+    assert stats["updated"] == 5 and stats["missing"] == 1 and stats["skipped"] == 1 and "no_access" not in stats
+    assert [media for media, _ in asked] == ["deleted"] + [f"old-{i}" for i in range(5)]
+    (empty,) = _row(db, "insight_snapshots", "deleted")
+    assert empty["reach"] is None and empty["skip_rate"] is None
+    assert insights._backfill_candidates(db, 14, 30) == []  # tried once, never again
+
+
+def test_posts_that_never_load_stop_the_run(monkeypatch, tmp_path: Path) -> None:
+    from app.publishing.instagram_meta import MetaAPIError
+
+    db = new_db(tmp_path)
+    for i in range(6):
+        add_reel(db, f"r{i}", insights=False, age_days=1 + i)
+    asked = _serve(monkeypatch, {f"r{i}": MetaAPIError(GONE.format(f"r{i}"), code=100) for i in range(6)})
+    stats = insights.collect_insights(db, live_settings(tmp_path))
+    assert stats == {"posts": 6, "updated": 0, "skipped": 6, "missing": insights.MISSING_LIMIT, "no_access": 1}
+    assert len(asked) == insights.MISSING_LIMIT
+
+
+def test_no_backfill_after_an_evening_run_that_could_not_load_posts(monkeypatch, tmp_path: Path) -> None:
+    db = new_db(tmp_path)
+    settings = live_settings(tmp_path)
+    calls = _hooks(monkeypatch, evening={"posts": 9, "updated": 0, "skipped": 9, "missing": 3, "no_access": 1})
+    out = insights.collect_after_post(db, settings, datetime(2026, 12, 10, 19, 32, tzinfo=settings.tzinfo))
+    assert "insights_backfill" not in out and "backfill" not in calls
+
+
 def test_format_weights_follow_retention_and_skip_carousels(tmp_path: Path) -> None:
     db = new_db(tmp_path)
     add_format_history(db)

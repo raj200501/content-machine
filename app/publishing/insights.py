@@ -57,6 +57,18 @@ def _permission_problem(exc: Exception) -> bool:
     return "permission" in str(exc).lower() or _code(exc) == 200
 
 
+# Graph's answer for a deleted post (code 100, subcode 33): "Object with ID ... does not exist,
+# cannot be loaded due to missing permissions, or does not support this operation". It
+# mentions permissions, so it is told apart from a real permission problem and skipped on
+# its own. When the first few posts of a run all answer this way and none loads, the token
+# has more likely lost access to the account: the run stops.
+MISSING_LIMIT = 3
+
+
+def _post_missing(exc: Exception) -> bool:
+    return _code(exc) == 100 and "does not exist" in str(exc).lower()
+
+
 def _metric_unsupported(exc: Exception) -> bool:
     return _code(exc) == 100 and "metric" in str(exc).lower()
 
@@ -200,6 +212,20 @@ def collect_insights(
         try:
             payload, start[kind] = _fetch_insights(publisher, media_id, token, start[kind])
         except MetaAPIError as exc:
+            if _post_missing(exc):
+                stats["missing"] = stats.get("missing", 0) + 1
+                stats["skipped"] += 1
+                LOG.warning("Insights: post %s no longer exists on Instagram; skipped", media_id)
+                try:  # an empty snapshot: the backfill moves on to the next reel
+                    _save_snapshot(db, post, {}, datetime.now(timezone.utc))
+                except Exception as save_exc:
+                    LOG.warning("Insights snapshot not saved (%s)", type(save_exc).__name__)
+                if not stats["updated"] and stats["missing"] >= MISSING_LIMIT:
+                    LOG.warning("Insights: the first %s posts could not be loaded; stopping this run", MISSING_LIMIT)
+                    stats["no_access"] = 1
+                    stats["skipped"] += len(posts) - stats["updated"] - stats["skipped"]
+                    return stats
+                continue
             if _permission_problem(exc):
                 LOG.warning("Insights need the instagram_manage_insights permission; skipping (%s)", exc)
                 stats["skipped"] = len(posts)
@@ -244,7 +270,8 @@ def collect_insights(
 
 # Reels posted before the per-post fallback lost their skip rate and watch time to the
 # old collector. Media insights are lifetime numbers, so each older reel is read once
-# more, a few per evening, until none is left.
+# more, a few per evening, until none is left. A reel deleted on Instagram leaves an
+# empty snapshot after its one try, so it never holds up the reels behind it.
 BACKFILL_DAYS = 90
 BACKFILL_PER_RUN = 30
 
@@ -311,7 +338,7 @@ def collect_after_post(db: Database, settings: Settings, current: datetime, ran_
                 out["insights_pm"] = {"error": type(exc).__name__}
         db.set_metric(day, "insights_collected_pm", float(out["insights_pm"].get("updated", 0)))
         left = EVENING_BUDGET_SECONDS - (clock.monotonic() - began)
-        if left > 30 and not set(out["insights_pm"]) & {"error", "rate_limited", "timed_out"}:
+        if left > 30 and not set(out["insights_pm"]) & {"error", "rate_limited", "timed_out", "no_access"}:
             try:
                 out["insights_backfill"] = backfill_insights(db, settings, budget_seconds=left)
             except Exception as exc:  # optional
