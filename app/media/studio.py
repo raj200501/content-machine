@@ -342,6 +342,17 @@ def default_starter(fmt: str, spec: dict) -> str:
     return frame_copy.FORMAT_STARTERS.get(fmt) or KIND_STARTERS.get(str(spec.get("kind", "")), "slam")
 
 
+def choose_starter(fmt: str, spec: dict, variant: dict | None = None) -> str:
+    """The frame-0 starter to render. An experiment's variant["frame0_starter"] wins over
+    the scene key when the hook can play it (see frame_copy.starters_for); otherwise
+    the reel keeps its usual starter, so every value renders."""
+
+    wanted = str((variant or {}).get("frame0_starter") or "")
+    if wanted in motion.STARTERS and frame_copy.starter_plays(wanted, str(spec.get("kind", ""))):
+        return wanted
+    return default_starter(fmt, spec)
+
+
 def normalize_handle(handle: str) -> str:
     handle = re.sub(r"\s+", "", str(handle or ""))
     if not handle:
@@ -2230,7 +2241,7 @@ def build_reel(settings: Settings, script_row: dict, work_dir: Path):
         meta=meta,
         seed=seed,
         handle=normalize_handle(getattr(settings, "brand_handle", "")),
-        starter=default_starter(fmt, first),
+        starter=choose_starter(fmt, first, meta.get("variant") if isinstance(meta.get("variant"), dict) else {}),
         headline=frame_copy.headline_for(fmt, specs, str(meta.get("hook_id", ""))),
         series=frame_copy.series_for(fmt, str(meta.get("series") or first.get("series") or "")),
         cover_text=str(meta.get("cover_text") or "").strip() or frame_copy.cover_text_for(fmt, specs, str(meta.get("hook_id", ""))),
