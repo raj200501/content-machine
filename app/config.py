@@ -148,6 +148,25 @@ class Settings(BaseSettings):
     # Name of the reel's own sound when no Instagram track is attached (Meta's audio_name).
     original_audio_name: str = "careerstacked • CS career tips"
     # --- end Publishing v2 ---
+    # --- comments package: comment engine (app/publishing/comments.py) ---
+    # Master switch: reply to comments on the last week's posts and seed first comments.
+    # Off until the safe defaults in GROWTH_PLAN.md item #3 are built (template pools of at
+    # least 40 lines per intent, a 7-day no-repeat check); set COMMENT_REPLIES=true after that.
+    comment_replies: bool = False
+    # Questions and disagreement get a model-written reply (needs LLM_API_KEY); else templates.
+    # Off: a stranger's comment text should never reach a model (GROWTH_PLAN.md item #3).
+    comment_llm_replies: bool = False
+    comment_reply_max_per_run: int = 8
+    comment_reply_max_per_day: int = 40
+    # Post a script's "first_comment" once on its new reel.
+    seed_first_comment: bool = True
+    # Hide sure spam (links, follow-for-follow, scams); other promotion is only skipped.
+    comment_hide_spam: bool = False
+    # Private-reply DMs: also need instagram_manage_messages on the token and message access
+    # allowed on the account. Nothing sends a DM for a keyword comment yet, so no reel, caption
+    # or first comment may promise one; seeded first comments that do are blocked.
+    dm_funnel_enabled: bool = False
+    # --- end comments package ---
 
     @field_validator("instagram_access_token", "instagram_ig_user_id", "instagram_app_id", "instagram_app_secret")
     @classmethod
