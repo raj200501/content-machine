@@ -1833,6 +1833,17 @@ def prepare_assets(shots: list[Shot], settings: Settings, work_dir: Path) -> Non
     reel = reel_of(shots[0]) if shots else Reel()
     rejections = reel.rejections
     cache = settings.assets_dir / "logos"
+    gated: dict[tuple[str, int], Image.Image | None] = {}
+
+    def logo_for(name: str, url: str, size: int) -> Image.Image | None:
+        """The company logo, gated once per reel: a letter avatar is dropped and logged once."""
+
+        key = (name, size)
+        if key not in gated:
+            found: list[dict] = []
+            gated[key] = gate_logo(company_logo(name, url, size, cache), name, found)
+            rejections.extend(entry for entry in found if entry not in rejections)
+        return gated[key]
     jobs: dict[str, dict] = {}
     for shot in shots:
         url = shot.spec.get("url")
@@ -1862,16 +1873,14 @@ def prepare_assets(shots: list[Shot], settings: Settings, work_dir: Path) -> Non
                 shot.assets["backdrop"] = assets["backdrop"]
         if shot.kind in {"alert_hook", "countdown_item", "spotlight_intro"} and spec.get("company"):
             size = 210 if shot.kind == "alert_hook" else 230
-            image = company_logo(spec["company"], url, size, cache)
-            shot.assets["logo"] = gate_logo(image, spec["company"], rejections)
+            shot.assets["logo"] = logo_for(str(spec["company"]), url, size)
         if shot.kind == "tier_board":
             logos = {}
             for row in spec.get("rows", []):
                 for member in row.get("members", []):
-                    name = member["company"]
-                    if name not in logos:
-                        image = company_logo(name, member.get("url", ""), 120, cache)
-                        logos[name] = gate_logo(image, name, []) if image is not None else None
+                    name = str(member.get("company", ""))
+                    if name and name not in logos:
+                        logos[name] = logo_for(name, member.get("url", ""), 120)
             shot.assets["logos"] = {name: image for name, image in logos.items() if image is not None}
 
 
