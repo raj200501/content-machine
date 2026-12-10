@@ -202,26 +202,34 @@ def fit_text(
     max_lines: int | None = None,
     max_chars: int | None = None,
     step: int = 2,
+    wrapper: Callable[[str, object, float], list[str]] | None = None,
 ) -> Fit:
     """Fit text in a box: shrink first, then rewrap onto more lines, and only then
-    truncate with an ellipsis. Never returns text wider than max_width."""
+    truncate with an ellipsis. Never returns text wider than max_width.
+
+    `wrapper(text, font, max_width)` replaces the word wrap, e.g. to break a link
+    (no spaces) at any character."""
 
     text = " ".join(str(text or "").split())
+    wrap = wrapper or _wrap
     max_lines = max(max_lines or lines, lines)
     for allowed in range(lines, max_lines + 1):
         size = start
         while size >= minimum:
             face = make_font(size)
-            wrapped = _wrap(text, face, max_width) if allowed > 1 else [text]
+            wrapped = wrap(text, face, max_width) if allowed > 1 else [text]
             if _fits(wrapped, face, max_width, allowed, max_chars):
                 return Fit(face, size, wrapped)
             size -= step
     face = make_font(minimum)
-    wrapped = _wrap(text, face, max_width)[:max_lines] or [""]
+    wrapped = wrap(text, face, max_width)[:max_lines] or [""]
     last = wrapped[-1]
     while last and (face.getlength(last + "…") > max_width or (max_chars and len(last) + 1 > max_chars)):
-        last = last[:-1].rstrip()
-    if len(" ".join(wrapped)) < len(text) or last != wrapped[-1]:
+        # Drop whole words while there are any to drop; a link (one long token) loses characters.
+        last = last.rsplit(" ", 1)[0].rstrip() if " " in last.strip() else last[:-1].rstrip()
+    last = last.rstrip(",;:-–—")
+    shown = sum(len(line.replace(" ", "")) for line in wrapped)
+    if shown < len(text.replace(" ", "")) or last != wrapped[-1]:
         wrapped[-1] = (last + "…") if last else "…"
         return Fit(face, minimum, wrapped, True)
     return Fit(face, minimum, wrapped)
