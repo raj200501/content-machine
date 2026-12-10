@@ -92,3 +92,19 @@ def test_polish_keeps_the_voice_length(tmp_path) -> None:
     decoded = subprocess.run(["ffmpeg", "-v", "error", "-i", str(polished), "-f", "f32le", "-"], capture_output=True, check=True).stdout
     with wave.open(str(original), "rb") as handle:
         assert len(decoded) // 4 == handle.getnframes()  # no delay or padding: word timings still hold
+
+
+def test_final_mix_leaves_true_peak_headroom_for_the_aac_encode(tmp_path, monkeypatch) -> None:
+    # loudnorm at TP=-1.5 came out at up to -1.4 dBTP after the AAC encode on voiced
+    # mixes with effects; aiming at -2.0 came out at -1.8 to -2.1 (spec: <= -1.5 dBTP).
+    from app.media import reel_renderer
+
+    graphs = []
+    monkeypatch.setattr(reel_renderer, "run_command", lambda command: graphs.append(command[command.index("-filter_complex") + 1]))
+    monkeypatch.setattr(audio_post, "polish_voice", lambda settings, voice, work_dir: Path(voice.path))
+    voice = SimpleNamespace(path=_voice_wav(tmp_path / "voice.wav"), duration=1.0, engine="kokoro:af_heart")
+    for music_bed in (True, False):
+        reel_renderer.mix_audio(Settings(_env_file=None, music_bed=music_bed), voice, tmp_path, seed=1)
+        reel_renderer.mix_audio(Settings(_env_file=None, music_bed=music_bed, voice_polish=False), voice, tmp_path, seed=1)
+    assert [graph.count("loudnorm=I=-14:TP=-2.0:LRA=11") for graph in graphs] == [1, 0, 1, 0]
+    assert [graph.count("loudnorm=I=-14:TP=-1.5:LRA=11") for graph in graphs] == [0, 1, 0, 1]  # VOICE_POLISH=false: as before

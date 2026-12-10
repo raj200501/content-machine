@@ -4,7 +4,8 @@ A light chain that makes a synthetic voice sit forward on phone speakers:
 rumble cut, gentle compression, a little presence, and a de-esser so the
 presence boost doesn't make "s" sounds sharp. The final mix (reel_renderer
 ``mix_audio``) still sets the loudness: about -14 LUFS with true peak at or
-under -1.5 dB.
+under -1.5 dB (``final_loudnorm`` aims 0.5 dB lower because the AAC encode
+after it overshoots a little).
 
 Every filter is checked against the local ffmpeg first. If one is missing or
 the run fails (or VOICE_POLISH=false), the original voice file is used and the
@@ -29,6 +30,14 @@ COMPRESSOR = "acompressor=threshold=-18dB:ratio=3:attack=5:release=80:makeup=1.6
 PRESENCE = "equalizer=f=3500:t=q:w=1:g=2.5"
 DEESSER = "deesser=i=0.4:m=0.5:f=0.5"
 DEESS_FALLBACK = "highshelf=f=6500:g=-2"  # gentle top cut where ffmpeg has no deesser
+LOUDNORM = "loudnorm=I=-14:TP=-2.0:LRA=11"
+LEGACY_LOUDNORM = "loudnorm=I=-14:TP=-1.5:LRA=11"  # VOICE_POLISH=false: the mix exactly as before
+
+
+def final_loudnorm(settings: Settings) -> str:
+    """Loudness filter for the final mix: -14 LUFS, true peak <= -1.5 dB after the AAC encode."""
+
+    return LOUDNORM if settings.voice_polish else LEGACY_LOUDNORM
 
 
 @lru_cache(maxsize=4)
