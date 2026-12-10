@@ -255,7 +255,11 @@ def _assemble(
 
 
 def parse_voice_arm(voice: str | None) -> tuple[str, str]:
-    """'gemini:Puck' -> ('gemini', 'Puck'); a bare Kokoro id like 'af_heart' -> ('kokoro', 'af_heart')."""
+    """'gemini:Puck' -> ('gemini', 'Puck'); a bare Kokoro id like 'af_heart' -> ('kokoro', 'af_heart').
+
+    A bare Gemini voice is capitalized ('Puck'). Anything else, such as an engine
+    recorded after a fallback ('piper', 'none'), is no voice choice: ('', '').
+    """
 
     value = str(voice or "").strip()
     if not value:
@@ -263,7 +267,9 @@ def parse_voice_arm(voice: str | None) -> tuple[str, str]:
     engine, _, name = value.partition(":")
     if name:
         return engine.strip().lower(), name.strip()
-    return ("kokoro" if _KOKORO_ID.match(value) else "gemini"), value
+    if _KOKORO_ID.match(value):
+        return "kokoro", value
+    return ("gemini", value) if value[0].isupper() else ("", "")
 
 
 def voice_arm(engine: str) -> str:
@@ -279,6 +285,34 @@ def voice_arm(engine: str) -> str:
     if parts[0] == "kokoro" and len(parts) >= 2:
         return f"kokoro:{parts[1].split('+')[0]}"
     return str(engine or "")
+
+
+def record_voice_arm(db, script_id: int, variant: dict | None) -> None:
+    """Store the voice that actually ran (the render's variant) in the script's variant.
+
+    The experiments score the script's stored variant, so a reel that fell back
+    to Kokoro must not stay filed under the Gemini arm it was planned with. The
+    script is re-read first so other keys written since planning are kept.
+    Never raises: this bookkeeping must not fail a finished render.
+    """
+
+    arm = variant.get("voice") if isinstance(variant, dict) else None
+    if not arm:
+        return
+    try:
+        from app.utils import iso_now, json_dumps, json_loads
+
+        meta = json_loads((db.script_by_id(script_id) or {}).get("metadata_json"), default={}) or {}
+        planned = meta.get("variant")
+        if not isinstance(planned, dict) or "voice" not in planned or planned["voice"] == arm:
+            return
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE scripts SET metadata_json = ?, updated_at = ? WHERE id = ?",
+                (json_dumps({**meta, "variant": {**planned, "voice": arm}}), iso_now(), script_id),
+            )
+    except Exception as exc:
+        LOG.warning("Voice arm not recorded for script %s (%s)", script_id, type(exc).__name__)
 
 
 def _scene(scenes: list[dict], index: int) -> dict:

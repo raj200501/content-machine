@@ -251,6 +251,16 @@ def test_voice_arm_picks_engine_and_voice(tmp_path, gemini, kokoro) -> None:
     assert voice.parse_voice_arm("Leda") == ("gemini", "Leda")
 
 
+@pytest.mark.parametrize("recorded", ["piper", "espeak", "silent", "none"])
+def test_a_recorded_fallback_engine_is_no_voice_choice_on_a_re_render(tmp_path, gemini, kokoro, recorded) -> None:
+    # A script whose voice fell back to an old engine is filed under that engine; a later
+    # re-render must not send it to Gemini as a voice name.
+    assert voice.parse_voice_arm(recorded) == ("", "")
+    result = voice.synthesize_timed_lines(LINES, tmp_path, "voiceover", _settings(tmp_path), voice=recorded)
+    config = gemini["bodies"][-1]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]
+    assert config["voiceName"] == "Laomedeia" and voice.voice_arm(result.engine) == "gemini:Laomedeia"
+
+
 def test_kokoro_speed_and_pause_follow_scene_roles(tmp_path, kokoro) -> None:
     scenes = [{"role": "hook"}, {"role": "reveal", "speed": 1.3, "pause_after": 0.5}, {"role": "pre_reveal"}, {}]
     settings = _settings(tmp_path, tts_engine="kokoro", kokoro_speed=1.08)
@@ -377,3 +387,62 @@ def test_studio_records_the_voice_that_ran(tmp_path) -> None:
     artifact = render_studio(settings, row, tmp_path / "out2")
     assert artifact.video_path.exists() and artifact.metadata["voice_mode"] == "none"
     assert artifact.metadata["tts_engine"] == "none" and artifact.metadata["variant"]["voice"] == "none"
+
+
+def test_render_batch_files_the_script_under_the_voice_that_ran(tmp_path, monkeypatch) -> None:
+    # The experiments score the script's stored variant: a Kokoro fallback must
+    # not stay credited to the Gemini arm the script was planned with.
+    from datetime import datetime
+
+    from app.db import Database
+    from app.models import RenderArtifact
+    from app.utils import json_loads
+    from app.workflows.render_batch import run_render_batch
+
+    settings = Settings(_env_file=None, dry_run=True, output_dir=tmp_path / "output", assets_dir=tmp_path / "assets",
+                        database_path=tmp_path / "db.sqlite", turso_database_url="", turso_auth_token="")
+    settings.ensure_directories()
+    db = Database(settings.database_path, settings=settings)
+    db.init_db()
+    day = datetime.now(settings.tzinfo).date()
+    scheduled = datetime.combine(day, datetime.min.time()).replace(hour=12, tzinfo=settings.tzinfo).isoformat()
+    topic = db.insert_content_topic({
+        "day": day.isoformat(), "slot_index": 0, "scheduled_at": scheduled, "category": "interview_tips",
+        "hook_style": "", "title": "t", "angle": "", "company": "", "source_item_ids": [], "freshness_score": 1,
+    })
+    script_id = db.insert_script({
+        "topic_id": topic, "script_date": day.isoformat(), "scheduled_at": scheduled, "hook": "h", "beats": [],
+        "cta": "c", "full_script": "\n".join(LINES), "caption": "caption", "hashtags": "", "source_notes": "",
+        "compliance_notes": "", "fact_status": "passed", "evidence": [],
+        "metadata": {"format": "chat", "variant": {"voice": "gemini:Puck", "caption_size": 66}},
+    })
+
+    def fake_render(local_settings, script_row, output_root):
+        # Another step (e.g. the music plan) updates the stored variant during the render.
+        meta = json_loads(script_row["metadata_json"])
+        meta["variant"]["music_source"] = "bed"
+        with db.connect() as conn:
+            conn.execute("UPDATE scripts SET metadata_json = ? WHERE id = ?", (json.dumps(meta), script_row["id"]))
+        output_root.mkdir(parents=True, exist_ok=True)
+        paths = [output_root / f"r.{ext}" for ext in ("mp4", "wav", "srt")]
+        for path in paths:
+            path.write_bytes(b"x")
+        variant = {"voice": "kokoro:af_heart", "caption_size": 66}
+        return RenderArtifact(script_id=script_row["id"], provider="studio", video_path=paths[0], audio_path=paths[1],
+                              subtitle_path=paths[2], duration_seconds=18.0,
+                              metadata={"tts_engine": "kokoro:af_heart", "variant": variant}, fallback_used=False)
+
+    monkeypatch.setattr("app.workflows.render_batch.render_with_fallback", fake_render)
+    assert run_render_batch(db, settings, count=1, run_date=day)["renders_succeeded"] == 1
+    variant = json_loads(db.script_by_id(script_id)["metadata_json"])["variant"]
+    assert variant == {"voice": "kokoro:af_heart", "caption_size": 66, "music_source": "bed"}
+
+
+def test_record_voice_arm_leaves_other_scripts_alone(tmp_path) -> None:
+    class Broken:
+        def script_by_id(self, script_id):
+            raise RuntimeError("database is locked")
+
+    voice.record_voice_arm(Broken(), 1, {"voice": "kokoro:af_heart"})  # never raises
+    voice.record_voice_arm(Broken(), 1, {"caption_size": 66})  # no voice arm: nothing to do
+    voice.record_voice_arm(Broken(), 1, None)
