@@ -1404,9 +1404,182 @@ def _stamp_tile(world_name: str, text: str) -> Image.Image:
     return tile.rotate(8, resample=Image.BICUBIC, expand=True)
 
 
+# What a red pen circles on a weak bullet: the vague verbs and fillers the "why" lines
+# warn about. Longer phrases first, so "helped improve" wins over "helped".
+VAGUE_PHRASES = frame_copy.VAGUE_PHRASES
+VAGUE = frame_copy.VAGUE
+CLOSE_SIZE = 84
+CLOSE_PITCH = 112
+CLOSE_TEXT_TOP = 168
+CLOSE_INDENT = 120
+PEN_SECONDS = 0.22
+
+
+def vague_spans(text: str, limit: int = 3) -> list[tuple[int, int]]:
+    """Character spans of the vague phrases in a weak bullet (at most `limit` loops).
+    Phrases that touch ("Worked on" + "a team") share one loop."""
+
+    spans: list[tuple[int, int]] = []
+    text = str(text or "")
+    for match in VAGUE.finditer(text):
+        if spans and not text[spans[-1][1]:match.start()].strip():
+            spans[-1] = (spans[-1][0], match.end())
+        else:
+            spans.append((match.start(), match.end()))
+    return spans[:limit]
+
+
+def _line_ranges(text: str, lines: list[str]) -> list[tuple[int, int]]:
+    """Character range of each wrapped line within the original text."""
+
+    ranges, offset = [], 0
+    for line in lines:
+        start = text.find(line.split(" ")[0], offset) if line else offset
+        start = offset if start < 0 else start
+        ranges.append((start, start + len(line)))
+        offset = start + len(line)
+    return ranges
+
+
+def _closeup_layout(weak: str, measure: int) -> tuple[int, list[str]]:
+    """The largest size (CLOSE_SIZE down to 60 px) that sets the bullet in at most three
+    lines without breaking a circled phrase across lines; smaller type as the last resort."""
+
+    spans = vague_spans(weak)
+    first = None
+    for size in range(CLOSE_SIZE, 58, -2):
+        lines = wrap(weak, face("inter", size, 600), measure)
+        if len(lines) > 3:
+            continue
+        ranges = _line_ranges(weak, lines)
+        whole = all(any(a <= s and e <= b + 1 for a, b in ranges) for s, e in spans)
+        if whole:
+            return size, lines
+        first = first or (size, lines)
+    if first:
+        return first
+    fit = frame_qa.fit_text(weak, lambda s: face("inter", s, 600), measure, start=56, minimum=44, lines=3, max_lines=4)
+    return fit.size, fit.lines
+
+
+@lru_cache(maxsize=16)
+def _closeup_tile(weak: str) -> tuple[Image.Image, tuple]:
+    """The weak bullet close up, as if the camera pushed in on the resume line.
+    Returns the cached tile and each word's (char start, char end, box) for the pen marks."""
+
+    width = 840
+    size, lines = _closeup_layout(weak, width - CLOSE_INDENT - 18)
+    body = face("inter", size, 600)
+    pitch = int(size * CLOSE_PITCH / CLOSE_SIZE)
+    height = CLOSE_TEXT_TOP + len(lines) * pitch + 56
+    tile = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(tile)
+    draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=22, fill=PAPER_SHEET)
+    draw.text((64, 52), "Software Engineering Intern", font=face("inter", 38, 700), fill=(110, 104, 98))
+    draw.line([(64, 120), (width - 64, 120)], fill=(226, 220, 208), width=3)
+    ascent, descent = body.getmetrics()
+    words, offset = [], 0
+    for row, line in enumerate(lines):
+        y = CLOSE_TEXT_TOP + row * pitch
+        x = CLOSE_INDENT
+        for token in line.split(" "):
+            start = weak.find(token, offset)
+            start = offset if start < 0 else start
+            offset = start + len(token)
+            token_w = body.getlength(token)
+            draw.text((x, y), token, font=body, fill=(17, 17, 17))
+            words.append((start, offset, (x, y + ascent * 0.2, x + token_w, y + ascent + descent * 0.3)))
+            x += token_w + body.getlength(" ")
+    dot_y = CLOSE_TEXT_TOP + ascent * 0.6
+    draw.ellipse([52, dot_y - 12, 76, dot_y + 12], fill=(17, 17, 17))
+    return tile, tuple(words)
+
+
+def _mark_boxes(words: tuple, span: tuple[int, int]) -> list[tuple[float, float, float, float]]:
+    """One box per text line covered by the span."""
+
+    rows: dict[float, list] = {}
+    for start, end, box in words:
+        if start < span[1] and end > span[0]:
+            rows.setdefault(box[1], []).append(box)
+    return [(min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+            for boxes in rows.values()]
+
+
+def _spoken_at(shot: Shot, text: str, char: int) -> float:
+    """Seconds into the line at which the voice reaches `char` of the quoted text."""
+
+    words = shot.line.words
+    end = max(shot.line.speech_end - shot.line.start, 0.4)
+    first = (text.split() or [""])[0]
+    clean = lambda w: re.sub(r"[^a-z0-9]", "", w.lower())  # noqa: E731
+    lead = None
+    for index, word in enumerate(words):
+        if clean(word.text) == clean(first) and (index == 0 or words[index - 1].text.endswith(":")):
+            lead = word.start - shot.line.start
+            break
+    if lead is None:
+        lead = end * 0.35
+    target = clean(text[char:].split()[0]) if text[char:].split() else ""
+    for word in words:
+        at = word.start - shot.line.start
+        if at >= lead - 0.01 and clean(word.text) == target:
+            return at
+    return lead + (end - lead) * char / max(len(text), 1)
+
+
+def _pen_circle(draw: ImageDraw.ImageDraw, box, k: float, color) -> None:
+    """A red-pen loop around a phrase, drawn on over PEN_SECONDS with a little overshoot."""
+
+    if k <= 0:
+        return
+    x0, y0, x1, y1 = box
+    ring = [x0 - 20, y0 - 14, x1 + 18, y1 + 12]
+    sweep = 390 * k
+    draw.arc(ring, 200, 200 + min(sweep, 360), fill=color, width=8)
+    if sweep > 360:
+        draw.arc([ring[0] - 8, ring[1] - 5, ring[2] + 6, ring[3] + 4], 200, 200 + (sweep - 360), fill=color, width=8)
+
+
+def _redline_closeup(frame: Image.Image, shot: Shot, u: float) -> None:
+    """The weak stage: push in on the bullet, then circle each vague phrase as it is said."""
+
+    world = shot.world
+    weak = str(shot.spec.get("weak", ""))
+    base, words = _closeup_tile(weak)
+    spans = vague_spans(weak)
+    tile = base
+    marks = [(span, _spoken_at(shot, weak, span[0])) for span in spans]
+    if not marks:  # nothing to circle: underline the whole bullet as it is read
+        marks = [((0, len(weak)), _spoken_at(shot, weak, 0))]
+    if any(u >= at for _span, at in marks):
+        tile = base.copy()
+        draw = ImageDraw.Draw(tile)
+        for (span, at), is_line in zip(marks, [not spans] * len(marks)):
+            k = progress(u, at, PEN_SECONDS if not is_line else 0.8)
+            for box in _mark_boxes(words, span):
+                if is_line:
+                    if k > 0:
+                        draw.line([(box[0], box[3] + 6), (box[0] + (box[2] - box[0]) * ease_out(k), box[3] + 2)], fill=world.alert, width=9)
+                else:
+                    _pen_circle(draw, box, ease_out(k), world.alert)
+    label = text_tile("BEFORE", world.font("text", 44, 800), (255, 255, 255), pad=(30, 16), bg=world.alert, radius=14)
+    top = block_top(shot, tile.height + 116) + 116
+    slide = (1 - ease_out(progress(u, 0, 0.3))) * 36
+    composite(frame, label, HEAD_LEFT, top - 72 - label.height / 2 + 4 * (1 - back_out(progress(u, 0, 0.3))))
+    x = CX - tile.width / 2
+    draw_card(frame, world, (x, top + slide, x + tile.width, top + slide + tile.height), radius=22, fill=PAPER_SHEET, shadow=True)
+    composite(frame, tile, x, top + slide)
+
+
 def scene_redline(frame: Image.Image, shot: Shot, u: float) -> None:
     spec, stage = shot.spec, shot.stage
     world = shot.world
+    if stage == "weak" and shot.index > 0:
+        _redline_closeup(frame, shot, u)
+        if is_close(shot):
+            draw_send_banner(frame, shot, u)
+        return
     hook = shot.index == 0 and has_hook(shot)
     if hook or (stage == "hook" and shot.index == 0):
         hu = _hook_u(shot, u)
@@ -1439,7 +1612,8 @@ def scene_redline(frame: Image.Image, shot: Shot, u: float) -> None:
     draw_card(frame, world, (x, top, x + sheet.width, top + sheet.height), radius=18, fill=PAPER_SHEET, shadow=True)
     composite(frame, sheet, x, top)
     if stage in {"weak", "strong", "why", "cta"}:
-        fraction = 1.0 if stage != "strong" else 1.0
+        # The strong stage strikes the old bullet again (0.35 s) before the rewrite types in.
+        fraction = ease_out(progress(u, 0.0, 0.35)) if stage == "strong" else 1.0
         _draw_strike(frame, info, (x, top), fraction, world.alert)
     if stage == "weak":
         stamp = _stamp(world, str(spec.get("stamp") or "WEAK"))
