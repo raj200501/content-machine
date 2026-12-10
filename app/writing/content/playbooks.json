@@ -22,8 +22,8 @@
     "hook": "No reply? Close the loop.",
     "steps": [
       "Follow up twice, a week apart",
-      "Then send one last, kind email",
-      "Make it easy to answer in a line",
+      "Then send one last email",
+      "Thank them. No guilt trip.",
       "Then actually move on"
     ],
     "template": "Hi [name], I haven't heard back, so I'll assume you've moved forward with others. Thanks for your time! If anything changes, I'm still interested.",
@@ -34,7 +34,7 @@
   {
     "id": "ghosted-posting-came-down",
     "situation": "ghosted",
-    "first_frame_text": "Your posting got taken down?",
+    "first_frame_text": "The job posting just vanished.",
     "hook": "Posting's gone? You might not be.",
     "steps": [
       "Postings close for lots of reasons",
@@ -45,22 +45,6 @@
     "engagement": {"type": "poll", "question": "Ever had a posting vanish while you interviewed?", "options": ["Yes, still got an offer", "Yes, then silence", "Not yet"]},
     "send_line": "Send this to the friend whose dream posting just disappeared.",
     "audio_mood": "tense"
-  },
-  {
-    "id": "rejection-find-the-stage",
-    "situation": "rejection",
-    "first_frame_text": "Rejected. Same round as last time.",
-    "hook": "Which round cut you? Fix that.",
-    "steps": [
-      "No interview? Fix the resume first.",
-      "Cut at the OA? Practice with a timer.",
-      "Cut in interviews? Practice out loud.",
-      "Log the round for every rejection"
-    ],
-    "template": "Company: [name] · Got to: [resume / OA / phone / final] · Fix before the next app: [one thing]",
-    "engagement": {"type": "poll", "question": "Which round cuts you most often?", "options": ["Resume screen", "The OA", "Phone screen", "Final round"]},
-    "send_line": "Send this to the friend stuck at the same round every time.",
-    "audio_mood": "neutral"
   },
   {
     "id": "rejection-2am-text-a-friend",
@@ -79,33 +63,17 @@
     "audio_mood": "emotional"
   },
   {
-    "id": "rejection-after-final-round",
-    "situation": "rejection",
-    "first_frame_text": "Final round. Then: 'unfortunately.'",
-    "hook": "One team said no. Not all of them.",
-    "steps": [
-      "Reply that week, warm and short",
-      "Ask about similar teams hiring",
-      "Connect with your interviewers",
-      "Check in when you have news"
-    ],
-    "template": "Thanks again for the final round. If another team has a similar opening, I'd love to be considered. I'm still very interested in [company].",
-    "engagement": {"type": "poll", "question": "Ever been rejected after a final round?", "options": ["Yes, it stung", "More than once", "Not yet", "Never got that far"]},
-    "send_line": "Send this to the friend who lost out after the final round.",
-    "audio_mood": "emotional"
-  },
-  {
     "id": "oa-tomorrow-night-before",
     "situation": "oa",
     "first_frame_text": "OA tomorrow. Don't learn anything new.",
     "hook": "Zero new problems tonight.",
     "steps": [
-      "Take the platform's practice test",
+      "Try the practice test, if offered",
       "Redo 3 problems you've solved",
       "Pick one language. No switching.",
-      "Sleep. Tired brains can't debug."
+      "Sleep. Tired brains miss bugs."
     ],
-    "template": "Practice test: done. Charger: plugged in. Notifications: off. Water: here. Scratch paper: ready. Alarm: [time].",
+    "template": "Practice test: done. Charger: plugged in. Notifications: off. Water: here. Rules: read. Alarm: [time].",
     "engagement": {"type": "poll", "question": "What's your night-before-OA move?", "options": ["Grind till 3 AM", "Sleep early", "Watch solutions", "Pretend it's not real"]},
     "send_line": "Send this to the friend with an OA at 9 AM tomorrow.",
     "audio_mood": "tense"
@@ -127,14 +95,14 @@
     "audio_mood": "tense"
   },
   {
-    "id": "oa-first-five-minutes",
+    "id": "oa-stuck-on-question-one",
     "situation": "oa",
-    "first_frame_text": "OA timer starts. Hands off the keys.",
-    "hook": "First five minutes: don't type.",
+    "first_frame_text": "40 minutes. Still on question 1.",
+    "hook": "Stuck 15 minutes? Move on.",
     "steps": [
-      "Skim every question, if you can",
+      "Skim every question first, if you can",
       "Start with the one you can finish",
-      "Stuck 15 minutes? Move on.",
+      "Stuck 15 minutes? Next question.",
       "Save 10 minutes to test and submit"
     ],
     "template": "# Q1 by [time]. Q2 by [time]. Last 10 min: edge cases, then submit.",
@@ -159,22 +127,6 @@
     "audio_mood": "hype"
   },
   {
-    "id": "recruiter-call-in-an-hour",
-    "situation": "recruiter_call",
-    "first_frame_text": "Recruiter call at 3. It's 2:00.",
-    "hook": "Sixty minutes. Here's your prep.",
-    "steps": [
-      "Reread the posting. Circle 3 skills.",
-      "Pick one project with one number",
-      "Write two questions for them",
-      "Find a quiet room with signal"
-    ],
-    "template": "Questions for them: What's the team building this year? And what do you like most about working there?",
-    "engagement": {"type": "poll", "question": "How do you prep for a recruiter call?", "options": ["Full script", "Notes open", "Wing it", "Panic first"]},
-    "send_line": "Send this to the friend whose recruiter call starts in an hour.",
-    "audio_mood": "tense"
-  },
-  {
     "id": "recruiter-call-cheat-sheet",
     "situation": "recruiter_call",
     "first_frame_text": "Recruiter calls are open-book.",
@@ -193,15 +145,15 @@
   {
     "id": "recruiter-call-recap-email",
     "situation": "recruiter_call",
-    "first_frame_text": "Call's over. One more email.",
+    "first_frame_text": "Call's over. Forgot your best project.",
     "hook": "Hung up? You're not done.",
     "steps": [
-      "Send it within the hour",
-      "Repeat the next step and the date",
+      "Email within the hour",
+      "Thank them in one line",
       "Add the thing you forgot to say",
-      "Keep it to three sentences"
+      "Confirm the next step and date"
     ],
-    "template": "Thanks for the call today! Confirming next steps: [step] by [date]. One thing I forgot to mention: [project or detail].",
+    "template": "Thanks for the call today! One thing I forgot to mention: [project + number]. Confirming next steps: [step] by [date].",
     "engagement": {"type": "comment_prompt", "prompt": "What's one thing you forgot to say on a recruiter call?"},
     "send_line": "Send this to the friend who hangs up and immediately overthinks.",
     "audio_mood": "chill"
@@ -281,7 +233,7 @@
       "Ten seconds will feel like a year",
       "Don't take it back. Let them answer."
     ],
-    "template": "I'm really excited about this role. Based on similar offers, I was hoping for [$X/hr]. Is there room to get there?",
+    "template": "I'm really excited about this role. Based on similar roles, I was hoping for [$X]. Is there room to get there?",
     "engagement": {"type": "comment_prompt", "prompt": "What's the hardest part of negotiating for you?"},
     "send_line": "Send this to the friend who fills every awkward silence.",
     "audio_mood": "tense"
@@ -318,45 +270,14 @@
     "audio_mood": "emotional"
   },
   {
-    "id": "manager-leaving-mid-internship",
-    "situation": "return_offer",
-    "first_frame_text": "Week 6. Your manager just quit.",
-    "hook": "Boss quit? Your review didn't.",
-    "steps": [
-      "Ask who decides your return offer now",
-      "Ask your manager for a written note",
-      "Send the new manager your wins list",
-      "Book a 15-minute intro this week"
-    ],
-    "template": "Congrats on the new role! Before you go, could you write a short note on my work so far? It'd really help with my review.",
-    "engagement": {"type": "poll", "question": "Ever had a manager leave mid-internship?", "options": ["Yes, total chaos", "Yes, it was fine", "Not yet"]},
-    "send_line": "Send this to the intern whose manager just announced they're leaving.",
-    "audio_mood": "tense"
-  },
-  {
-    "id": "final-demo-three-slides",
-    "situation": "return_offer",
-    "first_frame_text": "Final demo Friday. Zero slides.",
-    "hook": "Three slides. That's the whole demo.",
-    "steps": [
-      "Slide 1: the problem, in one line",
-      "Slide 2: the demo. Under a minute.",
-      "Slide 3: one number, then what's next"
-    ],
-    "template": "Problem: [one line]. I built: [one line]. Result: [number]. Next: [what the team does with it].",
-    "engagement": {"type": "comment_prompt", "prompt": "What did you build at your internship, in one line?"},
-    "send_line": "Send this to the intern presenting to the whole team Friday.",
-    "audio_mood": "hype"
-  },
-  {
     "id": "offer-rescinded-reopen-doors",
     "situation": "rescinded",
     "first_frame_text": "Offer rescinded. Start date: gone.",
     "hook": "Not your fault. Reopen old doors.",
     "steps": [
-      "Email companies you declined or paused",
       "Tell your career center today",
-      "Ask the recruiter for intros"
+      "Ask the company about support and intros",
+      "Email companies you declined or paused"
     ],
     "template": "Hi [name], my other offer was just rescinded. If [role] is still open, I'd love to be considered again.",
     "engagement": {"type": "poll", "question": "If your offer got pulled, who would you tell first?", "options": ["Career center", "My family", "The group chat", "Nobody, yet"]},
@@ -396,9 +317,9 @@
     "audio_mood": "emotional"
   },
   {
-    "id": "no-internship-by-march",
+    "id": "no-internship-not-too-late",
     "situation": "no_internship",
-    "first_frame_text": "March. Still no internship.",
+    "first_frame_text": "Friends: hired. You: still looking.",
     "hook": "No internship yet? Not too late.",
     "steps": [
       "Smaller companies often hire later",
@@ -406,7 +327,7 @@
       "Email 3 professors about research",
       "Check campus dev and IT jobs too"
     ],
-    "template": "Hi Professor [name], I'm a CS [year] who loved [course]. Do you have any summer research spots, paid or for credit?",
+    "template": "Hi [name], I'm a CS [year] at [school]. Is your team taking a summer intern? I built [project] and can start [date].",
     "engagement": {"type": "poll", "question": "What's your backup plan for summer?", "options": ["Research", "My own project", "Summer classes", "Any paying job"]},
     "send_line": "Send this to the friend who thinks it's too late for this summer.",
     "audio_mood": "chill"
@@ -417,30 +338,15 @@
     "first_frame_text": "Nobody hired you? Hire yourself.",
     "hook": "Can't get hired? Get a client.",
     "steps": [
-      "Pick a local shop, club or lab",
+      "Pick a campus club, lab or office",
       "Find one annoying manual task",
       "Offer a 6-week fix, in writing",
       "Ship it. Ask for a reference."
     ],
     "template": "Hi [name], I'm a CS student. I noticed [task] eats hours every week. Could I build a tool for it this summer? I can send a 1-page plan.",
-    "engagement": {"type": "comment_prompt", "prompt": "What's one boring task you could automate for someone?"},
+    "engagement": {"type": "poll", "question": "Would you pitch a tool to a club or lab?", "options": ["Already have", "Trying it this summer", "Too awkward to ask"]},
     "send_line": "Send this to the friend with no internship and a free summer.",
     "audio_mood": "hype"
-  },
-  {
-    "id": "no-internship-ten-week-plan",
-    "situation": "no_internship",
-    "first_frame_text": "10 free weeks. Don't waste them.",
-    "hook": "Ten weeks. One real project.",
-    "steps": [
-      "Week 1: find 5 people with a problem",
-      "Weeks 2 to 8: ship every Friday",
-      "Weeks 9 and 10: write it up with numbers"
-    ],
-    "template": "Summer log, week [#]: Shipped [X]. Users: [N]. Learned: [Y]. Next: [Z].",
-    "engagement": {"type": "comment_prompt", "prompt": "What would you build with 10 free weeks?"},
-    "send_line": "Send this to the friend whose summer plan is 'figure it out.'",
-    "audio_mood": "upbeat"
   },
   {
     "id": "career-fair-booth-order",
@@ -459,22 +365,6 @@
     "audio_mood": "hype"
   },
   {
-    "id": "career-fair-same-night-email",
-    "situation": "career_fair",
-    "first_frame_text": "Fair's over. Will they remember you?",
-    "hook": "Same night. One email. Do it.",
-    "steps": [
-      "Send it tonight, while they remember",
-      "Subject: the fair, your name, the role",
-      "One detail from your conversation",
-      "Say you applied, with the job ID"
-    ],
-    "template": "Subject: [Fair] follow-up, [your name], [role]. Hi [name], thanks for the chat about [detail]! I applied tonight, job ID [#].",
-    "engagement": {"type": "comment_prompt", "prompt": "What's the best question you've heard someone ask at a career fair?"},
-    "send_line": "Send this to the friend with a pocket full of recruiter cards.",
-    "audio_mood": "chill"
-  },
-  {
     "id": "career-fair-as-a-freshman",
     "situation": "career_fair",
     "first_frame_text": "Freshman at the career fair?",
@@ -489,22 +379,6 @@
     "engagement": {"type": "comment_prompt", "prompt": "What do you wish you'd known before your first career fair?"},
     "send_line": "Send this to the freshman who thinks career fairs aren't for them.",
     "audio_mood": "upbeat"
-  },
-  {
-    "id": "cold-email-ask-a-question",
-    "situation": "cold_email",
-    "first_frame_text": "Cold-emailing an engineer tonight?",
-    "hook": "Ask a question, not for a call.",
-    "steps": [
-      "Subject line: their work, not you",
-      "Line 1: the detail that made you write",
-      "Ask one question they can answer fast",
-      "Hold the resume until they reply"
-    ],
-    "template": "Hi [name], I'm a CS junior. Your post on [topic] helped me fix [bug]. Quick question: why did you pick [approach] over [other option]?",
-    "engagement": {"type": "poll", "question": "How many cold emails have you sent?", "options": ["Zero, too scared", "1 to 5", "6 to 20", "Lost count"]},
-    "send_line": "Send this to the friend with 6 unsent drafts to engineers.",
-    "audio_mood": "chill"
   },
   {
     "id": "cold-email-they-replied",
@@ -550,7 +424,7 @@
       "Tell them to edit anything"
     ],
     "template": "[Name] is a CS junior who built [project], used by [N] people. Strong fit for [role] because [reason]. Happy to vouch!",
-    "engagement": {"type": "poll", "question": "Have you ever gotten a referral?", "options": ["Yes, got an interview", "Yes, heard nothing", "Never asked", "Too awkward to ask"]},
+    "engagement": {"type": "poll", "question": "Ever written your own referral blurb?", "options": ["Yes, every time", "Feels weird", "Never thought of it"]},
     "send_line": "Send this to the friend who just said 'sure, I'll refer you.'",
     "audio_mood": "upbeat"
   },
@@ -566,7 +440,7 @@
       "Thank them, even if it's a no"
     ],
     "template": "Thanks again for referring me! I applied today. I'll keep you posted after each round, and I owe you a coffee either way.",
-    "engagement": {"type": "poll", "question": "Ever referred someone who went silent after?", "options": ["Yes, so annoying", "Yes, I forgave them", "Never referred anyone"]},
+    "engagement": {"type": "poll", "question": "Do you update the person who referred you?", "options": ["After every round", "Only if I get in", "Wait, I should?"]},
     "send_line": "Send this to the friend who still owes their referrer a thank-you.",
     "audio_mood": "chill"
   },
@@ -601,22 +475,6 @@
     "engagement": {"type": "comment_prompt", "prompt": "What was your very first task at an internship?"},
     "send_line": "Send this to the intern pretending to be busy on day 2.",
     "audio_mood": "chill"
-  },
-  {
-    "id": "first-standup-thirty-seconds",
-    "situation": "first_week",
-    "first_frame_text": "Your first standup. 10 minutes.",
-    "hook": "Three parts. Thirty seconds. Done.",
-    "steps": [
-      "Yesterday: what you got done",
-      "Today: what you're starting",
-      "Blocked: say it, even if it's access",
-      "Under 30 seconds. Then pass it on."
-    ],
-    "template": "Yesterday: got the repo running. Today: starting [ticket]. Blocked: waiting on [access]. That's it from me!",
-    "engagement": {"type": "poll", "question": "How'd your first standup update go?", "options": ["Smooth", "Rambled forever", "Froze up", "Haven't had one yet"]},
-    "send_line": "Send this to the friend whose first standup is Monday morning.",
-    "audio_mood": "upbeat"
   },
   {
     "id": "first-estimate-how-long",
