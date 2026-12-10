@@ -277,8 +277,10 @@ def apply_music_plan(
 
     Returns ``(script_row, settings, plan)`` for the render. With Instagram music
     planned, the settings leave out the generated bed. The script's variant records
-    ``music_source`` so the experiments summary compares the two. With the mode
-    "off" (or for a carousel) nothing changes and the plan is None.
+    ``music_source`` so the experiments summary compares the two; a reel without the
+    bed drops ``music_db`` from it, since the experiments score every variant key and
+    the bed level of such a reel was never heard. With the mode "off" (or for a
+    carousel) nothing changes and the plan is None.
     """
 
     meta = json_loads(script_row.get("metadata_json"), default={}) or {}
@@ -287,6 +289,8 @@ def apply_music_plan(
     plan = music_plan(settings, db, script_row, now)
     variant = dict(meta.get("variant") or {})
     variant["music_source"] = plan["source"]
+    if plan["source"] != "bed":
+        variant.pop("music_db", None)  # a rerender with the bed then uses the default level
     metadata_json = json_dumps({**meta, "variant": variant})
     with db.connect() as conn:
         conn.execute(

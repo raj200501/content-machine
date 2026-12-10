@@ -342,9 +342,10 @@ def test_the_render_drops_the_bed_only_for_reels_planned_for_instagram_music(tmp
     planned = _render_meta(db, music)
     assert planned["music_source"] == "ig_audio" and planned["music_plan"]["audio_id"] in {"1", "2", "6", "7"}
     assert _render_meta(db, bed)["music_plan"] == {"source": "bed", "audio_id": None, "title": None}
-    assert _variant(db, music) == {"music_db": -30, "music_source": "ig_audio"}
+    # No bed, so no bed level: the music_db experiment only learns from reels that had the bed.
+    assert _variant(db, music) == {"music_source": "ig_audio"}
     assert _variant(db, bed) == {"music_db": -30, "music_source": "bed"}
-    assert seen[music]["variant"] == {"music_db": -30, "music_source": "ig_audio"}  # the render sees it too
+    assert seen[music]["variant"] == {"music_source": "ig_audio"}  # the render sees it too
     assert settings.music_bed is True  # the shared settings are untouched
 
 
