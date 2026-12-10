@@ -219,6 +219,7 @@ SHAKE_SECONDS = 0.15
 FLIP_SECONDS = 0.12
 MIN_GAP = 1.5
 MAX_GAP = 2.5
+FILL_MIN = MAX_GAP / 2  # the closest a gap-filling punch ever lands to another beat
 
 PUNCH_WORDS = {"but", "never", "actually", "only", "every", "instead", "stop", "don't", "dont", "not"}
 SHAKE_WORDS = {"rejected", "rejection", "wrong", "fail", "failed", "ghosted"}
@@ -310,21 +311,23 @@ def plan_interrupts(
         beats.append(at)
         chosen.append(Interrupt(at, kind, sfx))
 
-    # Fill long stretches with a punch on the word nearest the middle of the gap.
+    # Fill long stretches with a punch on the word nearest the middle of the gap. A fill
+    # keeps MIN_GAP from the beats on both sides; a gap too short for that (2.5-3.0 s)
+    # is split in the middle, so no two beats ever sit closer than FILL_MIN.
     end = duration if duration is not None else (lines[-1].end if lines else 0.0)
+    spoken = [w for line in lines for w in (getattr(line, "words", []) or [])]
     for _ in range(64):
         marks = sorted(set([0.0] + beats + [end]))
         gaps = [(b - a, a, b) for a, b in zip(marks, marks[1:]) if b - a > MAX_GAP]
         if not gaps:
             break
-        _size, a, b = max(gaps)
+        size, a, b = max(gaps)
         target = (a + b) / 2
-        words = [w for line in lines for w in (getattr(line, "words", []) or []) if a + MIN_GAP <= w.start <= b - 0.6]
+        room = min(MIN_GAP, size / 2)
+        words = [w for w in spoken if a + room <= w.start <= b - room]
         at = min(words, key=lambda w: abs(w.start - target)).start if words else target
-        if at - a < 1.0 or b - at < 0.6:
-            at = target
         if any(start - 0.05 <= at <= stop for start, stop in quiet):
-            at = max(stop for start, stop in quiet if start - 0.05 <= at <= stop) + 0.05
+            at = min(max(stop for start, stop in quiet if start - 0.05 <= at <= stop) + 0.05, b - room)
         beats.append(at)
         chosen.append(Interrupt(at, "punch"))
     return sorted(chosen, key=lambda i: i.at)
