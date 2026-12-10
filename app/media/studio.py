@@ -602,21 +602,23 @@ def headline_art(world_name: str, text: str, starter: str, cover: bool = False):
     text = text.upper() if world.upper else text
     words = text.split()
     slam = starter == "slam"
-    if world.align == "left":
-        max_width = 640 if slam else 780
-    else:
-        max_width = 630 if slam else 750
+    # A slam headline is set narrower so the slam has room to grow; when that would
+    # force it under the minimum size it widens step by step (and slams less).
+    widths = (640, 730, 780) if world.align == "left" else (630, 700, 750)
     low, high = frame_qa.HEADLINE_SIZE
     start = min(high, world.headline_size)
     best = None
-    for count in (1, 2):
-        for size in range(start, low - 1, -2):
-            face_ = world.font("display", size)
-            lines = _split_lines(words, face_, max_width, count)
-            if lines:
-                if best is None or size > best[0]:
-                    best = (size, lines)
-                break
+    for max_width in (widths if slam else widths[-1:]):
+        for count in (1, 2):
+            for size in range(start, low - 1, -2):
+                face_ = world.font("display", size)
+                lines = _split_lines(words, face_, max_width, count)
+                if lines:
+                    if best is None or size > best[0]:
+                        best = (size, lines)
+                    break
+        if best is not None:
+            break
     if best is None:
         fit = frame_qa.fit_text(text, lambda s: world.font("display", s), max_width, start=low, minimum=low,
                                 lines=2, max_lines=2, max_chars=frame_qa.HEADLINE_CHARS)
@@ -662,41 +664,87 @@ def headline_text(shot: Shot) -> str:
     return frame_copy.clean_headline(shot.spec.get("headline", ""))
 
 
-def draw_headline(frame: Image.Image, shot: Shot, u: float) -> float:
-    """Draw the tension headline (with the slam starter on frame 0). Returns its bottom y."""
+SLAM_GAP = 28  # px a slammed headline always keeps above the proof object under it
+
+
+def _headline_layout(shot: Shot):
+    """The headline art and its settled position: (tile, ink, size, lines, colors, ox, oy, starter, text)."""
 
     reel = reel_of(shot)
     world = shot.world
     text = headline_text(shot)
     if not text:
-        return HEAD_TOP
+        return None
     starter = reel.starter if (shot.index == 0 and not reel.cover_mode) else ""
     tile, ink, size, lines, colors, _pad = headline_art(world.name, text, starter, reel.cover_mode)
     top = COVER_TOP if reel.cover_mode else HEAD_TOP
     ox = CX - tile.width / 2 if world.align == "center" else HEAD_LEFT - ink[0]
     oy = top - ink[1]
-    pivot_tile = ((ink[0] + ink[2]) / 2, ink[1])
+    return tile, ink, size, lines, colors, ox, oy, starter, text
+
+
+def headline_bottom(shot: Shot) -> float:
+    """Where the settled headline ends (HEAD_TOP when there is none); lay the proof out from this."""
+
+    layout = _headline_layout(shot)
+    if layout is None:
+        return HEAD_TOP
+    _tile, ink, _size, _lines, _colors, _ox, oy, _starter, _text = layout
+    return oy + ink[3]
+
+
+def slam_room(width: float, height: float, floor: float) -> float:
+    """How much of the slam (0..1) fits: at its peak the scaled, tilted headline must stay
+    inside the safe zone and above `floor` (the proof object's top minus SLAM_GAP)."""
+
+    span_w = SAFE_BASE[2] - SAFE_BASE[0]
+    span_h = floor - SAFE_BASE[1]
+    for step in range(10, -1, -1):
+        k = step / 10
+        scale = 1.0 + (motion.SLAM_SCALE - 1.0) * k
+        theta = math.radians(motion.SLAM_TILT * k)
+        cos, sin = math.cos(theta), abs(math.sin(theta))
+        if scale * (width * cos + height * sin) <= span_w and scale * (width * sin + height * cos) <= span_h:
+            return k
+    return 0.0
+
+
+def draw_headline(frame: Image.Image, shot: Shot, u: float, floor: float | None = None) -> float:
+    """Draw the tension headline (with the slam starter on frame 0). Returns its settled
+    bottom y, so whatever is laid out under it stays still while it slams. `floor` is
+    the lowest y the slam may reach (default: SLAM_GAP above the hook card)."""
+
+    layout = _headline_layout(shot)
+    if layout is None:
+        return HEAD_TOP
+    tile, ink, size, lines, colors, ox, oy, starter, text = layout
+    settled = (ox + ink[0], oy + ink[1], ox + ink[2], oy + ink[3])
     state = motion.slam(u) if starter == "slam" else motion.SlamState(1.0, 0.0, 0.0)
     if abs(state.scale - 1.0) > 1e-3 or abs(state.tilt) > 1e-3:
-        scaled = tile.resize((max(1, int(tile.width * state.scale)), max(1, int(tile.height * state.scale))), Image.BICUBIC)
-        rotated = scaled.rotate(state.tilt, resample=Image.BICUBIC, expand=True)
-        theta = math.radians(state.tilt)
-        dx = pivot_tile[0] * state.scale - scaled.width / 2
-        dy = pivot_tile[1] * state.scale - scaled.height / 2
+        floor = HOOK_CARD[1] - SLAM_GAP if floor is None else floor
+        k = slam_room(ink[2] - ink[0], ink[3] - ink[1], max(floor, settled[3]))
+        scale, tilt = 1.0 + (state.scale - 1.0) * k, state.tilt * k
+        scaled = tile.resize((max(1, int(tile.width * scale)), max(1, int(tile.height * scale))), Image.BICUBIC)
+        rotated = scaled.rotate(tilt, resample=Image.BICUBIC, expand=True)
+        pivot_tile = ((ink[0] + ink[2]) / 2, ink[1])
+        theta = math.radians(tilt)
+        dx = pivot_tile[0] * scale - scaled.width / 2
+        dy = pivot_tile[1] * scale - scaled.height / 2
         px = rotated.width / 2 + math.cos(theta) * dx + math.sin(theta) * dy
         py = rotated.height / 2 - math.sin(theta) * dx + math.cos(theta) * dy
         x, y = ox + pivot_tile[0] - px, oy + pivot_tile[1] - py
         bbox = rotated.getbbox() or (0, 0, rotated.width, rotated.height)
-        # Keep the slammed line inside the safe zone even at the 1.10 punch-in.
+        # Inside the safe zone even at the 1.10 punch-in, and clear of the proof below.
         x += max(0.0, SAFE_BASE[0] - (x + bbox[0])) - max(0.0, (x + bbox[2]) - SAFE_BASE[2])
+        y -= max(0.0, (y + bbox[3]) - max(floor, settled[3]))
         y += max(0.0, SAFE_BASE[1] - (y + bbox[1]))
         composite(frame, rotated, x, y)
         box = (x + bbox[0], y + bbox[1], x + bbox[2], y + bbox[3])
     else:
         composite(frame, tile, ox, oy)
-        box = (ox + ink[0], oy + ink[1], ox + ink[2], oy + ink[3])
+        box = settled
     note("headline", box, text=text, size=size, lines=lines, colors=colors)
-    return box[3]
+    return settled[3]
 
 
 def draw_series_badge(frame: Image.Image, world: World) -> None:
@@ -1610,10 +1658,12 @@ def scene_redline(frame: Image.Image, shot: Shot, u: float) -> None:
     hook = shot.index == 0 and has_hook(shot)
     if hook or (stage == "hook" and shot.index == 0):
         hu = _hook_u(shot, u)
-        bottom = draw_headline(frame, shot, u) if hook else HEAD_TOP
+        bottom = headline_bottom(shot) if hook else HEAD_TOP
         sheet, info = _resume_sheet(spec, "hook", hu)
         x = CX - sheet.width / 2
         top = max(bottom + 36, 960 - sheet.height / 2)
+        if hook:
+            draw_headline(frame, shot, u, floor=top - SLAM_GAP)
         draw_card(frame, world, (x, top, x + sheet.width, top + sheet.height), radius=18, fill=PAPER_SHEET, shadow=True)
         composite(frame, sheet, x, top)
         note("proof", (x, top, x + sheet.width, top + sheet.height), is_text=False)
@@ -1653,9 +1703,15 @@ def scene_redline(frame: Image.Image, shot: Shot, u: float) -> None:
 
 
 @lru_cache(maxsize=48)
-def _bubble(text: str, side: str, tone: str, max_width: int = 760, size: int = 44) -> Image.Image:
+def _bubble(text: str, side: str, tone: str, max_width: int = 760, size: int = 44, max_lines: int = 0) -> Image.Image:
+    """A chat bubble. With max_lines, long text shrinks a little, then ends in an ellipsis."""
+
     face_ = face("inter", size, 600)
     lines = wrap(text, face_, max_width - 76)
+    if max_lines and len(lines) > max_lines:
+        fit = frame_qa.fit_text(text, lambda s: face("inter", s, 600), max_width - 76, start=size,
+                                minimum=max(int(size * 0.8), 12), lines=max_lines, max_lines=max_lines)
+        face_, lines, size = fit.font, fit.lines, fit.size
     pitch = int(size * 1.3)
     height = len(lines) * pitch + 56
     width = int(max(face_.getlength(line) for line in lines) + 76) if lines else 200
@@ -1695,11 +1751,12 @@ def _chat_hook(frame: Image.Image, shot: Shot, u: float) -> None:
     spec = shot.spec
     world = shot.world
     hu = _hook_u(shot, u)
-    bottom = draw_headline(frame, shot, u)
+    bottom = headline_bottom(shot)
     question = str(spec.get("question", ""))
-    bubble = _bubble(question, "left", "them", 740, 56)
+    bubble = _bubble(question, "left", "them", 740, 56, HOOK_BUBBLE_LINES)
     panel_h = max(420, 150 + bubble.height + 150)
     top = max(bottom + 40, 960 - panel_h / 2)
+    draw_headline(frame, shot, u, floor=top - SLAM_GAP)
     buzz = 0.0
     if reel_of(shot).starter == "react" and 0 < hu < 0.18:
         buzz = 7 * math.sin(hu * 2 * math.pi * 3 / 0.18) * (1 - hu / 0.18)
@@ -1788,11 +1845,19 @@ def _url_parts(before: str, after: str) -> tuple[str, list[tuple[int, int]]]:
     return after, spans or [(0, len(after))]
 
 
+URL_LINES = 4  # a link never takes more than this many lines; the rest ends in an ellipsis
+
+
 def _url_block(text: str, spans: list[tuple[int, int]], width: int, typed: int | None = None, size: int = 38,
-               highlight=(255, 225, 77)) -> tuple[Image.Image, tuple[float, float] | None]:
+               highlight=(255, 225, 77), max_lines: int = URL_LINES) -> tuple[Image.Image, tuple[float, float] | None]:
     face_ = mono(size)
     shown = text if typed is None else text[:typed]
     lines = wrap_words_then_chars(shown or " ", face_, width)
+    if max_lines and len(lines) > max_lines:
+        last = lines[max_lines - 1]
+        while last and face_.getlength(last + "\u2026") > width:
+            last = last[:-1]
+        lines = lines[: max_lines - 1] + [last + "\u2026"]
     ascent, descent = face_.getmetrics()
     pitch = ascent + descent + 8
     tile = Image.new("RGBA", (width + 8, len(lines) * pitch + 8), (0, 0, 0, 0))
@@ -1824,20 +1889,40 @@ def _browser(frame: Image.Image, world: World, box, url_tile: Image.Image, text_
     return bar[3]
 
 
+HOOK_BUBBLE_LINES = 4
+TRICK_WIDTH = 660
+
+
+@lru_cache(maxsize=16)
+def _trick_chip(trick: str) -> tuple[Image.Image, int]:
+    """The highlighted trick under the link: shrink to fit, then two lines, then an ellipsis."""
+
+    fit = frame_qa.fit_text(trick, mono, TRICK_WIDTH, start=64, minimum=34, lines=1, max_lines=2,
+                            wrapper=wrap_words_then_chars)
+    ascent, descent = fit.font.getmetrics()
+    pitch = ascent + descent + 6
+    width = int(max(fit.font.getlength(line) for line in fit.lines)) + 40
+    height = pitch * len(fit.lines) - 6 + 28
+    tile = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(tile)
+    draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=12, fill=(255, 225, 77))
+    for row, line in enumerate(fit.lines):
+        draw.text((20, 14 + row * pitch), line, font=fit.font, fill=(11, 11, 15))
+    return tile, fit.size
+
+
 def _hack_hook(frame: Image.Image, shot: Shot, u: float) -> None:
     spec = shot.spec
     world = shot.world
     hu = _hook_u(shot, u)
-    bottom = draw_headline(frame, shot, u)
+    bottom = headline_bottom(shot)
     text, spans = _url_parts(str(spec.get("before", "")), str(spec.get("after", "")))
     url_tile, _cursor = _url_block(text, spans, 690, size=34)
     trick = " ".join(text[a:b].strip() for a, b in spans[:2]).strip() or text
-    size = 64
-    while size > 34 and mono(size).getlength(trick) > 660:
-        size -= 2
-    trick_tile = text_tile(trick, mono(size), (11, 11, 15), pad=(20, 14), bg=(255, 225, 77), radius=12)
+    trick_tile, size = _trick_chip(trick)
     height = 80 + url_tile.height + 40 + 44 + trick_tile.height + 56
     top = max(bottom + 44, 960 - height / 2)
+    draw_headline(frame, shot, u, floor=top - SLAM_GAP)
     box = (110, top, 930, top + height)
     bar_bottom = _browser(frame, world, box, url_tile)
     note("proof", box, is_text=False)
