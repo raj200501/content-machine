@@ -10,7 +10,7 @@
     "engagement": {"type": "poll", "question": "Would you apply to a posting that's three months old?", "options": ["Yes, why not", "Only for a dream job", "No, it's probably filled"]},
     "send_line": "Send this to the friend who never checks when a job was posted.",
     "verification": "documented",
-    "source": "https://docs.greenhouse.io/job-board.html"
+    "source": "https://docs.greenhouse.io/job-board.html (the job JSON has first_published; checked on a live posting 2026-12-10)"
   },
   {
     "id": "linkedin-under-10-applicants",
@@ -36,7 +36,7 @@
     "engagement": {"type": "comment_prompt", "prompt": "What job requirement makes you close the tab fastest?"},
     "send_line": "Send this to the international student scrolling past clearance jobs.",
     "verification": "documented",
-    "source": "https://www.indeed.com/help/job-seekers/articles/204488950-improving-your-job-searches-tips-and-help (clearances need U.S. citizenship: https://www.dcsa.mil/mc/isd/int/security)"
+    "source": "https://www.indeed.com/help/job-seekers/articles/204488950-improving-your-job-searches-tips-and-help ('Exclude jobs that mention security clearance'). Non-U.S. citizens don't qualify for a clearance: https://www.dcsa.mil/mc/isd/int/security"
   },
   {
     "id": "github-sponsorship-icons",
@@ -49,7 +49,7 @@
     "engagement": {"type": "poll", "question": "Ever finished an application, then hit 'no sponsorship'?", "options": ["Yes, too often", "Once", "Never"]},
     "send_line": "Send this to the F-1 student reading every posting twice.",
     "verification": "documented",
-    "source": "https://github.com/SimplifyJobs/Summer2027-Internships (icon legend at the top of the README)"
+    "source": "https://github.com/SimplifyJobs/Summer2027-Internships (legend near the top of the README; it says the list is updated and maintained daily)"
   },
   {
     "id": "google-workday-sites",
@@ -62,7 +62,7 @@
     "engagement": {"type": "comment_prompt", "prompt": "How many Workday accounts have you made this season?"},
     "send_line": "Send this to the friend with 30 job portal logins.",
     "verification": "documented",
-    "source": "https://support.google.com/websearch/answer/2466433 (Workday hosted 500 of the 1,299 open internship links in the SimplifyJobs Summer 2027 list, counted 2026-12-10)"
+    "source": "https://support.google.com/websearch/answer/2466433 (503 of the 1,299 open internship links in the SimplifyJobs Summer 2027 list point to myworkdayjobs.com, counted 2026-12-10)"
   },
   {
     "id": "nsf-reu-directory",
@@ -75,33 +75,20 @@
     "engagement": {"type": "poll", "question": "Would you take paid research over a regular internship?", "options": ["Yes", "Depends on the pay", "No, industry only"]},
     "send_line": "Send this to the friend who thinks research means unpaid.",
     "verification": "documented",
-    "source": "https://www.nsf.gov/funding/initiatives/reu/students"
+    "source": "https://www.nsf.gov/funding/initiatives/reu/students (stipends, eligibility, January-March deadlines; links the directory at /funding/initiatives/reu/search)"
   },
   {
     "id": "google-new-grad-title-aliases",
     "site": "Google",
     "hook": "Stop searching just 'new grad'.",
     "before": "site:greenhouse.io \"new grad\"",
-    "after": "site:greenhouse.io (\"new grad\" OR \"early career\" OR \"university grad\")",
+    "after": "site:greenhouse.io (\"new grad\" OR \"entry level\" OR \"early career\")",
     "explain": "Capital OR should match any of these, so one search covers all three.",
     "why": "Companies call the same entry-level job different things. Your search should too.",
     "engagement": {"type": "comment_prompt", "prompt": "What's the weirdest title you've seen on an entry-level job?"},
     "send_line": "Send this to the senior who only ever types new grad.",
     "verification": "community",
-    "source": "Community-reported: uppercase OR is a widely shared Google tip but isn't on Google's current help pages. site: and quotes are documented at https://support.google.com/websearch/answer/2466433"
-  },
-  {
-    "id": "ashby-published-date",
-    "site": "Ashby job board",
-    "hook": "Fresh or stale? One link tells you.",
-    "before": "jobs.ashbyhq.com/COMPANY",
-    "after": "api.ashbyhq.com/posting-api/job-board/COMPANY",
-    "explain": "Swap in this link, and every job lists when it was last published.",
-    "why": "Put this week's roles first and the months-old ones last.",
-    "engagement": {"type": "poll", "question": "Do you check a job's post date before applying?", "options": ["Always", "Sometimes", "Never", "Didn't know I could"]},
-    "send_line": "Send this to the friend with 20 startup tabs open.",
-    "verification": "documented",
-    "source": "https://developers.ashbyhq.com/docs/public-job-posting-api"
+    "source": "Community-reported: uppercase OR is a widely shared Google tip but isn't on Google's help page (site: and quotes are: https://support.google.com/websearch/answer/2466433). Titles in the SimplifyJobs new-grad list, 2026-12-10: new grad 692, entry level 177, early career 134"
   },
   {
     "id": "levels-intern-pay",
@@ -114,20 +101,20 @@
     "engagement": {"type": "poll", "question": "Would you take less pay for a bigger name?", "options": ["Yes", "No", "Depends on the gap"]},
     "send_line": "Send this to the friend about to say yes to the first number.",
     "verification": "documented",
-    "source": "https://www.levels.fyi/internships/"
+    "source": "https://www.levels.fyi/internships/ (lists the latest report per company, highest monthly pay first, with a location filter; checked 2026-12-10)"
   },
   {
     "id": "google-freshman-sophomore",
     "site": "Google",
     "hook": "Freshmen get internships too.",
     "before": "software engineering internship",
-    "after": "site:greenhouse.io (freshman OR sophomore OR \"first-year\") intern",
-    "explain": "It should pull postings that name freshmen or sophomores.",
+    "after": "\"first and second year\" software engineering internship",
+    "explain": "Quotes keep that exact phrase, which underclassman programs often use.",
     "why": "Some programs are built for your year. This is how you find them.",
     "engagement": {"type": "poll", "question": "When did you land your first tech internship?", "options": ["Freshman or sophomore", "Junior year", "Senior year", "Not yet"]},
     "send_line": "Send this to the freshman who thinks internships start junior year.",
-    "verification": "community",
-    "source": "Community-reported: uppercase OR is a widely shared Google tip but isn't on Google's current help pages. site: and quotes are documented at https://support.google.com/websearch/answer/2466433"
+    "verification": "documented",
+    "source": "https://support.google.com/websearch/answer/2466433 (exact-match quotes). Programs for first- and second-years exist, e.g. https://careerservices.fas.harvard.edu/resources/technology-internships-for-first-years-and-sophomores/"
   },
   {
     "id": "hn-whos-hiring",
@@ -140,7 +127,7 @@
     "engagement": {"type": "comment_prompt", "prompt": "Would you rather join a 20-person startup or a giant company? Why?"},
     "send_line": "Send this to the friend who wants to work at a tiny startup.",
     "verification": "documented",
-    "source": "https://news.ycombinator.com/user?id=whoishiring (the posting rules are in each month's thread)"
+    "source": "https://news.ycombinator.com/user?id=whoishiring (posts at 11 AM ET on the first weekday of each month; the posting rules are in each thread)"
   },
   {
     "id": "indeed-title-search",
@@ -182,19 +169,6 @@
     "source": "Community-reported: university library guides teach site:edu, e.g. https://answers.library.gsu.edu/faq/79003 . site: and filetype: are documented at https://support.google.com/websearch/answer/2466433"
   },
   {
-    "id": "google-posted-hourly-pay",
-    "site": "Google",
-    "hook": "Find internships that list the pay.",
-    "before": "site:job-boards.greenhouse.io \"software engineer intern\"",
-    "after": "site:job-boards.greenhouse.io \"software engineer intern\" \"per hour\"",
-    "explain": "Results must contain \"per hour\", which usually means the pay is listed.",
-    "why": "Compare real numbers before you apply, not after the offer.",
-    "engagement": {"type": "poll", "question": "What hourly pay would make you say yes on the spot?", "options": ["Under $30", "$30 to $45", "$45 to $60", "Over $60"]},
-    "send_line": "Send this to the friend who finds out the pay at the offer call.",
-    "verification": "documented",
-    "source": "https://support.google.com/websearch/answer/2466433"
-  },
-  {
     "id": "google-find-original-posting",
     "site": "Google",
     "hook": "Not sure a job is real? Check.",
@@ -205,46 +179,7 @@
     "engagement": {"type": "poll", "question": "Have you ever applied to a job that turned out fake?", "options": ["Yes", "Not sure", "No"]},
     "send_line": "Send this to the friend applying through sketchy job sites.",
     "verification": "documented",
-    "source": "https://support.google.com/websearch/answer/2466433"
-  },
-  {
-    "id": "linkedin-university-recruiters",
-    "site": "LinkedIn people search",
-    "hook": "Find the person who hires interns.",
-    "before": "recruiter",
-    "after": "\"university recruiter\" OR \"campus recruiter\" OR \"early talent\"",
-    "explain": "Search people with this, then filter by company. Capitalize the OR.",
-    "why": "Their whole job is hiring students and new grads.",
-    "engagement": {"type": "comment_prompt", "prompt": "Have you ever messaged a recruiter cold? What happened?"},
-    "send_line": "Send this to the friend cold-messaging the wrong recruiters.",
-    "verification": "documented",
-    "source": "https://www.linkedin.com/help/linkedin/answer/75814"
-  },
-  {
-    "id": "linkedin-alumni-where-they-work",
-    "site": "LinkedIn school page",
-    "hook": "Zero connections? Use your school.",
-    "before": "linkedin.com/school/YOUR-SCHOOL",
-    "after": "linkedin.com/school/YOUR-SCHOOL/people/",
-    "explain": "Type a company in the search box. It usually lists alumni working there.",
-    "why": "A shared school gives you an easy first message.",
-    "engagement": {"type": "poll", "question": "Have you ever messaged an alum for advice?", "options": ["Yes, it helped", "Yes, no reply", "Not yet"]},
-    "send_line": "Send this to the friend who says they have no connections.",
-    "verification": "community",
-    "source": "Community-reported in university career guides, e.g. https://www.scu.edu/careercenter/toolkit/networking/alumnitool/ . LinkedIn documents the school page Alumni tab at https://www.linkedin.com/help/linkedin/answer/16639"
-  },
-  {
-    "id": "linkedin-search-job-posts",
-    "site": "LinkedIn search",
-    "hook": "Don't just use the Jobs tab.",
-    "before": "linkedin.com/jobs/search?keywords=software%20intern",
-    "after": "linkedin.com/search/results/content/?keywords=hiring%20software%20intern",
-    "explain": "This usually shows posts where people say they're hiring, not job ads.",
-    "why": "A post comes with a real person you can message.",
-    "engagement": {"type": "comment_prompt", "prompt": "What's the first line you'd send a hiring manager?"},
-    "send_line": "Send this to the friend who only checks the Jobs tab.",
-    "verification": "community",
-    "source": "Community-reported URL for LinkedIn's post search. LinkedIn documents finding job posts with the Posts filter at https://www.linkedin.com/help/linkedin/answer/154"
+    "source": "https://support.google.com/websearch/answer/2466433 (exact-match quotes). The FTC says to verify openings on the company's official site: https://consumer.ftc.gov/consumer-alerts/2022/06/job-hunting-look-out-phony-job-postings"
   },
   {
     "id": "uscis-h1b-employer-hub",
@@ -257,7 +192,7 @@
     "engagement": {"type": "poll", "question": "When do you ask a recruiter about sponsorship?", "options": ["Before applying", "First call", "After an offer", "I'm scared to ask"]},
     "send_line": "Send this to the F-1 friend guessing which companies sponsor.",
     "verification": "documented",
-    "source": "https://www.uscis.gov/tools/reports-and-studies/h-1b-employer-data-hub"
+    "source": "https://www.uscis.gov/tools/reports-and-studies/h-1b-employer-data-hub (search by employer name; first decisions on initial and continuing petitions, FY2009 to FY2026)"
   },
   {
     "id": "e-verify-stem-opt-check",
@@ -267,7 +202,7 @@
     "after": "e-verify.gov/e-verify-employer-search",
     "explain": "STEM OPT extensions need an employer enrolled in E-Verify. Search them here.",
     "why": "Enrollment is self-reported, and not every site may be enrolled. Confirm with HR.",
-    "engagement": {"type": "comment_prompt", "prompt": "What's the most confusing part of OPT for you right now?"},
+    "engagement": {"type": "poll", "question": "Did you know STEM OPT employers must be in E-Verify?", "options": ["Knew it", "Just learned it", "What's STEM OPT?"]},
     "send_line": "Send this to the F-1 friend counting on STEM OPT.",
     "verification": "documented",
     "source": "https://studyinthestates.dhs.gov/students/work/understanding-e-verify (search tool and its limits: https://www.e-verify.gov/e-verify-employer-search)"
@@ -279,7 +214,7 @@
     "before": "job-boards.greenhouse.io/COMPANY/jobs/1234567",
     "after": "web.archive.org/save",
     "explain": "Paste the job link and hit save. It usually keeps a permanent copy.",
-    "why": "Postings often vanish before your interview. Prep from your saved copy.",
+    "why": "Postings can vanish before your interview. Prep from your saved copy.",
     "engagement": {"type": "poll", "question": "Has a job post vanished before your interview?", "options": ["Yes", "No", "Never checked"]},
     "send_line": "Send this to the friend prepping for an interview from memory.",
     "verification": "documented",
@@ -299,32 +234,6 @@
     "source": "https://developers.google.com/search/docs/appearance/structured-data/job-posting (defines datePosted; found in Lever job page source, checked 2026-12-10)"
   },
   {
-    "id": "google-jobs-by-major",
-    "site": "Google Jobs",
-    "hook": "Search jobs by major, not title.",
-    "before": "software engineer jobs",
-    "after": "jobs for computer science majors",
-    "explain": "Search this, tap Jobs in the blue box, then pick an occupation.",
-    "why": "It can surface roles you'd never think to search by title.",
-    "engagement": {"type": "comment_prompt", "prompt": "What job title did you discover way too late?"},
-    "send_line": "Send this to the friend who only searches software engineer.",
-    "verification": "documented",
-    "source": "https://support.google.com/websearch/answer/7498276"
-  },
-  {
-    "id": "google-alerts-new-postings",
-    "site": "Google Alerts",
-    "hook": "Stop refreshing. Let Google check.",
-    "before": "site:jobs.ashbyhq.com \"new grad\"",
-    "after": "google.com/alerts",
-    "explain": "Paste that search in as an alert. It can email you new matches.",
-    "why": "New postings come to you instead of you hunting every morning.",
-    "engagement": {"type": "poll", "question": "How do you find new postings right now?", "options": ["Refreshing job sites", "Alerts", "Friends and group chats", "Honestly, luck"]},
-    "send_line": "Send this to the friend refreshing job boards at 2am.",
-    "verification": "community",
-    "source": "Community-reported: Google Alerts accepts search operators like site: (e.g. https://docs.feedly.com/article/294-how-to-add-follow-google-alerts-in-my-feedly). Creating alerts: https://support.google.com/websearch/answer/4815696"
-  },
-  {
     "id": "github-off-season-internships",
     "site": "GitHub",
     "hook": "Summer's not the only season.",
@@ -340,15 +249,15 @@
   {
     "id": "github-new-grad-list",
     "site": "GitHub",
-    "hook": "New grads, this list updates daily.",
+    "hook": "No offer yet? Start with this list.",
     "before": "new grad software engineer jobs",
     "after": "github.com/SimplifyJobs/New-Grad-Positions",
     "explain": "Newest roles are at the top. A lock icon means applications closed.",
-    "why": "It's free with no login, and it flags roles that won't sponsor.",
+    "why": "Free, no login, and every row shows its age in days.",
     "engagement": {"type": "comment_prompt", "prompt": "Where do you look first for new grad roles?"},
     "send_line": "Send this to the senior graduating in May without an offer.",
     "verification": "documented",
-    "source": "https://github.com/SimplifyJobs/New-Grad-Positions"
+    "source": "https://github.com/SimplifyJobs/New-Grad-Positions (newest first, with an Age column; the legend marks closed roles with a lock)"
   },
   {
     "id": "gsoc-organization-list",
@@ -364,30 +273,17 @@
     "source": "https://developers.google.com/open-source/gsoc/faq"
   },
   {
-    "id": "google-icims-intern-search",
-    "site": "Google",
-    "hook": "Banks hire coders too. Find them.",
-    "before": "software engineer intern",
-    "after": "site:icims.com \"software engineer intern\"",
-    "explain": "Many large employers outside tech run their career sites on iCIMS.",
-    "why": "A software internship is real experience, wherever it is.",
-    "engagement": {"type": "poll", "question": "Would you take a software internship outside tech?", "options": ["Yes", "Depends on the pay", "Only tech companies"]},
-    "send_line": "Send this to the friend who only applies to big tech.",
-    "verification": "documented",
-    "source": "https://support.google.com/websearch/answer/2466433 (iCIMS says 25% of the Fortune 500 use it: https://www.icims.com/icims-talent-cloud/)"
-  },
-  {
     "id": "ashby-compensation-all-roles",
     "site": "Ashby job board",
     "hook": "Compare pay without forty tabs.",
     "before": "jobs.ashbyhq.com/COMPANY",
     "after": "api.ashbyhq.com/posting-api/job-board/COMPANY?includeCompensation=true",
-    "explain": "This adds each role's posted pay range, if the company shares it.",
-    "why": "See which teams pay more before you pick where to apply.",
+    "explain": "You get each role's posted pay, if shared, and its last publish date.",
+    "why": "Skip stale roles and see which teams pay more.",
     "engagement": {"type": "poll", "question": "What matters most in your first job?", "options": ["Pay", "The team", "Location", "Brand name"]},
     "send_line": "Send this to the friend with a spreadsheet of startup salaries.",
     "verification": "documented",
-    "source": "https://developers.ashbyhq.com/docs/public-job-posting-api"
+    "source": "https://developers.ashbyhq.com/docs/public-job-posting-api (includeCompensation=true adds pay; publishedAt is when the job was last published)"
   },
   {
     "id": "google-first-destination-report",
@@ -413,6 +309,6 @@
     "engagement": {"type": "poll", "question": "Base pay or stock: which matters more to you?", "options": ["Base pay", "Stock", "Depends on the company"]},
     "send_line": "Send this to the friend negotiating their first offer this week.",
     "verification": "documented",
-    "source": "https://www.levels.fyi/leaderboard/Software-Engineer/Entry-Level-Engineer/country/United-States/"
+    "source": "https://www.levels.fyi/leaderboard/Software-Engineer/Entry-Level-Engineer/country/United-States/ (ranks by median total compensation; checked 2026-12-10)"
   }
 ]
