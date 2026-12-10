@@ -210,7 +210,7 @@ def available_models(settings: Settings) -> list[str]:
         return _MODEL_CACHE[key]
     names: list[str] = []
     try:
-        response = requests.get(f"{GEMINI_HOST}/models", params={"key": key, "pageSize": 200}, timeout=30)
+        response = requests.get(f"{GEMINI_HOST}/models", params={"pageSize": 200}, headers={"x-goog-api-key": key}, timeout=30)
         if response.status_code < 400:
             for model in response.json().get("models", []):
                 name = str(model.get("name", "")).removeprefix("models/")
@@ -254,7 +254,7 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                 continue
             for attempt in range(2):
                 try:
-                    response = requests.post(host.format(model=model), params={"key": settings.llm_api_key}, json=body, timeout=_time_left())
+                    response = requests.post(host.format(model=model), headers={"x-goog-api-key": settings.llm_api_key}, json=body, timeout=_time_left())
                 except requests.RequestException as exc:
                     last_error = f"{model}: {type(exc).__name__}"
                     LOG.info("Model call %s on %s failed: %s", model, host_name, type(exc).__name__)
