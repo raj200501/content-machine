@@ -49,3 +49,16 @@ def test_kokoro_keeps_its_old_spelling_rules() -> None:
     assert _spoken_form("An AI and ML PM, SRE in NYC & more") == "An A I and M L P M, S R E in New York City and more"
     # The old long-form money helper is unchanged.
     assert _say_money("The posting lists $47–$58/hr.") == "The posting lists 47 to 58 dollars an hour."
+
+
+def test_prefixed_dollars_and_plus_amounts_read_cleanly() -> None:
+    # The pay pipeline writes CA$/A$ amounts and the countdown hook writes "$45+/hr" and "$150K+".
+    assert spoken_text("Up to CA$120K/yr") == "Up to a hundred twenty K Canadian a year"
+    assert spoken_text("It pays A$95K/yr.") == "It pays ninety-five K Australian a year."
+    assert spoken_text("US$61.90/hr") == "sixty-one ninety an hour"
+    assert spoken_text("CA$50 gift card") == "fifty Canadian dollars gift card"
+    assert spoken_text("5 internships still hiring that pay $45+/hr.") == "5 internships still hiring that pay forty-five plus an hour."
+    assert spoken_text("4 new grad roles that pay $150K+. Wait") == "4 new grad roles that pay a hundred fifty K plus. Wait"
+    assert spoken_text("From CA$47 – CA$58/hr, nice.", "kokoro") == "From forty-seven to fifty-eight Canadian an hour, nice."
+    assert spoken_text("A $50 bonus") == "A fifty dollars bonus"  # an article, not a currency prefix
+    assert len(spoken_words("From CA$47 – CA$58/hr, nice.")) == 5

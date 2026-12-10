@@ -62,33 +62,43 @@ def _say_amount(value: str, scaled: bool) -> str:
 
 
 _CURRENCY = {"$": "dollars", "£": "pounds", "€": "euros"}
+# Dollar prefixes the pay pipeline writes ("CA$120K/yr", "A$95K/yr"); US$ reads like $.
+_DOLLAR_COUNTRY = {"US": "", "CA": "Canadian", "C": "Canadian", "AU": "Australian", "A": "Australian"}
 _UNITS = {
     "hr": "an hour", "h": "an hour", "hour": "an hour",
     "mo": "a month", "month": "a month",
     "yr": "a year", "year": "a year",
     "wk": "a week", "week": "a week",
 }
+_PREFIX = r"(?:\b(US|CA|AU|C|A)(?=\$))?"
 _AMOUNT = r"(\d[\d,]*(?:\.\d+)?)([kKmM](?![a-zA-Z]))?"
+# Groups: dollar prefix, currency, low, low scale, high, high scale, "+", unit.
 _MONEY = re.compile(
-    rf"([$£€]){_AMOUNT}(?:\s*(?:–|—|-|to)\s*[$£€]?{_AMOUNT})?(?:/(hr|h|hour|mo|month|yr|year|wk|week)\b)?"
+    rf"{_PREFIX}([$£€]){_AMOUNT}(?:\s*(?:–|—|-|to)\s*(?:(?:US|CA|AU|C|A)(?=\$))?[$£€]?{_AMOUNT})?(\+)?"
+    r"(?:/(hr|h|hour|mo|month|yr|year|wk|week)\b)?"
 )
+_MONEY_START = re.compile(r"(?:US|CA|AU|C|A)?[$£€]\d")
 
 
 def _speak_money(match: re.Match) -> str:
-    currency, low, low_scale, high, high_scale, unit = match.groups()
+    """'$185K' -> 'a hundred eighty-five K', 'CA$58/hr' -> 'fifty-eight Canadian an hour', '$45+/hr' -> 'forty-five plus an hour'."""
+
+    prefix, currency, low, low_scale, high, high_scale, plus, unit = match.groups()
     scale = (high_scale or low_scale or "").lower()
     spoken = _say_amount(low, bool(scale))
     if high:
         spoken += f" to {_say_amount(high, bool(scale))}"
     if currency == "$":
-        if scale == "k":
-            spoken += " K"
-        elif scale == "m":
-            spoken += " million" + ("" if unit else " dollars")
-        elif not unit:
+        spoken += {"k": " K", "m": " million"}.get(scale, "")
+        country = _DOLLAR_COUNTRY.get(prefix or "", "")
+        if country:
+            spoken += f" {country}"
+        if scale != "k" and not unit:
             spoken += " dollars"
     else:
         spoken += {"k": " thousand", "m": " million"}.get(scale, "") + f" {_CURRENCY[currency]}"
+    if plus:
+        spoken += " plus"
     if unit:
         spoken += f" {_UNITS[unit.lower()]}"
     return spoken
@@ -141,10 +151,10 @@ def spoken_words(text: str, engine: str = "gemini") -> list[str]:
         word = words[index]
         previous = words[index - 1] if index else ""
         # "$47 – $58/hr" written with spaces is one amount.
-        if index + 2 < len(words) and word[:1] in _CURRENCY and words[index + 1] in _RANGE_DASH:
+        if index + 2 < len(words) and _MONEY_START.match(word) and words[index + 1] in _RANGE_DASH:
             joined = " ".join(words[index : index + 3])
             match = _MONEY.match(joined)
-            if match and match.group(4) and match.end() > len(word) + len(words[index + 1]) + 2:
+            if match and match.group(5) and match.end() > len(word) + len(words[index + 1]) + 2:
                 out += [_speak_money(match) + joined[match.end() :], "", ""]
                 index += 3
                 continue

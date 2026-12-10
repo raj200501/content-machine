@@ -132,3 +132,9 @@ def test_real_model_transcribes_speech_when_available(tmp_path) -> None:
     words = align.transcribe(samples, rate, settings)
     result = align_lines(["Stop scrolling if you are a CS major."], words, audio_seconds=len(samples) / rate)
     assert result.matched >= 0.85
+
+
+def test_plus_amounts_match() -> None:
+    lines = ["Four roles pay $45+/hr."]
+    result = align_lines(lines, _heard(_sequence(["Four", "roles", "pay", "45", "plus", "an", "hour."], 0.0)))
+    assert result.matched == 1.0

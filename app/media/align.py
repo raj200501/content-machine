@@ -118,6 +118,7 @@ def normalize_tokens(text: str) -> list[str]:
     s = re.sub(r"\$?(\d[\d,]*(?:\.\d+)?)[mM]\b", r"\1 million", s)
     s = re.sub(r"\$(\d[\d,]*(?:\.\d+)?)", r"\1 dollars", s)
     s = re.sub(r"(\d)\s?%", r"\1 percent", s)
+    s = s.replace("+", " plus ")  # "$45+/hr" is said "forty-five plus an hour"
     s = re.sub(r"/(hr|h|hour)\b", " an hour", s)
     s = re.sub(r"/(mo|month)\b", " a month", s)
     s = re.sub(r"/(yr|year)\b", " a year", s)
