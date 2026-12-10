@@ -13,6 +13,7 @@ from app.config import Settings
 from app.media import tts_gemini
 
 KEY = "test-key-not-real-123"
+GOOGLE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"  # the CI default
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +28,7 @@ def _fresh_quota():
 def _settings(tmp_path, **values) -> Settings:
     base = {
         "llm_api_key": KEY,
+        "llm_base_url": GOOGLE_URL,
         "gemini_tts_enabled": True,
         "database_path": tmp_path / "state.db",
         "gemini_tts_models": "model-a,model-b,model-c",
@@ -205,6 +207,19 @@ def test_dialogue_request_formats() -> None:
     text = body["contents"][0]["parts"][0]["text"]
     assert text.startswith("TTS the following conversation between Narrator and Interviewer:")
     assert "\nInterviewer: Hello.\n" in text and prefix.startswith("TTS the following")
+
+
+def test_a_key_for_another_llm_provider_is_never_sent_to_google(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(tts_gemini, "_post", lambda *args: pytest.fail("the key must not be sent"))
+    other = _settings(tmp_path, llm_api_key="sk-or-v1-not-real", llm_base_url="https://openrouter.ai/api/v1")
+    assert not tts_gemini.google_key(other)
+    with pytest.raises(tts_gemini.GeminiTTSError, match="no Google API key"):
+        tts_gemini.synthesize(["Line."], other, {"Narrator": "Kore"})
+    # The tip writer's rule: a Google-style key, or any key with a Google base URL.
+    assert tts_gemini.google_key(_settings(tmp_path, llm_api_key="AIza-not-real", llm_base_url=""))
+    assert tts_gemini.google_key(_settings(tmp_path, llm_api_key="AQ.not-real", llm_base_url=""))
+    assert tts_gemini.google_key(_settings(tmp_path))
+    assert not tts_gemini.google_key(_settings(tmp_path, llm_api_key=""))
 
 
 def test_key_travels_in_a_header_never_in_the_url(monkeypatch) -> None:

@@ -15,6 +15,7 @@ from app.media import align, tts_gemini, voice
 from app.media.spoken import spoken_text
 
 KEY = "test-key-not-real-456"
+GOOGLE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"  # the CI default
 RATE = 24000
 LINES = [
     "Stop scrolling if you're a CS major.",
@@ -59,6 +60,7 @@ def kokoro(monkeypatch) -> FakeKokoro:
 def _settings(tmp_path: Path, **values) -> Settings:
     base = {
         "llm_api_key": KEY,
+        "llm_base_url": GOOGLE_URL,
         "gemini_tts_enabled": True,
         "tts_engine": "auto",
         "database_path": tmp_path / "state.db",
@@ -216,6 +218,14 @@ def test_auto_uses_kokoro_without_a_key_or_when_disabled(tmp_path, gemini, kokor
 def test_auto_without_the_aligner_uses_kokoro(tmp_path, gemini, kokoro, monkeypatch) -> None:
     monkeypatch.setattr(align, "aligner_available", lambda settings: False)
     result = voice.synthesize_timed_lines(LINES, tmp_path, "voiceover", _settings(tmp_path))
+    assert result.engine == "kokoro:af_heart" and gemini["bodies"] == []
+
+
+@pytest.mark.parametrize("engine", ["auto", "gemini"])
+def test_a_key_for_another_llm_provider_never_reaches_google(tmp_path, gemini, kokoro, engine) -> None:
+    settings = _settings(tmp_path, tts_engine=engine, llm_api_key="sk-or-v1-not-real", llm_base_url="https://openrouter.ai/api/v1")
+    assert not voice.gemini_ready(settings)
+    result = voice.synthesize_timed_lines(LINES, tmp_path, "voiceover", settings)
     assert result.engine == "kokoro:af_heart" and gemini["bodies"] == []
 
 

@@ -131,6 +131,8 @@ jobs:
         if: inputs.voice_check
         env:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          # Same routing as the automation: the key goes to Google only when it is a Google key.
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
           TTS_ENGINE: gemini
           DRY_RUN: "true"
         run: |

@@ -387,9 +387,11 @@ def _reason(exc: Exception) -> str:
 
 
 def gemini_ready(settings: Settings) -> bool:
-    """Gemini can run: enabled, a key is set and the speech aligner is installed."""
+    """Gemini can run: enabled, a Google key is set and the speech aligner is installed."""
 
-    if not (settings.gemini_tts_enabled and settings.llm_api_key):
+    from app.media.tts_gemini import google_key
+
+    if not (settings.gemini_tts_enabled and google_key(settings)):
         return False
     from app.media.align import aligner_available
 

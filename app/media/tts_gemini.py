@@ -73,6 +73,16 @@ class GeminiSpeech:
         return self.samples.size / SAMPLE_RATE
 
 
+def google_key(settings: Settings) -> bool:
+    """LLM_API_KEY is meant for Google (the same test the tip writer uses to pick Google's API).
+
+    A key for another LLM provider must never be sent to Google.
+    """
+
+    key = settings.llm_api_key
+    return bool(key) and (key.startswith(("AQ.", "AIza")) or "googleapis.com" in settings.llm_base_url)
+
+
 def model_chain(settings: Settings) -> list[str]:
     models: list[str] = []
     for name in settings.gemini_tts_models.split(","):
@@ -300,8 +310,8 @@ def synthesize(
 
     import requests
 
-    if not settings.llm_api_key:
-        raise GeminiTTSError("no API key")
+    if not google_key(settings):
+        raise GeminiTTSError("no Google API key")
     if not lines:
         raise GeminiTTSError("nothing to say")
     if time.monotonic() < _PAUSED.get("until", 0.0):
