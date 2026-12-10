@@ -138,6 +138,17 @@ class Settings(BaseSettings):
     brand_handle: str = ""
     burn_subtitles: bool = False
 
+    # --- Publishing v2 (app/publishing/addons.py, ig_audio.py) ---
+    # Native poll or comment prompt when a script carries an "addon"; the caption opens with its question.
+    caption_addons: bool = True
+    # Instagram music from the Audio API: off | experiment (half the reels, by script id) | always.
+    ig_audio_mode: str = "experiment"
+    # Music level under the voice (Meta's audio_volume, 1-100); the voice keeps video_volume 100.
+    ig_audio_volume: int = 15
+    # Name of the reel's own sound when no Instagram track is attached (Meta's audio_name).
+    original_audio_name: str = "careerstacked • CS career tips"
+    # --- end Publishing v2 ---
+
     @field_validator("instagram_access_token", "instagram_ig_user_id", "instagram_app_id", "instagram_app_secret")
     @classmethod
     def _strip_credential_whitespace(cls, value: str) -> str:
