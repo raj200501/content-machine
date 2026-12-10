@@ -105,17 +105,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Restore headless browser
-        if: env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
-
-      - name: Install headless browser
-        if: env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true'
-        run: python -m playwright install --with-deps chromium || echo "Browser unavailable; job reels fall back to cards."
-
       - name: Restore voice models
         if: env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true'
         uses: actions/cache@v4
@@ -170,7 +159,7 @@ jobs:
           DELETE_STAGED_MEDIA_AFTER_PUBLISH: "true"
           # If no free tunnel can be opened (rate limits), upload reels straight to Instagram.
           MEDIA_TUNNEL_FALLBACK: resumable
-          BRAND_HANDLE: ${{ vars.BRAND_HANDLE }}
+          BRAND_HANDLE: ${{ vars.BRAND_HANDLE || '@careerstacked' }}
           LOG_LEVEL: INFO
         run: |
           python -m app.cli init-db

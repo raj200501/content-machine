@@ -276,9 +276,12 @@ def plan_interrupts(
             if not isinstance(mark, dict) or mark.get("kind") not in INTERRUPT_KINDS:
                 continue
             try:
-                at = line.start + float(mark.get("at", 0.0))
+                offset = float(mark.get("at", 0.0))
             except (TypeError, ValueError):
                 continue
+            if not math.isfinite(offset):  # json allows NaN/Infinity; never let one fail a render
+                continue
+            at = line.start + max(0.0, min(offset, max(line.end - line.start, 0.0)))
             explicit.append(Interrupt(at, str(mark["kind"])))
 
     beats: list[float] = [line.start for line in lines[1:]]  # cuts

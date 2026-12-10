@@ -68,7 +68,7 @@ def test_captured_postings_open_on_the_pay(tmp_path: Path, monkeypatch) -> None:
         return result
 
     monkeypatch.setattr(page_capture, "capture_pages", fake_capture)
-    settings = Settings(output_dir=tmp_path, assets_dir=tmp_path / "assets")
+    settings = Settings(output_dir=tmp_path, assets_dir=tmp_path / "assets", capture_postings=True)  # captures are opt-in
     lines = [TimedLine(f"line {i}", i * 2.0, i * 2.0 + 2, i * 2.0 + 1.8, []) for i in range(4)]
     row = {"metadata_json": json.dumps({"scenes": [
         {"kind": "hook", "focus_job": 1},

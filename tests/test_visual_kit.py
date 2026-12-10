@@ -1,6 +1,7 @@
 """Visual kit v2: frame-0 hooks, worlds, starters, sound names, covers, QA helpers."""
 
 import json
+import math
 import random
 from pathlib import Path
 
@@ -533,3 +534,28 @@ def test_legacy_paths_draw_the_settings_handle_only(tmp_path: Path, monkeypatch)
                                                     "companies": ["Stripe", "Figma"]}] + jobs})}
     reel_renderer.render_carousel(_settings(tmp_path, brand_handle=""), row, tmp_path / "carousel")
     assert drawn and not any("@" in text for text in drawn)
+
+
+def test_non_finite_interrupt_and_sound_times_are_skipped_not_fatal() -> None:
+    # json.loads accepts NaN and Infinity, and float() accepts "inf": none may fail a render.
+    class Word:
+        def __init__(self, text, start):
+            self.text, self.start, self.end = text, start, start + 0.3
+
+    class Line:
+        def __init__(self, start, end, words):
+            self.start, self.end, self.words = start, end, words
+
+    lines = [Line(0, 3, [Word("Stripe", 0.2), Word("pays", 0.6)]), Line(3, 6, [Word("more", 3.2)])]
+    specs = [{"interrupts": [{"at": float("nan"), "kind": "shake"}, {"at": "inf", "kind": "punch"},
+                             {"at": 1e9, "kind": "flip"}]}, {}]
+    marks = motion.plan_interrupts(lines, specs, set(), duration=6)
+    assert all(math.isfinite(m.at) and 0 <= m.at <= 6 for m in marks)
+    assert any(m.kind == "flip" and m.at == 3.0 for m in marks)  # 1e9 is clamped to its line
+    assert not any(m.kind == "shake" for m in marks)  # the NaN mark is dropped, not placed
+
+
+def test_page_captures_are_off_by_default() -> None:
+    from app.config import Settings
+
+    assert Settings().capture_postings is False

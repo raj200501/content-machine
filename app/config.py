@@ -92,7 +92,9 @@ class Settings(BaseSettings):
     render_fps: int = 30
     tip_style: str = "notes"  # notes (typing on a phone) | motion (big kinetic text)
     sound_effects: bool = True
-    capture_postings: bool = True  # screen-capture real job postings (needs Playwright + Chromium)
+    # Screen-capture real job postings (needs Playwright + Chromium). Off: the house rules allow no
+    # screenshots of real company pages, so posting cards are drawn from structured data.
+    capture_postings: bool = False
     sfx_volume_db: float = -10.0
     # Scheduled runs: GitHub cron fires late or not at all, so the app decides
     # what to post. At most one post per run, spaced out, never overnight, and

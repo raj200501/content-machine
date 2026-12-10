@@ -2348,9 +2348,11 @@ def sound_events(shots: list[Shot]) -> list[tuple[float, str]]:
         for mark in spec.get("sfx") or []:
             if isinstance(mark, dict) and mark.get("name") in motion.SFX_NAMES:
                 try:
-                    events.append((start + float(mark.get("at", 0.0)), str(mark["name"])))
+                    offset = float(mark.get("at", 0.0))
                 except (TypeError, ValueError):
                     continue
+                if math.isfinite(offset):  # json allows NaN/Infinity; never let one fail a render
+                    events.append((start + max(0.0, offset), str(mark["name"])))
     for mark in reel.interrupts:
         if mark.sfx:
             events.append((mark.at, mark.sfx))
