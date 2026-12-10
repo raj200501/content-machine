@@ -267,7 +267,11 @@ def parse_voice_arm(voice: str | None) -> tuple[str, str]:
 
 
 def voice_arm(engine: str) -> str:
-    """The experiment arm a voiceover belongs to: 'gemini:Puck', 'kokoro:af_heart', or the engine itself."""
+    """The experiment arm a voiceover belongs to: 'gemini:Puck', 'kokoro:af_heart', or the engine itself.
+
+    Engine strings list the main speaker's voice first, so a dialogue reel is
+    credited to the voice that read the narrator's lines.
+    """
 
     parts = str(engine or "").split(":")
     if parts[0] == "gemini" and len(parts) >= 3:
@@ -287,20 +291,32 @@ def _speakers(count: int, scenes: list[dict]) -> list[str]:
     ids = [str(_scene(scenes, index).get("speaker") or NARRATOR).strip().lower() or NARRATOR for index in range(count)]
     distinct = list(dict.fromkeys(ids))
     if len(distinct) > 2:
-        main = NARRATOR if NARRATOR in distinct else distinct[0]
+        main = _main_speaker(distinct)
         other = next(speaker for speaker in distinct if speaker != main)
         ids = [speaker if speaker in (main, other) else main for speaker in ids]
     return ids
 
 
 def _main_speaker(ids: list[str]) -> str:
-    return NARRATOR if NARRATOR in ids else (ids[0] if ids else NARRATOR)
+    """Who reads with the main voice (the experiment arm): the narrator or host, else the first speaker."""
+
+    for speaker in (NARRATOR, "host"):
+        if speaker in ids:
+            return speaker
+    return ids[0] if ids else NARRATOR
+
+
+def _main_first(ids: list[str]) -> list[str]:
+    """The distinct speakers, main speaker first, so no one else can take the main voice."""
+
+    main = _main_speaker(ids)
+    return sorted(dict.fromkeys(ids), key=lambda speaker: speaker != main)
 
 
 def _gemini_voices(ids: list[str], main_voice: str, voices: dict) -> dict[str, str]:
     main = _main_speaker(ids)
     chosen: dict[str, str] = {}
-    for speaker in dict.fromkeys(ids):
+    for speaker in _main_first(ids):
         wanted = str(voices.get(speaker) or "").strip()
         if not wanted or _KOKORO_ID.match(wanted):
             if speaker in (NARRATOR, "host"):
@@ -316,7 +332,7 @@ def _gemini_voices(ids: list[str], main_voice: str, voices: dict) -> dict[str, s
 def _kokoro_voices(ids: list[str], main_voice: str, voices: dict, available: set[str]) -> dict[str, str]:
     main = _main_speaker(ids)
     chosen: dict[str, str] = {}
-    for speaker in dict.fromkeys(ids):
+    for speaker in _main_first(ids):
         wanted = str(voices.get(speaker) or "").strip()
         if wanted not in available:
             if speaker == main:
@@ -537,7 +553,7 @@ def synthesize_timed_lines(
                 clips.append(_trim(np.asarray(samples, dtype=np.float32)))
             tokenizer = getattr(kokoro, "tokenizer", None)
             phonemize = (lambda word: tokenizer.phonemize(word, "en-us")) if tokenizer is not None else None
-            engine = "kokoro:" + "+".join(dict.fromkeys(chosen[speaker] for speaker in ids))
+            engine = "kokoro:" + "+".join(dict.fromkeys(chosen.values()))  # main speaker's voice first
             pauses = _kokoro_pauses(scenes, len(texts), settings) if scenes else None
             return _assemble(clips, texts, output_path, engine, settings, phonemize, pauses)
         except Exception as exc:  # pragma: no cover - depends on model files.

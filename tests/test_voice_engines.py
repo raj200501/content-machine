@@ -303,6 +303,36 @@ def test_kokoro_dialogue_uses_two_distinct_voices(tmp_path, kokoro) -> None:
     assert result.engine == "kokoro:af_heart+am_puck"
 
 
+@pytest.mark.parametrize(
+    ("first", "arm", "voices"),
+    [
+        ("candidate", "gemini:Laomedeia", {"Narrator": "Laomedeia", "Candidate": "Puck"}),
+        ("interviewer", "gemini:Puck", {"Narrator": "Puck", "Interviewer": "Kore"}),
+        # The candidate's default voice is the arm's voice: the narrator keeps it.
+        ("candidate", "gemini:Puck", {"Narrator": "Puck", "Candidate": "Kore"}),
+    ],
+)
+def test_dialogue_credits_the_narrators_voice_when_another_speaker_starts(tmp_path, gemini, kokoro, first, arm, voices) -> None:
+    scenes = [{"speaker": first}, {"speaker": "narrator"}, {"speaker": first}, {"speaker": "narrator"}]
+    result = voice.synthesize_timed_lines(LINES, tmp_path, "voiceover", _settings(tmp_path), scenes=scenes, voice=arm)
+    configs = gemini["bodies"][0]["generationConfig"]["speechConfig"]["multiSpeakerVoiceConfig"]["speakerVoiceConfigs"]
+    assert {c["speaker"]: c["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] for c in configs} == voices
+    assert voice.voice_arm(result.engine) == arm
+    assert result.engine == f"gemini:gemini-3.8-flash-tts:{voices['Narrator']}+{voices[first.title()]}"
+
+
+def test_kokoro_dialogue_credits_the_narrators_voice_when_another_speaker_starts(tmp_path, kokoro) -> None:
+    scenes = [{"speaker": "interviewer"}, {"speaker": "narrator"}, {"speaker": "interviewer"}, {"speaker": "narrator"}]
+    settings = _settings(tmp_path, tts_engine="kokoro")
+    result = voice.synthesize_timed_lines(LINES, tmp_path, "voiceover", settings, scenes=scenes, voice="kokoro:af_heart")
+    assert [voice_id for _text, voice_id, _speed in kokoro.calls] == ["am_puck", "af_heart", "am_puck", "af_heart"]
+    assert result.engine == "kokoro:af_heart+am_puck" and voice.voice_arm(result.engine) == "kokoro:af_heart"
+    # A host leads like a narrator, and a third speaker folds onto it.
+    assert voice._speakers(3, [{"speaker": "interviewer"}, {"speaker": "candidate"}, {"speaker": "host"}]) == [
+        "interviewer", "host", "host"
+    ]
+
+
 def test_voice_experiment_dimension() -> None:
     from app.planning.experiments import DIMENSIONS, choose_variant
 

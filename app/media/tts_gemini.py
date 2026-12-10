@@ -155,9 +155,13 @@ def _legacy_dialogue(model: str) -> bool:
 
 
 def voices_used(speakers: list[str] | None, voices: dict[str, str]) -> list[str]:
-    """The voice of each distinct speaker (two for dialogue, else the first one)."""
+    """The voice of each distinct speaker (two for dialogue, else the first one).
 
-    names = list(dict.fromkeys(speakers or [])) or list(voices)[:1]
+    They come in the order of ``voices``, where the caller puts the main
+    speaker first, so the engine name leads with the main voice.
+    """
+
+    names = [name for name in voices if name in (speakers or [])] or list(voices)[:1]
     used = [voices[name] for name in names]
     return used if len(used) == 2 else used[:1]
 
