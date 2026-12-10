@@ -1,10 +1,12 @@
-"""Health of optional publishing features: native polls, comment prompts, Instagram music.
+"""Health of optional publishing features: native polls, comment prompts, Instagram
+music, covers and the original-audio name.
 
-After each post, publishing reads back whether a feature really attached. A feature
-verified as missing 3 times in a row is switched off for 7 days and then tried
-again; one verified success resets its count. A check that could not run (unknown)
-changes nothing. The table holds feature names, counts and dates only (the DB is
-public on the state branch).
+After each post, publishing reads back whether a feature really attached (covers and
+audio names cannot be read back: Meta taking them counts). A feature verified as
+missing 3 times in a row is switched off for 7 days and then tried again; one
+verified success resets its count. A check that could not run (unknown) changes
+nothing. The table holds feature names, counts and dates only (the DB is public on
+the state branch).
 """
 
 from __future__ import annotations

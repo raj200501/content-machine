@@ -37,9 +37,11 @@ What gets recorded after publishing
      "audio_verified": True | False | None,       # media_audio_type is MUSIC after publishing
      "cover": bool, "audio_name": bool,
      "dropped": [feature, ...],                   # optional features left out after Meta refused the container
-     "refused": [feature, ...],                   # those Meta refused: named in its error, or the one guess its retry confirmed
+     "refused": [feature, ...],                   # those Meta refused: named in its error, or the only new one left out
+     "suspected": [feature, ...],                 # new features left out together; one of them was refused
      "addon_skipped": str,                        # only when a script's add-on was not sent
      "audio_skipped": str,                        # only when a planned track was not sent
+     "cover_skipped": str, "audio_name_skipped": str,  # only when paused after repeated misses
      "music_source": "ig_audio" | "bed" | "none"} # the music the reel went out with, when it was planned
 
 The script's ``metadata.variant.music_source`` holds the same value, so the

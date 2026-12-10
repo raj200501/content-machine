@@ -41,10 +41,11 @@ class Reply:
 class FakeMeta:
     """Every HTTP call the publisher makes, answered like Meta would."""
 
-    def __init__(self, publish_reply=None, reads=None, containers=()) -> None:
+    def __init__(self, publish_reply=None, reads=None, containers=(), refuse=None) -> None:
         self.publish_reply = publish_reply or {"id": "m1"}
         self.reads = reads or {}
         self.container_replies = list(containers)
+        self.refuse = refuse  # container fields -> Meta's refusal, or None to accept
         self.status = "FINISHED"  # the container's processing status
         self.sent: list[dict] = []
         self.uploads: list[str] = []
@@ -61,7 +62,8 @@ class FakeMeta:
             self.sent.append(dict(kwargs["data"]))
             if self.container_replies:
                 return self.container_replies.pop(0)
-            return Reply({"id": "c1", "uri": "https://rupload.facebook.com/ig-api-upload/v24.0/c1"})
+            refusal = self.refuse(kwargs["data"]) if self.refuse else None
+            return refusal or Reply({"id": "c1", "uri": "https://rupload.facebook.com/ig-api-upload/v24.0/c1"})
         if path == "c1":
             return Reply({"status_code": self.status})
         if path == "123/media_publish":
@@ -189,10 +191,10 @@ def test_url_mode_posts_a_poll_with_its_cover_and_instagram_music(tmp_path: Path
 
     job_meta, caption, post_meta = _records(db, script_id)
     features = {"addon": "poll", "audio_id": "a1", "cover": True, "audio_name": False, "dropped": [], "refused": [],
-                "addon_verified": True, "audio_verified": True, "music_source": "ig_audio"}
+                "suspected": [], "addon_verified": True, "audio_verified": True, "music_source": "ig_audio"}
     assert job_meta == {"features": features} and post_meta["features"] == features
     assert caption == "Would you take this offer?\n\ncap 1"
-    assert _health(db) == {"poll": (0, "ok"), "ig_audio": (0, "ok")}
+    assert _health(db) == {"poll": (0, "ok"), "ig_audio": (0, "ok"), "cover": (0, "ok")}
     assert TOKEN not in caplog.text
 
 
@@ -213,9 +215,10 @@ def test_direct_upload_posts_a_comment_prompt_named_with_the_original_audio(tmp_
     assert fake.uploads == ["https://rupload.facebook.com/ig-api-upload/v24.0/c1"]
     job_meta, caption, _post_meta = _records(db, script_id)
     assert job_meta["features"] == {"addon": "comment_prompt", "audio_id": None, "cover": False, "audio_name": True,
-                                    "dropped": [], "refused": [], "addon_verified": True, "music_source": "bed"}
+                                    "dropped": [], "refused": [], "suspected": [], "addon_verified": True,
+                                    "music_source": "bed"}
     assert caption.startswith("Which one would you pick?")
-    assert _health(db) == {"comment_prompt": (0, "ok")}
+    assert _health(db) == {"comment_prompt": (0, "ok"), "audio_name": (0, "ok")}
 
 
 @pytest.mark.parametrize("url_mode", [True, False])
@@ -232,7 +235,7 @@ def test_reels_without_new_metadata_post_as_before(tmp_path: Path, monkeypatch, 
     job_meta, caption, _post_meta = _records(db, script_id)
     assert caption == "cap 1"
     assert job_meta["features"] == {"addon": None, "audio_id": None, "cover": False, "audio_name": False,
-                                    "dropped": [], "refused": []}
+                                    "dropped": [], "refused": [], "suspected": []}
 
 
 def test_by_default_reels_without_instagram_music_name_their_audio(tmp_path: Path, monkeypatch) -> None:
@@ -320,10 +323,10 @@ def test_a_last_resort_drop_does_not_count_against_the_add_on(tmp_path: Path, mo
 
     assert _publish(db, settings)["published"] == 1
 
-    assert _optional(fake.sent[1]) == {"poll_attachment", "thumb_offset", "is_ai_generated"}  # first guess: the audio name
+    assert _optional(fake.sent[1]) == {"thumb_offset", "is_ai_generated"}  # first without the new features
     assert _optional(fake.sent[2]) == set()
     features = _records(db, script_id)[0]["features"]
-    assert features["refused"] == [] and "addon" in features["dropped"]  # the guess did not help either
+    assert features["refused"] == features["suspected"] == [] and "addon" in features["dropped"]  # that did not help
     assert _health(db) == {}  # unknown which field it was: nothing counted
 
 
@@ -384,6 +387,68 @@ def test_a_rate_limited_container_is_not_retried_and_blames_no_feature(tmp_path:
                                         (script_id,)).fetchone()
     assert status == "ready" and json.loads(metadata) == {"publish_failures": 1}
     assert _health(db) == {}
+
+
+def test_a_lasting_temporary_error_fails_the_run_and_the_next_run_keeps_every_feature(tmp_path: Path, monkeypatch) -> None:
+    temporary = Reply({"error": {"type": "OAuthException", "code": -1, "error_subcode": 2207032,
+                                 "message": "Create media fail, please try to re-create media"}}, 400)
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, containers=[temporary] * 3, reads={
+        "m1/poll_attachment": Reply({"poll_attachment": {"option_a": "Yes"}}), "m1": Reply({"media_audio_type": "MUSIC"})})
+    script_id = _job(db, tmp_path, 1, {"format": "chat", "addon": POLL},
+                     {"format": "chat", "thumb_offset_ms": 300, "music_plan": MUSIC, "music_source": "ig_audio"})
+    everything = {"poll_attachment", "audio_configuration", "thumb_offset", "is_ai_generated"}
+
+    assert _publish(db, settings)["failed"] == 1
+    assert [_optional(sent) for sent in fake.sent] == [everything] * 3  # never stripped for Meta's own trouble
+    assert _health(db) == {}
+
+    assert _publish(db, settings)["published"] == 1  # the next run
+    assert _optional(fake.sent[-1]) == everything
+    features = _records(db, script_id)[0]["features"]
+    assert features["addon"] == "poll" and features["audio_id"] == "a1" and features["music_source"] == "ig_audio"
+
+
+def test_a_poll_meta_refuses_without_naming_it_is_paused_while_the_rest_keep_going(tmp_path: Path, monkeypatch) -> None:
+    refusal = Reply({"error": {"type": "OAuthException", "code": 10,
+                               "message": "Application does not have permission for this action"}}, 400)
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, refuse=lambda fields: refusal if "poll_attachment" in fields else None)
+    polls = [_job(db, tmp_path, slot, {"format": "chat", **({"addon": POLL} if slot % 2 else {})},
+                  {"format": "chat", "thumb_offset_ms": 300}) for slot in range(1, 6)][::2]  # poll, plain, poll, ...
+
+    assert _publish(db, settings)["published"] == 5
+
+    assert len(fake.sent) == 8  # each poll reel: refused once, then out
+    assert all({"thumb_offset", "is_ai_generated"} <= _optional(sent) for sent in fake.sent)  # kept every time
+    for script_id in polls:
+        features = _records(db, script_id)[0]["features"]
+        assert features["addon"] is None and features["suspected"] == ["audio_name", "addon"]
+    # Each poll reel suspects both; the plain reels prove the audio name, so only the poll is paused.
+    assert _health(db) == {"poll": (3, "miss"), "audio_name": (1, "miss")}
+    assert not feature_enabled(db, "poll", _now(settings)) and feature_enabled(db, "audio_name", _now(settings))
+
+    late = _job(db, tmp_path, 6, {"format": "chat", "addon": POLL}, {"format": "chat", "thumb_offset_ms": 300})
+    _publish(db, settings)
+    assert _optional(fake.sent[-1]) == {"audio_name", "thumb_offset", "is_ai_generated"} and len(fake.sent) == 9
+    assert _records(db, late)[0]["features"]["addon_skipped"] == "poll paused after repeated misses"
+
+
+def test_a_paused_cover_or_audio_name_is_left_out(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch)
+    for _ in range(3):
+        record_result(db, "cover", False, _now(settings))
+        record_result(db, "audio_name", False, _now(settings))
+    script_id = _job(db, tmp_path, 1, {"format": "chat"},
+                     {"format": "chat", "thumb_offset_ms": 300, "cover_path": _cover(tmp_path)})
+
+    assert _publish(db, settings)["published"] == 1
+
+    assert _optional(fake.sent[0]) == {"thumb_offset", "is_ai_generated"}
+    features = _records(db, script_id)[0]["features"]
+    assert features["cover_skipped"] == "cover paused after repeated misses"
+    assert features["audio_name_skipped"] == "audio_name paused after repeated misses"
 
 
 @pytest.mark.parametrize(
@@ -541,7 +606,7 @@ def test_dry_run_records_the_planned_features_without_any_network(tmp_path: Path
     job_meta, caption, post_meta = _records(db, script_id)
     assert post_meta["mode"] == "dry_run"
     assert job_meta["features"] == {"addon": "poll", "audio_id": "a1", "cover": True, "audio_name": False,
-                                    "dropped": [], "refused": [], "music_source": "ig_audio"}
+                                    "dropped": [], "refused": [], "suspected": [], "music_source": "ig_audio"}
     assert caption == "Would you take this offer?\n\ncap 1"
     assert _health(db) == {}  # only live posts count
 

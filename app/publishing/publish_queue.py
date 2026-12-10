@@ -68,7 +68,8 @@ def _reel_extras(db: Database, settings: Settings, job: dict, render_meta: dict,
 
     Returns (keyword arguments for publish_reel, notes for the features record).
     A reel whose publish already failed leaves out the extras least proven live:
-    the cover and audio name after one failure, everything new after two.
+    the cover and audio name after one failure, everything new after two. A feature
+    paused after repeated misses (feature_health.py) is left out too.
     """
 
     failures = _failures(_job_meta(job))
@@ -104,10 +105,16 @@ def _reel_extras(db: Database, settings: Settings, job: dict, render_meta: dict,
             # gets the generated bed instead (ig_audio.music_plan).
             notes["audio_skipped"] = "retry without new features"
     elif plan.get("source") != "ig_audio" and settings.original_audio_name.strip() and failures == 0:
-        kwargs["audio_name"] = settings.original_audio_name.strip()
+        if feature_enabled(db, "audio_name", now):
+            kwargs["audio_name"] = settings.original_audio_name.strip()
+        else:
+            notes["audio_name_skipped"] = "audio_name paused after repeated misses"
 
     if render_meta.get("cover_path") and failures == 0:
-        kwargs["cover_path"] = Path(str(render_meta["cover_path"]))  # used only with a public media URL
+        if feature_enabled(db, "cover", now):
+            kwargs["cover_path"] = Path(str(render_meta["cover_path"]))  # used only with a public media URL
+        else:
+            notes["cover_skipped"] = "cover paused after repeated misses"
     return kwargs, notes
 
 
@@ -134,17 +141,27 @@ def _features_record(job: dict, result: dict, extras: dict, notes: dict) -> tupl
 
 
 def _record_health(db: Database, extras: dict, features: dict, now: datetime) -> None:
-    """Count verified hits and misses per feature. Meta refusing the feature is a miss
-    (its error named it, or it was the one guess and the retry without it went
-    through); one left out on a wrong guess or with everything else is unknown."""
+    """Count verified hits and misses per feature (3 misses in a row pause one).
 
-    refused = features.get("refused") or []
+    A feature Meta refused is a miss, and so is each of several new features left out
+    together after a refusal that named none of them ("suspected"): the one at fault
+    keeps missing while the others score hits on other reels. One left out with
+    everything else is unknown. Covers and audio names cannot be read back, so Meta
+    taking them counts as a hit.
+    """
+
+    blamed = set(features.get("refused") or []) | set(features.get("suspected") or [])
+    checks = []
     if extras.get("addon"):
-        verified = False if "addon" in refused else features.get("addon_verified")
-        record_result(db, extras["addon"]["type"], verified, now)
+        checks.append((extras["addon"]["type"], "addon", features.get("addon_verified")))
     if extras.get("audio"):
-        verified = False if "audio" in refused else features.get("audio_verified")
-        record_result(db, "ig_audio", verified, now)
+        checks.append(("ig_audio", "audio", features.get("audio_verified")))
+    if extras.get("audio_name"):
+        checks.append(("audio_name", "audio_name", True if features.get("audio_name") else None))
+    if features.get("cover") or "cover" in (features.get("dropped") or []):
+        checks.append(("cover", "cover", True if features.get("cover") else None))
+    for health_name, name, verified in checks:
+        record_result(db, health_name, False if name in blamed else verified, now)
 
 
 def publish_due_jobs(

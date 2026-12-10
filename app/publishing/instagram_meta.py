@@ -32,13 +32,12 @@ LOG = logging.getLogger(__name__)
 # without just that feature (at most twice); thumb_offset, the AI label and the
 # cover are kept whenever possible.
 MAX_FEATURE_RETRIES = 2
-# When Meta's error does not say which field it refused, the first retry leaves out one
-# field, the least proven first (Meta names refused add-ons and covers itself, with
-# their own error subcodes); the last retry leaves out every optional field, as before.
-# A guess counts against its feature only when the retry without it goes through, so a
-# wrong guess never pauses a feature; errors Meta calls temporary are not guessed at
-# but sent again unchanged (TRANSIENT_* below).
-GUESS_ORDER = ("audio_name", "audio", "cover", "addon")
+# The features this package adds; thumb_offset, the AI label and trial params went out
+# for months before them. When Meta's refusal names no field, the first retry leaves
+# out all of these together and keeps the older ones; only a retry after that leaves
+# out every optional field, as before. Errors Meta calls temporary drop nothing
+# (TRANSIENT_* below).
+NEW_FEATURES = ("audio_name", "audio", "cover", "addon")
 ADDON_SUBCODES = range(2207101, 2207108)  # Caption add-ons guide, "Error codes"
 FEATURE_SUBCODES = {2207057: "thumb_offset", 2207004: "cover", 2207005: "cover", 2207009: "cover"}
 FEATURE_WORDS = (
@@ -57,8 +56,10 @@ NO_RETRY_CODES = {4, 17, 32, 190, 613, 80001, 80002}
 NO_RETRY_SUBCODES = {2207042, 2207050, 2207051}
 # Errors Meta documents as temporary ("try again"): Graph API codes 1 and 2 (unless the
 # subcode names a field: code 1 also carries the thumbnail-offset refusal), Instagram's
-# publishing subcodes below, and any error marked "is_transient". The container is sent
-# once more unchanged; nothing is dropped or blamed for them.
+# publishing subcodes below, and any error marked "is_transient". No field causes them,
+# so the container is sent again unchanged, after a pause that grows each time; nothing
+# is dropped or blamed for them. If they last, the publish fails and the next run tries
+# again with every feature.
 TRANSIENT_CODES = {1, 2}
 TRANSIENT_SUBCODES = {2207001, 2207003, 2207008, 2207020, 2207032, 2207053}
 TRANSIENT_PAUSE_SECONDS = 3
@@ -357,60 +358,69 @@ class InstagramMetaPublisher:
 
     def _open_container(
         self, payload: dict[str, str], features: dict[str, dict[str, str]], label: str
-    ) -> tuple[dict, dict[str, dict[str, str]], list[str], list[str]]:
-        """POST a reel container with its optional features.
+    ) -> tuple[dict, dict[str, dict[str, str]], dict[str, list[str]]]:
+        """POST a reel container with its optional features; none of them ever blocks the post.
 
-        When Meta refuses one, the container is retried without just that feature (at
-        most MAX_FEATURE_RETRIES times), so an optional field never blocks the post.
-        An error Meta calls temporary is first retried unchanged. A feature's fields
-        may override the payload (an add-on brings its caption).
-        Returns (Meta's reply, the features it accepted, every feature dropped, and
-        those Meta refused). A feature counts as refused when Meta's error names it
-        (unless the same error comes back without it) or when it was the one guess
-        and the retry without it went through. The last-resort drop blames none.
+        When Meta refuses the container it is sent again, at most MAX_FEATURE_RETRIES times:
+        after an error Meta calls temporary, unchanged; after an error that names a
+        feature, without just that feature; after any other refusal, first without the
+        new features (NEW_FEATURES), then without every optional field, as before. A
+        feature's fields may override the payload (an add-on brings its caption).
+
+        Returns (Meta's reply, the features it accepted, the record of those left out:
+        "dropped" all of them, "refused" those Meta refused, "suspected" new features
+        left out together after a refusal that named none of them). A feature counts as
+        refused when Meta's error named it and that error did not come back without it,
+        or when it was the only new feature left out and the retry went through; when
+        several were, that retry cannot tell which, so each is suspected. The last-resort
+        drop blames none.
         """
 
         token, ig_user_id = self.publish_credentials()
         features = dict(features)
-        dropped: list[str] = []
-        refused: list[str] = []
-        suspect: tuple[str, str, bool] | None = None  # (feature, error, named by Meta) of a lone drop
-        retried_unchanged = False
+        record: dict[str, list[str]] = {"dropped": [], "refused": [], "suspected": []}
+        pending: dict | None = None  # the last drop, blamed once the next try bears it out
+        pauses = 0
         for retry_number in range(MAX_FEATURE_RETRIES + 1):
             fields = {key: value for group in features.values() for key, value in group.items()}
             try:
                 data = self._request("POST", f"{ig_user_id}/media", data={**payload, **fields, "access_token": token})
-                return data, features, dropped, refused
             except MetaAPIError as exc:
-                if suspect and (not suspect[2] or suspect[1] == str(exc)):
-                    refused.remove(suspect[0])  # the guess did not help, or the named error came back without it
-                suspect = None
+                if pending and pending["named"] and pending["error"] != str(exc):
+                    record["refused"] += pending["names"]  # Meta named it, and its error went away without it
+                pending = None
                 if retry_number == MAX_FEATURE_RETRIES or _never_retry(exc):
                     raise
-                if _is_transient(exc) and not retried_unchanged:
-                    retried_unchanged = True
+                if _is_transient(exc):
+                    pauses += 1
                     LOG.warning(
                         "%s container not created (code %s, subcode %s; Meta says try again); retrying unchanged",
                         label, exc.code, exc.subcode,
                     )
-                    time.sleep(TRANSIENT_PAUSE_SECONDS)
+                    time.sleep(TRANSIENT_PAUSE_SECONDS * pauses)
                     continue
                 if not features:
                     raise
                 named = _named_feature(exc, features)
-                guess = next((name for name in GUESS_ORDER if name in features), None) if retry_number == 0 else None
-                lone = named or guess
-                names = [lone] if lone else list(features)
-                if lone:
-                    refused.append(lone)  # taken back above if the next try does not bear it out
-                    suspect = (lone, str(exc), named is not None)
+                new = [name for name in NEW_FEATURES if name in features]
+                if named:
+                    names, blame = [named], "refused"
+                elif new:
+                    names, blame = new, "refused" if len(new) == 1 else "suspected"
+                else:
+                    names, blame = list(features), None  # the last resort blames none
                 LOG.warning(
                     "%s container refused (code %s, subcode %s); retrying without %s",
                     label, exc.code, exc.subcode, ", ".join(names),
                 )
                 for name in names:
-                    features.pop(name, None)
-                dropped.extend(names)
+                    features.pop(name)
+                record["dropped"] += names
+                pending = {"names": names, "blame": blame, "named": named is not None, "error": str(exc)}
+            else:
+                if pending and pending["blame"]:
+                    record[pending["blame"]] += pending["names"]
+                return data, features, record
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _upload_uri(self, data: dict) -> tuple[str, str]:
@@ -732,14 +742,14 @@ class InstagramMetaPublisher:
                 "storage_key": object_key,
                 "creation_id": f"dryrun_creation_{slugify(slug)}",
                 "instagram_media_id": f"dryrun_media_{slugify(slug)}",
-                "features": self._applied(features, [], [], audio, addon),
+                "features": self._applied(features, {"dropped": [], "refused": [], "suspected": []}, audio, addon),
             }
 
         trial = self.use_trial_reel(category)
         upload = "url"
         if media_url:
             payload = {"media_type": "REELS", "video_url": media_url, "caption": caption, "share_to_feed": "true"}
-            data, accepted, dropped, refused = self._open_container(
+            data, accepted, record = self._open_container(
                 payload, {**self._base_features(thumb_offset_ms, trial), **features}, "Reel"
             )
             creation_id = str(data["id"])
@@ -747,7 +757,7 @@ class InstagramMetaPublisher:
             upload = "resumable"
             trial = False  # see create_resumable_container
             payload = {"media_type": "REELS", "upload_type": "resumable", "caption": caption}
-            data, accepted, dropped, refused = self._open_container(
+            data, accepted, record = self._open_container(
                 payload, {**self._base_features(thumb_offset_ms, False), **features}, "Resumable reel"
             )
             creation_id, upload_uri = self._upload_uri(data)
@@ -755,7 +765,7 @@ class InstagramMetaPublisher:
         container_status = self.poll_until_ready(creation_id)
         reply = self.publish_container_response(creation_id)
         media_id = str(reply["id"])
-        applied = self._applied(accepted, dropped, refused, audio, addon)
+        applied = self._applied(accepted, record, audio, addon)
         result = {
             "mode": "live",
             "staged_path": str(staged_path),
@@ -783,7 +793,7 @@ class InstagramMetaPublisher:
         return result
 
     @staticmethod
-    def _applied(accepted: dict, dropped: list[str], refused: list[str], audio: dict | None, addon: dict | None) -> dict:
+    def _applied(accepted: dict, record: dict[str, list[str]], audio: dict | None, addon: dict | None) -> dict:
         """The record of optional features: what the container carried and what Meta refused."""
 
         return {
@@ -791,6 +801,7 @@ class InstagramMetaPublisher:
             "audio_id": str(audio["audio_id"]) if audio and "audio" in accepted else None,
             "cover": "cover" in accepted,
             "audio_name": "audio_name" in accepted,
-            "dropped": list(dropped),
-            "refused": list(refused),
+            "dropped": list(record["dropped"]),
+            "refused": list(record["refused"]),
+            "suspected": list(record["suspected"]),
         }

@@ -137,7 +137,7 @@ def test_a_refused_poll_is_dropped_alone_and_the_caption_goes_back(tmp_path: Pat
     assert _optional(second) == {"audio_configuration", "cover_url", "thumb_offset", "is_ai_generated"}
     assert second["caption"] == "Original caption #tag"
     assert result["features"] == {"addon": None, "audio_id": "a1", "cover": True, "audio_name": False,
-                                  "dropped": ["addon"], "refused": ["addon"], "audio_verified": True}
+                                  "dropped": ["addon"], "refused": ["addon"], "suspected": [], "audio_verified": True}
     assert fake.reads_after_publish() == ["m1"]
 
 
@@ -163,7 +163,7 @@ def test_token_limit_and_account_errors_are_never_retried(tmp_path: Path, monkey
     assert len(fake.sent) == 1
 
 
-def test_unnamed_errors_drop_one_guess_then_everything_and_stop_after_two_retries(tmp_path: Path, monkeypatch) -> None:
+def test_unnamed_errors_drop_the_new_features_then_everything_and_stop_after_two_retries(tmp_path: Path, monkeypatch) -> None:
     unnamed = meta_error(100, "Invalid parameter")
     publisher, fake = _publisher(tmp_path, monkeypatch, containers=[unnamed, unnamed, unnamed])
     video, cover = _files(tmp_path)
@@ -174,23 +174,40 @@ def test_unnamed_errors_drop_one_guess_then_everything_and_stop_after_two_retrie
 
     assert len(fake.sent) == 3
     assert _optional(fake.sent[0]) == {"is_comment_prompt_used", "audio_name", "cover_url", "thumb_offset", "is_ai_generated"}
-    assert _optional(fake.sent[1]) == {"is_comment_prompt_used", "cover_url", "thumb_offset", "is_ai_generated"}
+    assert _optional(fake.sent[1]) == {"thumb_offset", "is_ai_generated"}  # the cover frame and AI label stay
     assert _optional(fake.sent[2]) == set()  # the last resort, as before: no optional field at all
 
 
-def test_the_least_proven_field_is_the_first_guess(tmp_path: Path, monkeypatch) -> None:
-    publisher, fake = _publisher(
-        tmp_path, monkeypatch, containers=[meta_error(100, "Invalid parameter")],
-        reads={"m1/prompt_response": Reply({"data": []})},
-    )
+@pytest.mark.parametrize("url_mode", [True, False])
+def test_an_unnamed_refusal_leaves_out_the_new_features_together_and_suspects_each(
+    tmp_path: Path, monkeypatch, url_mode: bool
+) -> None:
+    # Meta refuses any container with a poll, with an error that names no field.
+    publisher, fake = _publisher(tmp_path, monkeypatch, url_mode=url_mode,
+                                 containers=[meta_error(10, "Application does not have permission for this action")])
     video, cover = _files(tmp_path)
 
-    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=PROMPT,
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=POLL,
                                     cover_path=cover, audio_name="careerstacked")
 
-    assert result["features"] == {"addon": "comment_prompt", "audio_id": None, "cover": True, "audio_name": False,
-                                  "dropped": ["audio_name"], "refused": ["audio_name"], "addon_verified": True}
-    assert fake.reads_after_publish() == ["m1/prompt_response"]
+    new = ["audio_name", "cover", "addon"] if url_mode else ["audio_name", "addon"]  # no cover without a URL
+    assert len(fake.sent) == 2
+    assert _optional(fake.sent[1]) == {"thumb_offset", "is_ai_generated"}
+    assert fake.sent[1]["caption"] == "caption"
+    assert result["features"] == {"addon": None, "audio_id": None, "cover": False, "audio_name": False,
+                                  "dropped": new, "refused": [], "suspected": new}
+    assert fake.reads_after_publish() == []  # nothing new attached, nothing to read back
+
+
+def test_the_only_new_feature_left_out_on_an_unnamed_refusal_is_refused(tmp_path: Path, monkeypatch) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[meta_error(10, "Application does not have permission")])
+    video, _cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=POLL)
+
+    assert _optional(fake.sent[1]) == {"thumb_offset", "is_ai_generated"}
+    assert result["features"]["dropped"] == ["addon"] and result["features"]["refused"] == ["addon"]
+    assert result["features"]["suspected"] == []
 
 
 def test_a_last_resort_drop_blames_no_single_field(tmp_path: Path, monkeypatch) -> None:
@@ -202,10 +219,10 @@ def test_a_last_resort_drop_blames_no_single_field(tmp_path: Path, monkeypatch) 
                                     cover_path=cover, audio_name="careerstacked")
 
     assert len(fake.sent) == 3 and _optional(fake.sent[2]) == set()
-    # The guess (the audio name) did not help: the same error came back without it.
+    # Leaving out the new features did not help: the same error came back without them.
     assert result["features"] == {"addon": None, "audio_id": None, "cover": False, "audio_name": False,
-                                  "dropped": ["audio_name", "thumb_offset", "ai_label", "cover", "addon"],
-                                  "refused": []}
+                                  "dropped": ["audio_name", "cover", "addon", "thumb_offset", "ai_label"],
+                                  "refused": [], "suspected": []}
 
 
 def test_an_unnamed_refusal_of_the_track_counts_when_the_retry_without_it_goes_through(tmp_path: Path, monkeypatch) -> None:
@@ -249,20 +266,35 @@ def test_temporary_errors_are_retried_unchanged_and_blame_nothing(tmp_path: Path
     assert result["features"]["dropped"] == [] and result["features"]["refused"] == []
 
 
-def test_a_temporary_error_that_repeats_ends_in_the_last_resort_without_blame(tmp_path: Path, monkeypatch) -> None:
+def test_a_temporary_error_that_repeats_is_sent_again_unchanged_after_longer_pauses(tmp_path: Path, monkeypatch) -> None:
     again = meta_error(-1, "Create media fail, please try to re-create media", subcode=2207032)
-    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[again, again])
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[again, again],
+                                 reads={"m1": Reply({"media_audio_type": "MUSIC"}),
+                                        "m1/poll_attachment": Reply({"poll_attachment": {"option_a": "Yes"}})})
+    pauses = []
+    monkeypatch.setattr("app.publishing.instagram_meta.time.sleep", pauses.append)
+    video, cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=POLL, audio=AUDIO,
+                                    cover_path=cover)
+
+    everything = {"poll_attachment", "audio_configuration", "cover_url", "thumb_offset", "is_ai_generated"}
+    assert [_optional(sent) for sent in fake.sent] == [everything] * 3  # no field can cause it: none dropped
+    assert pauses == [3, 6]
+    assert result["features"]["audio_id"] == "a1" and result["features"]["addon"] == "poll" and result["features"]["cover"]
+    assert result["features"]["dropped"] == result["features"]["refused"] == result["features"]["suspected"] == []
+
+
+def test_a_temporary_error_that_lasts_fails_the_publish_with_every_feature_kept(tmp_path: Path, monkeypatch) -> None:
+    again = meta_error(-1, "Create media fail, please try to re-create media", subcode=2207032)
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[again, again, again])
     monkeypatch.setattr("app.publishing.instagram_meta.time.sleep", lambda _s: None)
     video, _cover = _files(tmp_path)
 
-    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, audio=AUDIO)
+    with pytest.raises(MetaAPIError):  # the job is retried on the next run, with its features
+        publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, audio=AUDIO)
 
-    assert [_optional(sent) for sent in fake.sent] == [
-        {"audio_configuration", "thumb_offset", "is_ai_generated"},
-        {"audio_configuration", "thumb_offset", "is_ai_generated"},
-        set(),
-    ]
-    assert result["features"]["dropped"] == ["thumb_offset", "ai_label", "audio"] and result["features"]["refused"] == []
+    assert [_optional(sent) for sent in fake.sent] == [{"audio_configuration", "thumb_offset", "is_ai_generated"}] * 3
 
 
 @pytest.mark.parametrize("length", ["19040", "21040", "190"])
@@ -360,7 +392,7 @@ def test_the_resumable_path_drops_only_the_refused_field(tmp_path: Path, monkeyp
     assert uploads == ["https://rupload.facebook.com/ig-api-upload/v24.0/c1"]
     assert result["upload"] == "resumable"
     assert result["features"] == {"addon": "comment_prompt", "audio_id": None, "cover": False, "audio_name": False,
-                                  "dropped": ["audio"], "refused": ["audio"], "addon_verified": True}
+                                  "dropped": ["audio"], "refused": ["audio"], "suspected": [], "addon_verified": True}
 
 
 @pytest.mark.parametrize(("name", "size"), [("cover.png", 10), ("cover.jpg", 0), ("gone.jpg", None),
@@ -482,4 +514,4 @@ def test_dry_run_makes_no_network_calls(tmp_path: Path, monkeypatch) -> None:
     assert fake.calls == []
     assert result["mode"] == "dry_run"
     assert result["features"] == {"addon": "poll", "audio_id": "a1", "cover": True, "audio_name": False,
-                                  "dropped": [], "refused": []}
+                                  "dropped": [], "refused": [], "suspected": []}
