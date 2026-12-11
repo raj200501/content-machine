@@ -72,6 +72,9 @@ def _ensure_table(db: Database) -> None:
             )
             """
         )
+        # The state DB is public: another account's caption is only read to tag its topics,
+        # never kept. This also clears captions stored before that rule (idempotent).
+        conn.execute("UPDATE trend_posts SET caption = '' WHERE caption <> ''")
 
 
 def collect_trends(db: Database, settings: Settings) -> dict:
@@ -112,8 +115,8 @@ def collect_trends(db: Database, settings: Settings) -> dict:
         with db.connect() as conn:
             for post, score in zip(media, scores):
                 ratio = score / median
-                caption = (post.get("caption") or "")[:600]
-                topics = topics_of(caption)
+                topics = topics_of((post.get("caption") or "")[:600])
+                caption = ""  # tagged above; third-party text is not stored (the DB is public)
                 conn.execute(
                     """
                     INSERT INTO trend_posts(permalink, username, caption, likes, comments, followers, ratio, topics, media_type, posted_at, fetched_at)

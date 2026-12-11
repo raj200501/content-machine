@@ -296,8 +296,7 @@ def _learning_section(db: Database) -> list[str]:
         if outperformers:
             lines += ["", "## Working for other accounts in the niche (2x+ their usual engagement)", ""]
             for row in outperformers:
-                first = (row["caption"] or "").split("\n")[0][:90]
-                lines.append(f"- @{row['username']}: \"{first}\" ({row['ratio']:.1f}x, topics: {row['topics'] or 'other'})")
+                lines.append(f"- @{row['username']}: {row['ratio']:.1f}x, topics: {row['topics'] or 'other'}")
     except Exception as exc:
         lines.append(f"(Niche outperformers unavailable: {type(exc).__name__}.)")
     return lines

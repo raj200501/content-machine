@@ -350,7 +350,7 @@ def trends() -> None:
     console.print(collect_trends(db, settings))
     console.print(trend_format_weights(db))
     for row in top_outperformers(db, limit=10):
-        console.print(f"@{row['username']} {row['ratio']:.1f}x [{row['topics']}] {(row['caption'] or '')[:100]!r}")
+        console.print(f"@{row['username']} {row['ratio']:.1f}x [{row['topics']}]")
 
 
 # Learning v2 -------------------------------------------------------------------

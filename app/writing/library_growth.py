@@ -414,7 +414,7 @@ def _grow(
     try:
         from app.publishing.trends import top_outperformers
 
-        trending = [row["caption"].split("\n")[0][:140] for row in top_outperformers(db, limit=12, days=30)]
+        trending = _trend_topics(top_outperformers(db, limit=12, days=30))
     except Exception:
         trending = []
     rng = random.Random(datetime.now(timezone.utc).strftime("%Y-%W"))
@@ -485,6 +485,18 @@ QUALITY_NOTES = {
 }
 
 
+def _trend_topics(rows: list[dict]) -> list[str]:
+    """Topic tags of the niche's outperforming posts, most common first. Only our own tags
+    go into a prompt: another account's caption never does."""
+
+    counts: dict[str, int] = {}
+    for row in rows:
+        for topic in str(row.get("topics") or "").split(","):
+            if topic.strip():
+                counts[topic.strip()] = counts.get(topic.strip(), 0) + 1
+    return [f"{topic} ({n} posts)" for topic, n in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+
+
 def _draft(settings: Settings, kind: str, examples: list[dict], trending: list[str], existing: list[str], count: int) -> list:
     prompt = "\n".join(
         [
@@ -495,7 +507,7 @@ def _draft(settings: Settings, kind: str, examples: list[dict], trending: list[s
             "",
             QUALITY_NOTES[kind],
             "",
-            "Posts that are getting unusual engagement in this niche right now (for topic ideas only):",
+            "Topics getting unusual engagement in this niche right now (for topic ideas only):",
             *[f"- {caption}" for caption in trending],
             "",
             "Hooks already used (do not repeat or reword):",
@@ -1138,7 +1150,7 @@ def _draft_content(
             "",
             QUALITY_NOTES[kind],
             "",
-            "Posts that are getting unusual engagement in this niche right now (for topic ideas only):",
+            "Topics getting unusual engagement in this niche right now (for topic ideas only):",
             *[f"- {caption}" for caption in trending],
             "",
             "Already used (do not repeat or reword):",
