@@ -20,7 +20,10 @@ Checks run on the branch:
 - the full test suite: 1029 pass, 1 skipped;
 - a test that builds a database from the production schema of 2026-12-09, then runs render, publish and learning on old rows;
 - an end-to-end rehearsal on a copy of the production database: plan, real renders, and publishing with Meta faked. It passed before the content and comment merges;
-- CI tests and preview renders: green on every checked commit.
+- CI tests and preview renders: green on every checked commit;
+- a no-posting voice check in GitHub Actions with the real key on Dec 11: Gemini voiced the test reel in 8.7 s, and captions matched 98.7% of the spoken words.
+
+Other accounts' captions (from the trend scan) are no longer stored in the public DB or printed in logs or reports; only their topic tags are kept.
 
 ## Merging into main
 
@@ -36,7 +39,6 @@ GROWTH_PLAN.md §13):
 1. **Wave 0, "do no harm":**
    - #2 pin the AI label so it is never dropped;
    - #3 build the safe comment defaults, then switch the comment engine on;
-   - #4 remove third-party captions and usernames from `trend_posts` in the public DB (this already happens on `main`);
    - #5 a run deadline, a WAL checkpoint and a quiet run;
    - #6 a clock that stops after its last slot;
    - #7 token hold mode;
