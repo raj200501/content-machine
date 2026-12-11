@@ -347,11 +347,19 @@ def _job_card(data: dict) -> Image.Image:
     return card
 
 
+def _brand_handle(settings: Settings) -> str:
+    """The handle drawn on frames: settings.brand_handle with an @, or nothing when unset."""
+
+    from app.media.studio import normalize_handle
+
+    return normalize_handle(getattr(settings, "brand_handle", ""))
+
+
 def prepare_scene(scene: Scene, script_row: dict, settings: Settings, work_dir: Path | None = None) -> None:
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
     words = [word.text for word in scene.line.words]
-    handle = settings.brand_handle or "@careerstacked"
+    handle = _brand_handle(settings)
 
     if scene.kind == "hook" and scene.page is not None:
         scene.text_font, scene.layout = layout_big_text(words, (LEFT + 20, 330, RIGHT - 20, 760), start_size=88, min_size=60, max_lines=4)
@@ -392,9 +400,10 @@ def prepare_scene(scene: Scene, script_row: dict, settings: Settings, work_dir: 
         face = font(42, 800)
         _icon_plane(draw, LEFT + 150, 1176, 58, PALETTE["highlight"])
         _pill(draw, LEFT + 230, 1160, "Send to a friend", face, (255, 255, 255), PALETTE["card_text"])
-        handle_face = font(40, 700)
-        label = f"Follow {handle} for daily drops"
-        draw.text((LEFT + ((RIGHT - LEFT) - handle_face.getlength(label)) / 2, 1300), label, font=handle_face, fill=PALETTE["muted"])
+        if handle:
+            handle_face = font(40, 700)
+            label = f"Follow {handle} for daily drops"
+            draw.text((LEFT + ((RIGHT - LEFT) - handle_face.getlength(label)) / 2, 1300), label, font=handle_face, fill=PALETTE["muted"])
     else:  # point
         number = scene.data.get("number", 1)
         total = scene.data.get("total", 1)
@@ -646,8 +655,11 @@ def render_frame(background: Image.Image, scenes: list[Scene], scene: Scene, t: 
 
 
 def mix_audio(settings: Settings, voice: TimedVoiceover, work_dir: Path, seed: int, sfx: Path | None = None) -> Path:
+    from app.media.audio_post import final_loudnorm, polish_voice  # Voice v2
+
+    loudnorm = final_loudnorm(settings)  # Voice v2
     mixed = work_dir / "mix.m4a"
-    inputs = ["-i", str(voice.path)]
+    inputs = ["-i", str(polish_voice(settings, voice, work_dir))]
     sfx_index = None
     if settings.music_bed:
         bed = generate_music_bed(work_dir / "music_bed.wav", voice.duration + 0.5, seed=seed)
@@ -665,14 +677,14 @@ def mix_audio(settings: Settings, voice: TimedVoiceover, work_dir: Path, seed: i
             "[m][v2]sidechaincompress=threshold=0.03:ratio=5:attack=15:release=350[md];"
             + sfx_chain
             + ("[v1][md][s]amix=inputs=3" if sfx_index else "[v1][md]amix=inputs=2")
-            + ":duration=first:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[out]"
+            + f":duration=first:normalize=0,{loudnorm}[out]"
         )
     else:
         graph = (
             "[0:a]aresample=44100,pan=stereo|c0=c0|c1=c0[v1];"
             + sfx_chain
             + ("[v1][s]amix=inputs=2:duration=first:normalize=0," if sfx_index else "[v1]")
-            + "loudnorm=I=-14:TP=-1.5:LRA=11[out]"
+            + f"{loudnorm}[out]"
         )
     run_command(
         [settings.ffmpeg_binary, "-y", *inputs, "-filter_complex", graph, "-map", "[out]", "-c:a", "aac", "-b:a", "192k", str(mixed)]
@@ -923,7 +935,7 @@ def render_carousel(settings: Settings, script_row: dict, output_root: Path) -> 
     scenes = [scene for scene in metadata.get("scenes", []) if isinstance(scene, dict)]
     jobs = [scene for scene in scenes if scene.get("kind") == "job"][:8]
     cover = next((scene for scene in scenes if scene.get("kind") == "roundup_cover"), {})
-    handle = settings.brand_handle or "@careerstacked"
+    handle = _brand_handle(settings)
     slug = slugify(f"{script_row['id']}-{hash_text(script_row['full_script'])[:10]}")
     work_dir = ensure_directory(output_root / slug)
     seed = int(hash_text(script_row["full_script"])[:8], 16)
@@ -976,7 +988,8 @@ def render_carousel(settings: Settings, script_row: dict, output_root: Path) -> 
         _centered(draw, 360 + row * 120, text, font(84, 800), PALETTE["text"] if row else PALETTE["highlight"])
     _icon_plane(draw, SLIDE_W // 2 - 260, 790, 58, PALETTE["highlight"])
     _pill(draw, SLIDE_W // 2 - 180, 774, "New roles every day", font(42, 800), (255, 255, 255), PALETTE["card_text"])
-    _centered(draw, 920, f"Follow {handle}", font(44, 700), PALETTE["muted"])
+    if handle:
+        _centered(draw, 920, f"Follow {handle}", font(44, 700), PALETTE["muted"])
     _slide_footer(draw, total, total, handle)
     paths.append(work_dir / f"slide_{total:02d}.jpg")
     slide.convert("RGB").save(paths[-1], "JPEG", quality=92)

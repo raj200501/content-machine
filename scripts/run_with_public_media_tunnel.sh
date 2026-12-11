@@ -61,33 +61,65 @@ trap cleanup EXIT INT TERM
 python3 -m http.server "$PORT" --bind "$HOST" --directory "$ROOT" >"$server_log" 2>&1 &
 server_pid=$!
 
-cloudflared tunnel --url "http://${HOST}:${PORT}" >"$tunnel_log" 2>&1 &
-tunnel_pid=$!
+# Free quick tunnels are rate limited ("status 429: Tunnelstore request failed")
+# now and then, so ask for one a few times before giving up.
+start_tunnel() {
+  : >"$tunnel_log"
+  cloudflared tunnel --url "http://${HOST}:${PORT}" >"$tunnel_log" 2>&1 &
+  tunnel_pid=$!
+  public_url=""
+  for _ in $(seq 1 60); do
+    public_url="$(grep -Eo 'https://[-a-zA-Z0-9]+\.trycloudflare\.com' "$tunnel_log" | grep -v '^https://api\.trycloudflare\.com$' | head -n 1 || true)"
+    if [ -n "$public_url" ]; then
+      return 0
+    fi
+    if ! kill -0 "$tunnel_pid" >/dev/null 2>&1; then
+      echo "cloudflared exited before a public URL was ready:" >&2
+      cat "$tunnel_log" >&2
+      tunnel_pid=""
+      return 1
+    fi
+    sleep 1
+  done
+  echo "Timed out waiting for cloudflared to provide a public media URL." >&2
+  cat "$tunnel_log" >&2
+  kill "$tunnel_pid" >/dev/null 2>&1 || true
+  wait "$tunnel_pid" 2>/dev/null || true  # gone before the next attempt reuses its log
+  tunnel_pid=""
+  public_url=""
+  return 1
+}
 
+attempts="${MEDIA_TUNNEL_ATTEMPTS:-3}"
+retry_seconds="${MEDIA_TUNNEL_RETRY_SECONDS:-20}"
 public_url=""
-for _ in $(seq 1 60); do
-  public_url="$(grep -Eo 'https://[-a-zA-Z0-9]+\.trycloudflare\.com' "$tunnel_log" | grep -v '^https://api\.trycloudflare\.com$' | head -n 1 || true)"
-  if [ -n "$public_url" ]; then
+for attempt in $(seq 1 "$attempts"); do
+  if start_tunnel; then
     break
   fi
-  if ! kill -0 "$tunnel_pid" >/dev/null 2>&1; then
-    echo "cloudflared exited before a public URL was ready:" >&2
-    cat "$tunnel_log" >&2
-    exit 1
+  if [ "$attempt" -lt "$attempts" ]; then
+    wait_seconds=$((attempt * retry_seconds))
+    echo "Tunnel attempt $attempt of $attempts failed; trying again in ${wait_seconds}s." >&2
+    sleep "$wait_seconds"
   fi
-  sleep 1
 done
 
 if [ -z "$public_url" ]; then
-  echo "Timed out waiting for cloudflared to provide a public media URL." >&2
-  cat "$tunnel_log" >&2
+  if [ "${MEDIA_TUNNEL_FALLBACK:-}" = "resumable" ]; then
+    # Reels can still go out: they are uploaded straight to Instagram instead of
+    # being fetched from a public URL. (Carousels wait for the next run.)
+    echo "No public media URL this run; uploading reels directly to Instagram instead." >&2
+    export INSTAGRAM_UPLOAD_MODE=resumable
+    "$@"
+    exit $?
+  fi
   exit 1
 fi
 
 # Quick tunnels need a few seconds before DNS and routing work. Wait until the
 # URL actually answers so Meta's first fetch of the video does not fail.
 ready=""
-for _ in $(seq 1 45); do
+for _ in $(seq 1 "${MEDIA_TUNNEL_READY_TRIES:-45}"); do
   if curl -fsS -o /dev/null --max-time 5 "$public_url/"; then
     ready="yes"
     break

@@ -312,3 +312,210 @@ def test_trial_reels_wait_for_follower_threshold(monkeypatch, tmp_path: Path) ->
     publisher._followers = 450
     assert publisher.use_trial_reel("interview_prep") is True
     assert publisher.use_trial_reel("openings_job_alert") is False  # job alerts always go to followers too
+
+
+def _direct_settings(tmp_path: Path, **overrides) -> Settings:
+    values = dict(
+        dry_run=False,
+        instagram_access_token="token",
+        instagram_ig_user_id="123",
+        output_dir=tmp_path / "output",
+        assets_dir=tmp_path / "assets",
+        database_path=tmp_path / "db.sqlite",
+        media_staging_dir=tmp_path / "output" / "published" / "staged",
+        public_media_base_url="",
+        instagram_upload_mode="resumable",
+        turso_database_url="",
+        turso_auth_token="",
+    )
+    values.update(overrides)
+    settings = Settings(**values)
+    settings.ensure_directories()
+    return settings
+
+
+class UploadResponse(DummyResponse):
+    def __init__(self, payload: dict, status_code: int = 200) -> None:
+        super().__init__(payload)
+        self.status_code = status_code
+
+
+def test_reels_upload_directly_when_there_is_no_public_url(monkeypatch, tmp_path: Path) -> None:
+    settings = _direct_settings(tmp_path)
+    assert settings.publish_ready and settings.direct_upload
+    publisher = InstagramMetaPublisher(settings)
+    render_path = tmp_path / "sample.mp4"
+    render_path.write_bytes(b"0123456789")
+
+    calls, uploads = [], []
+
+    def fake_request(method: str, url: str, timeout: int, **kwargs):
+        calls.append((method, url, kwargs))
+        if url.endswith("/123/media"):
+            return DummyResponse({"id": "c1", "uri": "https://rupload.facebook.com/ig-api-upload/v24.0/c1"})
+        if url.endswith("/c1"):
+            return DummyResponse({"status_code": "FINISHED"})
+        if url.endswith("/123/media_publish"):
+            return DummyResponse({"id": "media_9"})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    def fake_post(url: str, headers: dict, data, timeout: int):
+        uploads.append((url, dict(headers), data.read()))
+        return UploadResponse({"success": True, "message": "Upload successful."})
+
+    monkeypatch.setattr(publisher.session, "request", fake_request)
+    monkeypatch.setattr(publisher.session, "post", fake_post)
+    result = publisher.publish_reel(render_path, "caption", "direct reel", thumb_offset_ms=1200)
+
+    assert result["instagram_media_id"] == "media_9"
+    assert result["upload"] == "resumable"
+    container = calls[0][2]["data"]
+    assert container["upload_type"] == "resumable" and container["media_type"] == "REELS"
+    assert "video_url" not in container and container["thumb_offset"] == "1200"
+    url, headers, body = uploads[0]
+    assert url == "https://rupload.facebook.com/ig-api-upload/v24.0/c1"
+    assert headers == {"Authorization": "OAuth token", "offset": "0", "file_size": "10"}
+    assert body == b"0123456789"
+
+
+def test_direct_upload_resumes_from_the_bytes_meta_already_has(monkeypatch, tmp_path: Path) -> None:
+    settings = _direct_settings(tmp_path)
+    publisher = InstagramMetaPublisher(settings)
+    render_path = tmp_path / "sample.mp4"
+    render_path.write_bytes(b"0123456789")
+    monkeypatch.setattr("app.publishing.instagram_meta.time.sleep", lambda _s: None)
+
+    def fake_request(method: str, url: str, timeout: int, **kwargs):
+        if url.endswith("/c1"):
+            return DummyResponse({"video_status": {"uploading_phase": {"status": "in_progress", "bytes_transferred": 4}}})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    sent = []
+
+    def flaky_post(url: str, headers: dict, data, timeout: int):
+        sent.append((headers["offset"], data.read()))
+        if len(sent) == 1:
+            import requests
+
+            raise requests.ConnectionError("connection reset")
+        return UploadResponse({"success": True})
+
+    monkeypatch.setattr(publisher.session, "request", fake_request)
+    monkeypatch.setattr(publisher.session, "post", flaky_post)
+    publisher.upload_video_bytes("c1", "https://rupload.facebook.com/ig-api-upload/v24.0/c1", render_path)
+    assert sent == [("0", b"0123456789"), ("4", b"456789")]
+
+
+def test_direct_upload_refusal_raises(monkeypatch, tmp_path: Path) -> None:
+    import pytest
+
+    from app.publishing.instagram_meta import MetaAPIError
+
+    settings = _direct_settings(tmp_path)
+    publisher = InstagramMetaPublisher(settings)
+    render_path = tmp_path / "sample.mp4"
+    render_path.write_bytes(b"0123456789")
+    refusal = {"debug_info": {"retriable": False, "type": "ProcessingFailedError", "message": "bad"}}
+    monkeypatch.setattr(publisher.session, "post", lambda *a, **k: UploadResponse(refusal, 400))
+    with pytest.raises(MetaAPIError, match="ProcessingFailedError"):
+        publisher.upload_video_bytes("c1", "https://rupload.facebook.com/ig-api-upload/v24.0/c1", render_path)
+
+
+def test_resumable_container_drops_rejected_optional_fields(monkeypatch, tmp_path: Path) -> None:
+    from app.publishing.instagram_meta import MetaAPIError
+
+    settings = _direct_settings(tmp_path, label_ai_generated=True)
+    publisher = InstagramMetaPublisher(settings)
+    bodies = []
+
+    def fake_request(method: str, url: str, timeout: int, **kwargs):
+        bodies.append(dict(kwargs["data"]))
+        if "is_ai_generated" in kwargs["data"]:
+            raise MetaAPIError("Meta API 400 on 123/media: OAuthException 100: Invalid parameter")
+        return {"id": "c2"}
+
+    monkeypatch.setattr(publisher, "_request", lambda method, path, **kw: fake_request(method, path, 0, **kw))
+    container_id, uri = publisher.create_resumable_container("caption", 900)
+    assert container_id == "c2"
+    assert uri == "https://rupload.facebook.com/ig-api-upload/v24.0/c2"
+    assert len(bodies) == 2 and "thumb_offset" not in bodies[1]
+
+
+def test_carousels_wait_for_a_public_url(monkeypatch, tmp_path: Path) -> None:
+    import pytest
+
+    settings = _direct_settings(tmp_path)
+    publisher = InstagramMetaPublisher(settings)
+
+    def no_calls(*args, **kwargs):
+        raise AssertionError("no API call expected")
+
+    monkeypatch.setattr(publisher.session, "request", no_calls)
+    with pytest.raises(RuntimeError, match="public media URL"):
+        publisher.publish_carousel([tmp_path / "a.jpg", tmp_path / "b.jpg"], "caption", "roundup")
+
+
+def test_url_mode_is_unchanged_without_a_tunnel(tmp_path: Path) -> None:
+    settings = _direct_settings(tmp_path, instagram_upload_mode="url")
+    assert not settings.direct_upload
+    assert not settings.publish_ready
+    tunnel = _direct_settings(tmp_path, public_media_base_url="https://x.trycloudflare.com")
+    assert tunnel.publish_ready and not tunnel.direct_upload  # a working tunnel always wins
+
+
+def test_errors_never_carry_the_access_token(monkeypatch, tmp_path: Path) -> None:
+    import pytest
+    import requests
+
+    settings = _direct_settings(tmp_path)
+    publisher = InstagramMetaPublisher(settings)
+
+    class ServerError:
+        status_code = 500
+        text = "oops"
+
+        def json(self):
+            return {"error": {"type": "OAuthException", "code": 2, "message": "Service temporarily unavailable"}}
+
+    once = getattr(InstagramMetaPublisher._request, "__wrapped__", InstagramMetaPublisher._request)  # skip retries
+    monkeypatch.setattr(publisher.session, "request", lambda *a, **k: ServerError())
+    with pytest.raises(requests.RequestException) as caught:
+        once(publisher, "GET", "c1", params={"access_token": "SECRET_TOKEN_123"})
+    assert "SECRET_TOKEN_123" not in str(caught.value) and "500" in str(caught.value)
+
+    def boom(method, url, **kwargs):
+        raise requests.ConnectionError(f"Max retries exceeded with url: {url}?access_token=SECRET_TOKEN_123")
+
+    monkeypatch.setattr(publisher.session, "request", boom)
+    with pytest.raises(requests.ConnectionError) as caught:
+        once(publisher, "GET", "c1", params={"access_token": "SECRET_TOKEN_123"})
+    assert "SECRET_TOKEN_123" not in str(caught.value)
+
+
+def test_complete_upload_is_not_resent(monkeypatch, tmp_path: Path) -> None:
+    import requests
+
+    settings = _direct_settings(tmp_path)
+    publisher = InstagramMetaPublisher(settings)
+    render_path = tmp_path / "sample.mp4"
+    render_path.write_bytes(b"0123456789")
+    monkeypatch.setattr("app.publishing.instagram_meta.time.sleep", lambda _s: None)
+    posts = []
+
+    def cut_off(url, headers, data, timeout):
+        posts.append(headers["offset"])
+        raise requests.ConnectionError("reply lost")
+
+    monkeypatch.setattr(publisher.session, "post", cut_off)
+    monkeypatch.setattr(publisher, "_uploaded_bytes", lambda container_id: 10)
+    publisher.upload_video_bytes("c1", "https://rupload.facebook.com/ig-api-upload/v24.0/c1", render_path)
+    assert posts == ["0"]  # Meta reports all 10 bytes, so nothing is sent again
+
+
+def test_resumable_container_leaves_out_trial_params(monkeypatch, tmp_path: Path) -> None:
+    settings = _direct_settings(tmp_path)
+    publisher = InstagramMetaPublisher(settings)
+    bodies = []
+    monkeypatch.setattr(publisher, "_request", lambda method, path, **kw: bodies.append(kw["data"]) or {"id": "c3"})
+    publisher.create_resumable_container("caption", 500)
+    assert "trial_params" not in bodies[0]

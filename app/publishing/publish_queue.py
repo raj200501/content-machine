@@ -9,9 +9,161 @@ from pathlib import Path
 
 from app.config import Settings
 from app.db import Database
+from app.publishing.addons import caption_for_addon, normalize_addon
+from app.publishing.feature_health import feature_enabled, record_result
+from app.publishing.ig_audio import forget_track, set_music_source
 from app.publishing.instagram_meta import InstagramMetaPublisher
-from app.utils import json_loads
+from app.utils import json_dumps, json_loads
 from app.publishing.post_history import script_hash, too_similar
+
+LOG = logging.getLogger(__name__)
+
+# After this many failed publishes a reel goes out without the newest extras (add-on,
+# Instagram music); after one, without the cover and the audio name. A requeue because
+# the rendered file is not on this runner is not a failed publish (``attempts`` counts it).
+FAILURES_WITHOUT_NEW_FEATURES = 2
+
+
+def _render_meta(job: dict) -> dict:
+    render_meta = json_loads(job.get("render_metadata_json"), default={}) or {}
+    nested = render_meta.get("metadata") if isinstance(render_meta.get("metadata"), dict) else {}
+    return {**render_meta, **nested}
+
+
+def _job_meta(job: dict) -> dict:
+    job_meta = json_loads(job.get("metadata_json"), default={})
+    return job_meta if isinstance(job_meta, dict) else {}
+
+
+def _failures(job_meta: dict) -> int:
+    try:
+        return max(0, int(job_meta.get("publish_failures") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def publish_failures(db: Database, script_id: int) -> int:
+    """Failed publishes so far for a script's publish job (0 when it has none)."""
+
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT metadata_json FROM publish_jobs WHERE script_id = ? ORDER BY id DESC LIMIT 1", (script_id,)
+        ).fetchone()
+    return _failures(_job_meta({"metadata_json": row[0]})) if row else 0
+
+
+def _failure_fields(job: dict) -> dict:
+    """publish_jobs fields that count one more failed publish. Never raises."""
+
+    try:
+        job_meta = _job_meta(job)
+        return {"metadata_json": json_dumps({**job_meta, "publish_failures": _failures(job_meta) + 1})}
+    except Exception as exc:
+        LOG.warning("Failed publish not counted for job %s (%s)", job.get("id"), type(exc).__name__)
+        return {}
+
+
+def _reel_extras(db: Database, settings: Settings, job: dict, render_meta: dict, now: datetime) -> tuple[dict, dict]:
+    """The optional extras for one reel: native add-on, Instagram track, cover, original-audio name.
+
+    Returns (keyword arguments for publish_reel, notes for the features record).
+    A reel whose publish already failed leaves out the extras least proven live:
+    the cover and audio name after one failure, everything new after two. A feature
+    paused after repeated misses (feature_health.py) is left out too.
+    """
+
+    failures = _failures(_job_meta(job))
+    script = db.script_by_id(int(job["script_id"])) or {}
+    script_meta = json_loads(script.get("metadata_json"), default={}) or {}
+    kwargs: dict = {}
+    notes: dict = {}
+
+    addon, reason = normalize_addon(script_meta.get("addon"))
+    if addon and not settings.caption_addons:
+        addon, reason = None, "caption add-ons are switched off"
+    elif addon and failures >= FAILURES_WITHOUT_NEW_FEATURES:
+        addon, reason = None, "retry without new features"
+    elif addon and not feature_enabled(db, addon["type"], now):
+        addon, reason = None, f"{addon['type']} paused after repeated misses"
+    if addon:
+        kwargs["addon"] = addon
+    if reason:
+        notes["addon_skipped"] = reason
+
+    plan = render_meta.get("music_plan") if isinstance(render_meta.get("music_plan"), dict) else {}
+    if plan:
+        notes["music_source"] = plan.get("source")
+    if plan.get("source") == "ig_audio" and plan.get("audio_id"):
+        if failures < FAILURES_WITHOUT_NEW_FEATURES:
+            # Music quiet under the voice (the voice stays at full volume); a reel with
+            # no voice is carried by the music.
+            voice_free = (render_meta.get("voice_mode") or script_meta.get("voice_mode")) == "none"
+            volume = 100 if voice_free else max(1, min(100, settings.ig_audio_volume))
+            kwargs["audio"] = {"audio_id": str(plan["audio_id"]), "audio_volume": volume, "video_volume": 100}
+        else:
+            # Voice and sound effects only. A reel rendered again after this many failures
+            # gets the generated bed instead (ig_audio.music_plan).
+            notes["audio_skipped"] = "retry without new features"
+    elif plan.get("source") != "ig_audio" and settings.original_audio_name.strip() and failures == 0:
+        if feature_enabled(db, "audio_name", now):
+            kwargs["audio_name"] = settings.original_audio_name.strip()
+        else:
+            notes["audio_name_skipped"] = "audio_name paused after repeated misses"
+
+    if render_meta.get("cover_path") and failures == 0:
+        if feature_enabled(db, "cover", now):
+            kwargs["cover_path"] = Path(str(render_meta["cover_path"]))  # used only with a public media URL
+        else:
+            notes["cover_skipped"] = "cover paused after repeated misses"
+    return kwargs, notes
+
+
+def _features_record(job: dict, result: dict, extras: dict, notes: dict) -> tuple[str, dict]:
+    """(the caption as posted, extra publish_jobs fields) after a publish. Never raises:
+    the post is already out, and an error here would send the job back to the queue."""
+
+    try:
+        features = result.get("features")
+        if not isinstance(features, dict):
+            return job["caption"], {}
+        features.update(notes)
+        if features.get("music_source") == "ig_audio" and (
+            not features.get("audio_id") or features.get("audio_verified") is False
+        ):
+            features["music_source"] = "none"  # rendered without the bed, and the track did not attach
+        caption = job["caption"]
+        if features.get("addon") and extras.get("addon"):
+            caption = caption_for_addon(job["caption"], extras["addon"])
+        return caption, {"metadata_json": json_dumps({**_job_meta(job), "features": features})}
+    except Exception as exc:
+        LOG.warning("Feature record skipped for job %s (%s)", job.get("id"), type(exc).__name__)
+        return job["caption"], {}
+
+
+def _record_health(db: Database, extras: dict, features: dict, now: datetime) -> None:
+    """Count verified hits and misses per feature (3 misses in a row pause one).
+
+    A feature Meta refused is a miss, and so is each of several new features left out
+    together after a refusal that named none of them ("suspected"): the one at fault
+    keeps missing while the others score hits on other reels. One left out with
+    everything else is unknown. Covers and audio names cannot be read back, so Meta
+    taking them counts as a hit. A track Meta refused or did not attach leaves today's list.
+    """
+
+    blamed = set(features.get("refused") or []) | set(features.get("suspected") or [])
+    checks = []
+    if extras.get("addon"):
+        checks.append((extras["addon"]["type"], "addon", features.get("addon_verified")))
+    if extras.get("audio"):
+        checks.append(("ig_audio", "audio", features.get("audio_verified")))
+    if extras.get("audio_name"):
+        checks.append(("audio_name", "audio_name", True if features.get("audio_name") else None))
+    if features.get("cover") or "cover" in (features.get("dropped") or []):
+        checks.append(("cover", "cover", True if features.get("cover") else None))
+    for health_name, name, verified in checks:
+        record_result(db, health_name, False if name in blamed else verified, now)
+    if extras.get("audio") and ("audio" in blamed or features.get("audio_verified") is False):
+        forget_track(db, extras["audio"]["audio_id"])
 
 
 def publish_due_jobs(
@@ -24,11 +176,23 @@ def publish_due_jobs(
 ) -> dict[str, int]:
     publisher = InstagramMetaPublisher(settings)
     run_now = now or datetime.now(settings.tzinfo)
-    due_jobs = db.due_publish_jobs(run_now.isoformat(), limit=limit, ignore_schedule=ignore_schedule)
+    # Without a public media URL (direct upload) carousels cannot go out: Meta fetches
+    # images from a URL. Leave them untouched for the next run and look a little
+    # further down the queue for a reel instead.
+    direct = settings.direct_upload and not settings.dry_run
+    due_jobs = db.due_publish_jobs(run_now.isoformat(), limit=limit + 5 if direct else limit, ignore_schedule=ignore_schedule)
     recent_posts = db.recent_published_posts(30)
     stats = {"published": 0, "blocked_duplicates": 0, "failed": 0, "missing_media": 0}
+    handled = 0
 
     for job in due_jobs:
+        if direct:
+            if handled >= limit:
+                break
+            if _render_meta(job).get("format") == "carousel":
+                stats["deferred"] = stats.get("deferred", 0) + 1
+                continue
+            handled += 1
         current_attempts = int(job.get("attempts", 0)) + 1
         if too_similar(job["full_script"], recent_posts):
             db.update_publish_job(
@@ -60,10 +224,10 @@ def publish_due_jobs(
                 stats["failed"] += 1
                 stats["missing_media"] += 1
                 continue
-            render_meta = json_loads(job.get("render_metadata_json"), default={}) or {}
-            nested = render_meta.get("metadata") if isinstance(render_meta.get("metadata"), dict) else {}
-            render_meta = {**render_meta, **nested}
-            thumb_offset = render_meta.get("thumb_offset_ms") or nested.get("thumb_offset_ms")
+            render_meta = _render_meta(job)
+            thumb_offset = render_meta.get("thumb_offset_ms")
+            extras: dict = {}
+            notes: dict = {}
             if render_meta.get("format") == "carousel":
                 result = publisher.publish_carousel(
                     [Path(path) for path in render_meta.get("slides", [])],
@@ -71,13 +235,21 @@ def publish_due_jobs(
                     f"{job['script_id']}-{job['hook']}",
                 )
             else:
+                # Optional extras (add-on, music, cover, audio name): any problem means none.
+                try:
+                    extras, notes = _reel_extras(db, settings, job, render_meta, run_now)
+                except Exception as exc:
+                    LOG.warning("Publishing extras skipped for job %s (%s)", job["id"], type(exc).__name__)
+                    extras, notes = {}, {"extras_error": type(exc).__name__}
                 result = publisher.publish_reel(
                     render_path,
                     job["caption"],
                     f"{job['script_id']}-{job['hook']}",
                     thumb_offset_ms=int(thumb_offset) if thumb_offset else None,
                     category=job.get("category"),
+                    **extras,
                 )
+            posted_caption, published_fields = _features_record(job, result, extras, notes)
             db.update_publish_job(
                 job["id"],
                 status="published",
@@ -85,26 +257,36 @@ def publish_due_jobs(
                 instagram_creation_id=result.get("creation_id"),
                 instagram_media_id=result.get("instagram_media_id"),
                 last_error="",
+                **published_fields,
             )
             digest = script_hash(job["full_script"])
             db.insert_published_post(
                 publish_job_id=job["id"],
                 script_id=job["script_id"],
                 instagram_media_id=result["instagram_media_id"],
-                caption=job["caption"],
+                caption=posted_caption,
                 hook=job["hook"],
                 script_hash=digest,
                 metadata=result,
             )
-            recent_posts.insert(0, {"caption": job["caption"], "hook": job["hook"]})
+            recent_posts.insert(0, {"caption": posted_caption, "hook": job["hook"]})
             stats["published"] += 1
+            if isinstance(result.get("features"), dict):
+                try:  # bookkeeping only; the post is out
+                    if result.get("mode") == "live":
+                        _record_health(db, extras, result["features"], run_now)
+                    set_music_source(db, job["script_id"], result["features"].get("music_source"))
+                except Exception as exc:
+                    LOG.warning("Feature health not recorded for job %s (%s)", job["id"], type(exc).__name__)
         except Exception as exc:
             # Meta error messages never include the access token (see MetaAPIError).
             logging.getLogger(__name__).warning(
                 "Publish failed for job %s (attempt %s): %s", job["id"], current_attempts, exc
             )
             status = "failed" if current_attempts >= 5 else "ready"
-            db.update_publish_job(job["id"], status=status, last_error=str(exc), attempts=current_attempts)
+            db.update_publish_job(
+                job["id"], status=status, last_error=str(exc), attempts=current_attempts, **_failure_fields(job)
+            )
             stats["failed"] += 1
             stats.setdefault("errors", []).append(str(exc)[:300])
 

@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 LABEL = "posting-broken"
+TOKEN_LABEL = "instagram-access-expiring"
 
 
 def gh(*args: str) -> str:
@@ -55,6 +56,38 @@ def advice(errors: list[str], crashed: bool) -> str:
     return "Publishing failed. It retries automatically; if this stays open for a day, check the run log below."
 
 
+def token_alert(stats: dict, run_url: str) -> None:
+    """Warn weeks before Meta's access for the token runs out; close the warning once renewed."""
+
+    token = stats.get("token")
+    if not isinstance(token, dict) or "warn" not in token:
+        return  # checked once a day; other runs leave the issue as it is
+    open_issues = json.loads(gh("issue", "list", "--label", TOKEN_LABEL, "--state", "open", "--json", "number") or "[]")
+    if token["warn"] and not open_issues:
+        gh("label", "create", TOKEN_LABEL, "--color", "fbca04", "--description", "Instagram access needs renewing", "--force")
+        dates = [token.get("deadline"), token.get("expires"), token.get("data_access_expires")]
+        when = min((d for d in dates if d and d != "never"), default="soon")
+        what = "The access token" if token.get("deadline_kind") == "token" else "Meta's data access for the token"
+        if token.get("valid") is False:
+            when, what = "now", "The access token"
+        body = "\n\n".join(
+            [
+                f"{what} used by the posting bot runs out **{'now' if when == 'now' else 'on ' + when}** "
+                f"({token.get('days_left', '?')} days left). After that, posting stops until it is renewed.",
+                "**What to do (3 minutes):** repeat step 4 of FINISH_REPO.md: in the Graph API Explorer, pick the app, "
+                "click Generate Access Token and approve the same permissions, run `python -m app.cli exchange-token`, "
+                "and paste the result into Settings > Secrets and variables > Actions > INSTAGRAM_ACCESS_TOKEN.",
+                f"Run log: {run_url}",
+                "This issue closes itself once the new access is detected.",
+            ]
+        )
+        gh("issue", "create", "--title", f"Renew Instagram access before {when}", "--label", TOKEN_LABEL, "--body", body)
+        print("Opened an access-expiring issue.")
+    elif not token["warn"]:
+        for issue in open_issues:
+            gh("issue", "close", str(issue["number"]), "--comment", f"Instagram access renewed. Run log: {run_url}")
+
+
 def main(status_file: str) -> None:
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     crashed = os.environ.get("TICK_OUTCOME", "success") != "success"
@@ -80,6 +113,7 @@ def main(status_file: str) -> None:
         for issue in open_issues:
             gh("issue", "close", str(issue["number"]), "--comment", f"Posting works again. Run log: {run_url}")
             print(f"Closed issue #{issue['number']}.")
+    token_alert(stats, run_url)
 
 
 if __name__ == "__main__":

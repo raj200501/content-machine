@@ -10,6 +10,7 @@ from app.config import Settings
 from app.db import Database
 from app.media.quality_check import validate_render
 from app.media.video_provider import render_with_fallback
+from app.media.voice import record_voice_arm  # Voice v2
 
 
 LOG = logging.getLogger(__name__)
@@ -43,7 +44,18 @@ def run_render_batch(
         render_job_id = db.create_render_job(script_row["id"], "pending")
         try:
             output_root = settings.rendered_dir / target_date.isoformat()
-            artifact = render_with_fallback(settings, script_row, output_root)
+            # --- Publishing v2: a reel that will get Instagram music is rendered without the bed ---
+            render_row, render_settings, music = script_row, settings, None
+            try:
+                from app.publishing.ig_audio import apply_music_plan
+
+                render_row, render_settings, music = apply_music_plan(settings, db, script_row)
+            except Exception as exc:  # the generated bed, exactly as before
+                LOG.warning("Music plan skipped for script %s (%s)", script_row["id"], type(exc).__name__)
+            artifact = render_with_fallback(render_settings, render_row, output_root)
+            if music:
+                artifact.metadata.update(music_plan=music, music_source=music["source"])
+            # --- end Publishing v2 ---
             report = validate_render(settings, script_row, artifact, recent_scripts)
             if not report.passed:
                 raise ValueError("; ".join(report.issues))
@@ -69,6 +81,8 @@ def run_render_batch(
             )
             db.mark_publish_job_ready(script_row["id"], render_job_id)
             db.update_script_status(script_row["id"], "rendered")
+            # Voice v2: experiments score the script's variant, so it keeps the voice that actually ran.
+            record_voice_arm(db, script_row["id"], artifact.metadata.get("variant"))
             if artifact.fallback_used:
                 stats["fallback_renders_used"] += 1
             if artifact.metadata.get("provider_error"):

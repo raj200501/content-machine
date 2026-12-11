@@ -189,6 +189,59 @@ CREATE TABLE IF NOT EXISTS daily_metrics (
     created_at TEXT NOT NULL,
     UNIQUE(metric_date, metric_name)
 );
+
+-- Learning v2 ---------------------------------------------------------------
+-- One row per insights fetch, never updated: retention history survives even
+-- when a later fetch lacks a metric. NULL means "not returned", never 0.
+CREATE TABLE IF NOT EXISTS insight_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id INTEGER,
+    instagram_media_id TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    age_hours REAL,
+    reach REAL,
+    views REAL,
+    saved REAL,
+    shares REAL,
+    likes REAL,
+    comments REAL,
+    avg_watch_ms REAL,
+    skip_rate REAL,
+    raw_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_insight_snapshots_media ON insight_snapshots(instagram_media_id, fetched_at);
+
+-- The account once a day: follower history and reach by follower / non-follower.
+CREATE TABLE IF NOT EXISTS account_daily (
+    date TEXT PRIMARY KEY,
+    followers_count INTEGER,
+    follows_count INTEGER,
+    media_count INTEGER,
+    reach REAL,
+    reach_follower REAL,
+    reach_non_follower REAL,
+    views REAL,
+    raw_json TEXT NOT NULL DEFAULT '{}',
+    fetched_at TEXT NOT NULL
+);
+-- end Learning v2 -----------------------------------------------------------
+-- comments package: comment engine state (app/publishing/comments.py). IDs, times, kind
+-- and status only. This DB is pushed to a public branch: never comment text or usernames.
+-- A first comment we seed is stored under comment_id 'seed:<media id>' with its id in reply_id.
+CREATE TABLE IF NOT EXISTS ig_comments (
+    comment_id TEXT PRIMARY KEY,
+    media_id TEXT NOT NULL,
+    post_id INTEGER,
+    created_at TEXT NOT NULL,
+    from_self INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    judged INTEGER NOT NULL DEFAULT 0,
+    reply_id TEXT,
+    replied_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ig_comments_media ON ig_comments(media_id);
+-- end comments package
 """
 
 
@@ -749,6 +802,7 @@ class Database:
             cursor = conn.execute(
                 """
                 SELECT p.instagram_media_id, p.script_id, p.published_at,
+                       json_extract(p.metadata_json, '$.format') AS format,
                        (SELECT t.category FROM scripts s JOIN content_topics t ON t.id = s.topic_id WHERE s.id = p.script_id) AS category
                 FROM published_posts p
                 WHERE datetime(p.published_at) >= datetime('now', ?)

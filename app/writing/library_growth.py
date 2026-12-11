@@ -1,31 +1,59 @@
-"""Weekly library growth: new resume redlines and interview chats, written by a free
-model, inspired by what is outperforming in the niche, checked twice before use.
+"""Weekly library growth: new items for the reel libraries, written by a free model,
+inspired by what is outperforming in the niche, checked twice before use.
 
 Off unless an API key is configured (LLM_API_KEY secret). The default endpoint is
 Google's Gemini API through its OpenAI-compatible URL, which has a free tier.
-Search hacks are never generated: they must be factually exact, so they stay
-hand-written.
+Search hacks (libraries.HACKS and the hacks_v2 content library) are never
+generated: they must be factually exact, so they stay hand-written.
+
+What grows, each at most once every `every_days` (a library is due when nothing
+was added to it since):
+- The tip libraries in libraries.py: resume redlines and interview chats, every
+  run they are due, first, exactly as before.
+- The content libraries in app/writing/content/ (CONTENT_KINDS: POV skits, hot
+  takes, resume spots, A/B/C answers, playbooks and code puzzles). Growth runs
+  inside the posting job's time budget, so one run grows at most
+  `content_kinds_per_run` of them, and only while enough of the budget is left:
+  the libraries with the fewest unused items go first (a library that was tried
+  in this window and kept nothing waits for the others), and one with plenty of
+  unused items skips its turn. Generated items get stable ids, "g-" plus a short
+  hash of the item, and content_library.items() serves them after the
+  hand-written ones.
 
 Checks, in order:
-1. Shape: exact fields, word counts, a metric in every rewritten bullet.
-2. Rules: no real company names, no stats or money claims, no promises.
-3. Not a repeat of any existing hook or item.
-4. A second model call grades each item; only 8/10 or better is kept.
+1. Shape and rules. Tips: check(), exact fields, word counts, a metric in every
+   rewritten bullet, no real company names, no stats or money claims, no
+   promises. Content: check_generated(), which is content_lint.lint_item (code
+   puzzles really run and must print the marked answer) plus stricter rules for
+   model-written text: no money, percentages or years, no search tricks, no
+   real companies, no legal, visa, tax or medical topics, no source the model
+   claims to have checked. Code puzzles also run again: the output must not
+   change between runs.
+2. Not a repeat of any existing id, hook or headline, hand-written or generated.
+3. A second model call grades each item; only 8/10 or better is kept. Near misses
+   get one rewrite with the editor's note and are checked and graded again.
 """
 
 from __future__ import annotations
 
+import builtins
+import hashlib
+import io
 import json
+import keyword
 import logging
 import random
 import re
 import time
+import tokenize
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import requests
 
 from app.config import Settings
 from app.db import Database
+from app.writing import content_library, content_lint
 from app.writing.libraries import CHATS, REDLINES
 
 LOG = logging.getLogger(__name__)
@@ -137,6 +165,14 @@ DEADLINE: list[float | None] = [None]
 # the rest of the run instead of waiting on them again.
 BENCHED: set[str] = set()
 GROWTH_BUDGET_SECONDS = 420
+# The content libraries growth adds to: every one but hacks_v2 (see content_library).
+CONTENT_KINDS = content_library.GENERATED_KINDS
+# One run grows at most this many content libraries, and starts one only with this much of
+# the budget left: drafting, grading and rewriting long items takes a few minutes.
+CONTENT_KINDS_PER_RUN = 2
+MIN_SECONDS_PER_KIND = 150
+# A content library with this many unused items has months of reels left: it skips its turn.
+ENOUGH_UNUSED = 150
 
 
 def _time_left() -> float:
@@ -174,7 +210,7 @@ def available_models(settings: Settings) -> list[str]:
         return _MODEL_CACHE[key]
     names: list[str] = []
     try:
-        response = requests.get(f"{GEMINI_HOST}/models", params={"key": key, "pageSize": 200}, timeout=30)
+        response = requests.get(f"{GEMINI_HOST}/models", params={"pageSize": 200}, headers={"x-goog-api-key": key}, timeout=30)
         if response.status_code < 400:
             for model in response.json().get("models", []):
                 name = str(model.get("name", "")).removeprefix("models/")
@@ -218,7 +254,7 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                 continue
             for attempt in range(2):
                 try:
-                    response = requests.post(host.format(model=model), params={"key": settings.llm_api_key}, json=body, timeout=_time_left())
+                    response = requests.post(host.format(model=model), headers={"x-goog-api-key": settings.llm_api_key}, json=body, timeout=_time_left())
                 except requests.RequestException as exc:
                     last_error = f"{model}: {type(exc).__name__}"
                     LOG.info("Model call %s on %s failed: %s", model, host_name, type(exc).__name__)
@@ -322,26 +358,46 @@ def _ensure_table(db: Database) -> None:
         )
 
 
-def generated_items(db: Database, kind: str) -> list[tuple[str, dict]]:
-    """[(key, item)] for active generated items, key like 'g12'."""
+def generated_items(db: Database, kind: str, *, include_inactive: bool = False) -> list[tuple[str, dict]]:
+    """[(key, item)] for active generated items, oldest first. The key is what the item's hook
+    id ends with: 'g12' (the row id) for tips, the item's own 'g-...' id for content libraries."""
 
     _ensure_table(db)
+    active = "" if include_inactive else " AND active = 1"
     with db.connect() as conn:
-        rows = conn.execute("SELECT id, payload_json FROM generated_items WHERE kind = ? AND active = 1 ORDER BY id", (kind,)).fetchall()
-    return [(f"g{row[0]}", json.loads(row[1])) for row in rows]
+        rows = conn.execute(f"SELECT id, payload_json FROM generated_items WHERE kind = ?{active} ORDER BY id", (kind,)).fetchall()
+    if kind not in CONTENT_KINDS:
+        return [(f"g{row[0]}", json.loads(row[1])) for row in rows]
+    found = []
+    for row in rows:
+        try:
+            item = json.loads(row[1])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(item, dict) and content_library.is_generated(item.get("id")):
+            found.append((item["id"], item))
+    return found
 
 
-def grow_libraries(db: Database, settings: Settings, per_kind: int = 6, every_days: int = 7) -> dict:
+def grow_libraries(
+    db: Database,
+    settings: Settings,
+    per_kind: int = 6,
+    every_days: int = 7,
+    content_kinds_per_run: int = CONTENT_KINDS_PER_RUN,
+) -> dict:
     DEADLINE[0] = time.monotonic() + GROWTH_BUDGET_SECONDS
     BENCHED.clear()
     try:
-        return _grow(db, settings, per_kind, every_days)
+        return _grow(db, settings, per_kind, every_days, content_kinds_per_run)
     finally:
         DEADLINE[0] = None
         BENCHED.clear()
 
 
-def _grow(db: Database, settings: Settings, per_kind: int, every_days: int) -> dict:
+def _grow(
+    db: Database, settings: Settings, per_kind: int, every_days: int, content_kinds_per_run: int = CONTENT_KINDS_PER_RUN
+) -> dict:
     stats = {"generated": 0, "kept": 0, "rejected": []}
     if not (settings.llm_api_key and settings.llm_base_url):
         stats["skipped"] = "no LLM_API_KEY configured"
@@ -351,13 +407,14 @@ def _grow(db: Database, settings: Settings, per_kind: int, every_days: int) -> d
     with db.connect() as conn:
         fresh = {row[0] for row in conn.execute("SELECT DISTINCT kind FROM generated_items WHERE created_at > ?", (cutoff,))}
     due = [kind for kind in ("redline", "chat") if kind not in fresh]
-    if not due:
+    due_content = [kind for kind in CONTENT_KINDS if kind not in fresh]
+    if not due and not due_content:
         stats["skipped"] = "grew recently"
         return stats
     try:
         from app.publishing.trends import top_outperformers
 
-        trending = [row["caption"].split("\n")[0][:140] for row in top_outperformers(db, limit=12, days=30)]
+        trending = _trend_topics(top_outperformers(db, limit=12, days=30))
     except Exception:
         trending = []
     rng = random.Random(datetime.now(timezone.utc).strftime("%Y-%W"))
@@ -405,6 +462,11 @@ def _grow(db: Database, settings: Settings, per_kind: int, every_days: int) -> d
                     (kind, json.dumps(item), grade, now),
                 )
         stats["kept"] += len(kept)
+    if due_content:
+        try:
+            _grow_content(db, settings, due_content, per_kind, every_days, content_kinds_per_run, trending, rng, stats)
+        except Exception as exc:  # the tips above are already saved; report and carry on
+            stats["rejected"].append(f"content libraries: {type(exc).__name__}: {str(exc)[:120]}")
     return stats
 
 
@@ -423,6 +485,18 @@ QUALITY_NOTES = {
 }
 
 
+def _trend_topics(rows: list[dict]) -> list[str]:
+    """Topic tags of the niche's outperforming posts, most common first. Only our own tags
+    go into a prompt: another account's caption never does."""
+
+    counts: dict[str, int] = {}
+    for row in rows:
+        for topic in str(row.get("topics") or "").split(","):
+            if topic.strip():
+                counts[topic.strip()] = counts.get(topic.strip(), 0) + 1
+    return [f"{topic} ({n} posts)" for topic, n in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+
+
 def _draft(settings: Settings, kind: str, examples: list[dict], trending: list[str], existing: list[str], count: int) -> list:
     prompt = "\n".join(
         [
@@ -433,7 +507,7 @@ def _draft(settings: Settings, kind: str, examples: list[dict], trending: list[s
             "",
             QUALITY_NOTES[kind],
             "",
-            "Posts that are getting unusual engagement in this niche right now (for topic ideas only):",
+            "Topics getting unusual engagement in this niche right now (for topic ideas only):",
             *[f"- {caption}" for caption in trending],
             "",
             "Hooks already used (do not repeat or reword):",
@@ -466,7 +540,7 @@ def _grade(settings: Settings, kind: str, examples: list[dict], candidates: list
     raw = _chat(
         settings,
         [
-            {"role": "system", "content": GRADER},
+            {"role": "system", "content": GRADER + GRADER_NOTES.get(kind, "")},
             {
                 "role": "user",
                 "content": "Calibration, already graded:\n"
@@ -503,3 +577,763 @@ def _revise(settings: Settings, kind: str, near: list[tuple[dict, str]]) -> list
     )
     revised = _json_block(_chat(settings, [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]))
     return revised if isinstance(revised, list) else []
+
+
+# ---------------------------------------------------------------- content libraries
+
+CONTENT_DRAFTS_EXTRA = 2  # drafts asked per run: per_kind + this (long items: fewer, better drafts)
+CONTENT_TOKENS = 6000
+AVOID_LINES = 120  # how many used hooks and headlines the draft prompt lists
+ATTEMPT_METRIC = "library_growth:"  # daily_metrics name prefix: items kept per content library per try
+# How close counts as a repeat: shared content words for text, shared token pairs for code
+# (names, numbers and strings blanked, so a copy with new names or values still counts).
+TEXT_REPEAT = 0.6
+CODE_REPEAT = 0.85
+
+CONTENT_SYSTEM = """You write short scripts for @careerstacked, a faceless Instagram Reels account for CS
+students and new grads: internships, new-grad jobs, resumes, interviews, OAs, LeetCode and rejections.
+The viewer is 19 to 23, scrolling fast, and swipes away from anything vague, preachy or cringe. Every
+item is one specific, true-to-life moment or move, written for the ear: short sentences, contractions.
+Rules:
+- Never name real companies, schools, products, apps or people. Phone screens are generic.
+- No statistics, pay figures, percentages, dates or years, and no facts that would need a source.
+- No search tricks or links. No legal, visa, tax or medical advice.
+- Punch at situations, never at people or groups. Nothing sexual, no slurs, nothing stronger than "dang".
+- Skits are clearly hypothetical. Opinions are framed as opinions.
+- No emoji, no hashtags, no markdown.
+- One engagement mechanic per item: a poll or a comment prompt that asks a real question.
+- One send line that names a specific person. Never ask for likes, follows, tags, a part 2, a DM,
+  a link, or "comment YES"."""
+
+_HOOK = (
+    "at most 8 words and 45 characters (about 1.5 seconds to say), with at least one tension device: a number "
+    'with a unit ("Ninety minutes"), a contrast ("X, not Y"), a challenge ("Guess", "Spot"), a negative command '
+    '("Never", "Stop", "Don\'t"), an identity call ("If you\'re a CS junior") or a surprising negation ("isn\'t")'
+)
+_OPENERS = 'Never start a hook or first frame with "Apply to", "Make your", "Tip:", "Here are", "When they ask" or a date.'
+_FRAME = '"first_frame_text": the words on frame 0, at most 40 characters, fitting 2 lines of 20 characters'
+_PAYOFF = '"payoff": {"title": at most 40 characters, "lines": 1-4 lines of at most 40 characters}, the takeaway card'
+_ENGAGEMENT = (
+    '"engagement": exactly one of {"type": "poll", "question": a real question of at most 60 characters ending in '
+    '"?", "options": 2-4 different answers of 1-25 characters} or {"type": "comment_prompt", "prompt": a question '
+    "of at most 80 characters that people can answer from their own experience}"
+)
+_SEND = (
+    '"send_line": starts "Send this to" and names one specific person by what they are going through, at most 14 '
+    'words and 70 characters ("Send this to the friend refreshing their inbox.")'
+)
+_MOOD = '"audio_mood": one of hype, upbeat, chill, tense, emotional, neutral'
+
+FORMAT_HELP.update(
+    {
+        "pov_memes": (
+            "POV skits voiced by a narrator and a cartoon mascot, 7-14 seconds. Fields: "
+            '"topic": one of oa, ghosting, rejection, leetcode, fomo, imposter, career_fair, recruiter_call, '
+            "group_project, first_week, return_offer, networking, linkedin, behavioral, cover_letter, gpa, "
+            f'layoffs_ai, offer_decision, relocation, other; {_FRAME}, starting with "POV:"; '
+            '"phone_ui": the generic phone screen that sets off the moment, {"type": "chat", "email", "notes" or '
+            '"notification", "title": at most 40 characters, "body": at most 60 characters}; "lines": 1-4 lines, '
+            'each {"speaker": "narrator", "mascot", "friend" or "recruiter", "text": the spoken line, "expression": '
+            'neutral, shocked, smug, crying, sweating, side_eye, happy or thinking, "screen": on-screen text of at '
+            f'most 40 characters, or ""}}; the first line is the spoken hook, {_HOOK}; the other lines have at most '
+            f"14 words; {_PAYOFF}; {_ENGAGEMENT}; {_SEND}; {_MOOD}. {_OPENERS}"
+        ),
+        "code_puzzles": (
+            '"What does this print?" Python puzzles, 10-16 seconds. The question and options are the poll, so there '
+            'is no "engagement" field. Fields: "language": "python"; "concept": one of aliasing, mutable_default, '
+            "float, integer_division, scope, closures, late_binding, truthiness, identity_vs_equality, "
+            "string_methods, slicing, sorting, dict_order, set_ops, generators, unpacking, short_circuit, "
+            'exceptions, bitwise, other; "code": at most 6 lines of at most 34 characters (\\n between lines), '
+            "Python 3.11 standard library only, no input, files, network, randomness or time, printing exactly one "
+            'short line; "question": the spoken question, at most 8 words ("What does this print?"); "options": '
+            "2-4 different candidate outputs of at most 25 characters, written exactly as Python prints them; "
+            '"answer_index": the index of the real output (it is checked by running the code); "explain": why, at '
+            f'most 90 characters and 14 words; "difficulty": easy, medium or hard; {_SEND}; {_MOOD}.'
+        ),
+        "hot_takes": (
+            f"Hot takes: one opinion in 2-4 spoken lines, 12-20 seconds. Fields: {_FRAME}; "
+            f'"lines": 2-4 lines, each {{"text", "role"}}; the first has role "hook" and is {_HOOK}; later lines '
+            'have role "context", "pre_reveal", "reveal" or "close" and at most 14 words each; '
+            f"{_PAYOFF}; {_ENGAGEMENT} (a poll works best, with positions people really hold); {_SEND}; "
+            f'"opinion": true; {_MOOD}. {_OPENERS}'
+        ),
+        "resume_spot": (
+            "\"Spot the line that's wasting space\": an example resume, 12-18 seconds. Fields: "
+            '"role_context": which resume, at most 40 characters, with the word "example" ("SWE intern resume '
+            '(example)"); "bullets": 3-4 different resume bullets of at most 60 characters: exactly one is weak, '
+            'the others strong and specific (numbers in bullets are example figures); "weak_index": the index of '
+            'the weak bullet; "why_weak": why it wastes space, at most 90 characters and 14 words; "rewrite": the '
+            "weak bullet rewritten with a concrete result and a number, at most 70 characters; "
+            '"engagement": {"type": "poll", "question": at most 60 characters ending in "?", "options": one per '
+            f'bullet, in order: "Line 1", "Line 2", ...}}; {_SEND}; {_MOOD}.'
+        ),
+        "answer_abc": (
+            '"Which answer gets the offer?": an interviewer asks, a candidate answers A, B and C, 14-22 seconds. '
+            "Fields: \"question\": the interviewer's question, at most 8 words and 45 characters; \"answers\": "
+            '{"A": ..., "B": ..., "C": ...}, three different first-person answers of at most 90 characters and 14 '
+            'words each, exactly one clearly best; "best": "A", "B" or "C"; "why": why the best one wins, at most '
+            '90 characters and 14 words; "traps": a 1-3 word label for each of the two other answers, e.g. '
+            '{"A": "arrogant", "B": "generic"}; "engagement": {"type": "poll", "question": at most 60 characters '
+            f'ending in "?", "options": ["A", "B", "C"]}}; {_SEND}; {_MOOD}.'
+        ),
+        "playbooks": (
+            "Playbooks: exactly what to do in one specific moment, 15-25 seconds. Fields: "
+            f'"situation": a short lowercase slug for the moment ("ghosted", "offer_deadline"); {_FRAME}; '
+            f'"hook": the spoken hook, {_HOOK}; "steps": 2-4 concrete steps of at most 40 characters; '
+            '"template": the exact message to send, at most 150 characters, with blanks like [name] and [role]; '
+            f"{_ENGAGEMENT}; {_SEND}; {_MOOD}. {_OPENERS}"
+        ),
+    }
+)
+
+QUALITY_NOTES.update(
+    {
+        "pov_memes": (
+            "What makes the examples good: one exact, painfully familiar moment (the OA timer starting, an unknown "
+            "number calling mid-lecture, a rejection email at 2 am, the first standup) instead of a general mood. "
+            "The phone screen shows the trigger, the mascot reacts the way a real student would, and the first "
+            "line lands the situation in under two seconds. The payoff card turns the joke into one move the viewer "
+            "can use today. Funny or painfully true beats wise: no lecturing, no 'stay positive'. Use different "
+            "moments and screens from the examples."
+        ),
+        "code_puzzles": (
+            "What makes the examples good: one Python behaviour students use every week (lists, dicts, strings, "
+            "slicing, sorting, scope, default arguments, generators, integer and float math, unpacking, "
+            "short-circuiting) that most people get wrong at first glance, and wrong options that are the mistakes "
+            "people really make. The code is tiny and readable on a phone. Never rely on CPython details (small-int "
+            "or string caching, id(), object addresses), randomness, time, input or files, and never print a set "
+            "of strings: its order changes from run to run. Vary the concepts."
+        ),
+        "hot_takes": (
+            "What makes the examples good: a clear position a CS student would argue about (LeetCode, GPA, side "
+            "projects, how many applications, networking, cover letters, return offers, prestige) backed by one "
+            "concrete reason from experience, and a payoff card that turns the take into a decision. It sounds "
+            "like an opinion ('My take'), never like a statistic or a fact about the job market. Contrarian but "
+            "fair: never rage bait, never mocking a group of people."
+        ),
+        "resume_spot": (
+            "What makes the examples good: the bullets read like one real resume for one specific role (SWE, ML, "
+            "data, frontend, backend, mobile, infra, research). The weak line is one students really write (vague, "
+            "a duty instead of a result, a buzzword, a tutorial project, a metric that means nothing) and the "
+            "strong lines show what good looks like. The rewrite keeps the same project and adds a concrete, "
+            "believable result with a number. Vary which line is weak."
+        ),
+        "answer_abc": (
+            "What makes the examples good: a question students really get (recruiter screen, behavioral, technical "
+            "round, offer call, career fair) and three answers that all sound like real students. The best one is "
+            "specific and short; the two traps are common mistakes (rambling, generic, arrogant, negative, "
+            "over-sharing, dodging), each labeled in 1-3 words. The why line gives a rule the viewer can reuse. "
+            "Vary which letter is best."
+        ),
+        "playbooks": (
+            "What makes the examples good: one specific moment with stakes (ghosted after a final round, an "
+            "exploding offer, an OA link about to expire, a recruiter asking for a number, a first-week mistake, a "
+            "manager who goes quiet), steps that are concrete actions with timing, and a message template the "
+            "viewer can copy as is, with [name]-style blanks. Everyday career etiquette only: nothing legal, visa, "
+            "tax or financial."
+        ),
+    }
+)
+
+# Calibration for the grader: a typical weak draft of each library, graded 4.
+WEAK_EXAMPLE.update(
+    {
+        "pov_memes": {
+            "topic": "other",
+            "first_frame_text": "POV: you're job hunting",
+            "phone_ui": {"type": "notes", "title": "To do", "body": "Apply to jobs"},
+            "lines": [
+                {"speaker": "narrator", "text": "Job hunting is so hard.", "expression": "sweating", "screen": ""},
+                {"speaker": "mascot", "text": "Stay positive and keep going!", "expression": "happy", "screen": ""},
+            ],
+            "payoff": {"title": "Remember:", "lines": ["Stay positive", "Keep applying"]},
+            "engagement": {"type": "comment_prompt", "prompt": "How is your job hunt going?"},
+            "send_line": "Send this to a friend who is job hunting.",
+            "audio_mood": "upbeat",
+        },
+        "code_puzzles": {
+            "language": "python",
+            "concept": "other",
+            "code": "x = 2 + 3\nprint(x)",
+            "question": "What does this print?",
+            "options": ["5", "6"],
+            "answer_index": 0,
+            "explain": "2 plus 3 is 5.",
+            "difficulty": "easy",
+            "send_line": "Send this to a friend who codes.",
+        },
+        "hot_takes": {
+            "first_frame_text": "Networking matters.",
+            "lines": [
+                {"text": "Networking really matters.", "role": "hook"},
+                {"text": "So you should network more.", "role": "reveal"},
+            ],
+            "payoff": {"title": "Network", "lines": ["Talk to people"]},
+            "engagement": {"type": "poll", "question": "Agree?", "options": ["Yes", "No"]},
+            "send_line": "Send this to a friend who needs a job.",
+            "opinion": True,
+        },
+        "resume_spot": {
+            "role_context": "Resume (example)",
+            "bullets": ["Worked on several projects", "Did coding tasks", "Helped the team with things"],
+            "weak_index": 0,
+            "why_weak": "It is vague.",
+            "rewrite": "Worked on 3 projects",
+            "engagement": {"type": "poll", "question": "Which line is weak?", "options": ["Line 1", "Line 2", "Line 3"]},
+            "send_line": "Send this to a friend with a resume.",
+        },
+        "answer_abc": {
+            "question": "What's your biggest weakness?",
+            "answers": {
+                "A": "I'm a perfectionist.",
+                "B": "I work too hard.",
+                "C": "I sometimes take on too much, but I'm learning to prioritize.",
+            },
+            "best": "C",
+            "why": "It shows self-awareness.",
+            "traps": {"A": "cliche", "B": "cliche"},
+            "engagement": {"type": "poll", "question": "Which is best?", "options": ["A", "B", "C"]},
+            "send_line": "Send this to a friend with an interview.",
+        },
+        "playbooks": {
+            "situation": "job_search",
+            "first_frame_text": "Job search tips",
+            "hook": "Job searching is tough.",
+            "steps": ["Stay positive", "Keep applying", "Network more"],
+            "template": "Hi, I am interested in the job. Please consider me.",
+            "engagement": {"type": "poll", "question": "Are you job searching?", "options": ["Yes", "No"]},
+            "send_line": "Send this to a friend who is job searching.",
+        },
+    }
+)
+
+_GRADE_CONTENT = (
+    "\nThese are short reel scripts. Grade each the way a 19-year-old CS student scrolling at 11 pm would: does "
+    "the first line stop you, does it ring true, would you send it to a friend? A made-up fact or statistic, a "
+    "legal, visa, tax or medical claim, a real company, or a joke at a group of people's expense is 3 or below."
+)
+# Added to GRADER for the content libraries (the tips keep the grader exactly as it was).
+GRADER_NOTES = {
+    "pov_memes": _GRADE_CONTENT + "\nA skit about a vague mood ('job hunting is hard') or a payoff card of "
+    "platitudes ('stay positive') is 5 or below: it must be one specific moment, funny or painfully true.",
+    "code_puzzles": _GRADE_CONTENT + "\nThe marked answer was checked by running the code. Grade the trick: would "
+    "many students get it wrong and argue about it? Trivial arithmetic, or trivia about a rarely used function, "
+    "is 5 or below. Wrong options must be the mistakes people really make.",
+    "hot_takes": _GRADE_CONTENT + "\nA take nobody would disagree with is 5 or below. Rage bait, or an opinion "
+    "dressed up as a fact about the market, is 3 or below.",
+    "resume_spot": _GRADE_CONTENT + "\nThe weak line must be one students really write and the others clearly "
+    "stronger; a rewrite with an unbelievable number is 5 or below.",
+    "answer_abc": _GRADE_CONTENT + "\nAll three answers must sound like real students; a best answer that only "
+    "wins because the other two are cartoons is 6 or below.",
+    "playbooks": _GRADE_CONTENT + "\nSteps must be concrete actions a student can take today and the template "
+    "sendable as is; generic advice ('stay professional', 'be patient') is 5 or below.",
+}
+
+# Rules for model-written content on top of content_lint. A model can't vouch for a source,
+# so nothing that would need one, and nothing that dates in a year of posting.
+_PAY = re.compile(r"[$£€]\s?\d|\b\d[\d,.]*\s*(?:/\s?(?:hr|hour|yr|year)\b|(?:an|a|per)\s+(?:hour|year)\b)", re.I)
+_PERCENT = re.compile(r"%|\bpercent(?:age)?s?\b", re.I)
+_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
+_SEARCH_TRICK = re.compile(r"\b(?:site|intitle|allintitle|inurl|allinurl|intext|filetype|before|after|related):\S", re.I)
+_MARKDOWN = re.compile(r"\*\*|`|\]\(|^#{1,6}\s", re.M)
+_PROMISED = re.compile(
+    r"\bguarantee\w*|\byou(?:'ll| will) (?:get|land) (?:hired|the job|the offer|an? (?:job|offer|interview))\b|"
+    r"\b(?:studies|research) (?:show|shows|prove|proves)\b",
+    re.I,
+)
+_SENSITIVE = re.compile(
+    r"(?i:\b(?:visas?|h-?1bs?|green cards?|immigration|sponsorship|lawyers?|attorneys?|lawsuits?|sue|legal advice|"
+    r"tax(?:es)?|irs|therap(?:y|ist|ists)|medications?|diagnos\w*|depression)\b)|\b(?:OPT|CPT)\b"
+)
+_ANY_COMPANY = re.compile(r"\b(?:google|meta|amazon|apple|microsoft|netflix|openai|nvidia|stripe|facebook|tesla)\b", re.I)
+# Where a rule doesn't apply: a puzzle's code, outputs and explanation are about code ("%" is
+# modulo, "**" is a power), resume bullets hold example figures, and so may a candidate's answer.
+_CODE_FIELDS = {"code_puzzles": frozenset({"code", "options", "explain"})}
+_FIGURES_OK = {"resume_spot": frozenset({"bullets", "rewrite"})}
+_PERCENT_OK = {"resume_spot": frozenset({"bullets", "rewrite"}), "answer_abc": frozenset({"answers"})}
+
+
+def _texts(value: object, path: str = ""):
+    """Every text value in an item, with its path ("lines[1].text")."""
+
+    if isinstance(value, str):
+        yield path, value
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            yield from _texts(child, f"{path}.{key}" if path else str(key))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _texts(child, f"{path}[{index}]")
+
+
+def _rule_errors(kind: str, item: dict) -> list[str]:
+    errors = []
+    if not content_library.is_generated(item.get("id")):
+        errors.append(f"id: generated ids start with {content_lint.GENERATED_PREFIX!r}")
+    for key in ("source", "verification", "retired"):
+        if key in item:
+            errors.append(f"{key}: generated items have no {key} (a model can't vouch for one)")
+    for path, text in _texts(item):
+        name = re.match(r"[^.\[]*", path).group()
+        if name == "id":
+            continue
+        rules = [(_SEARCH_TRICK, "search tricks are checked by hand (hacks_v2 only)")]
+        if kind not in content_lint.NO_COMPANY_KINDS:  # content_lint already checks the others
+            rules.append((content_lint.COMPANY, "names a real company"))
+        if name not in _CODE_FIELDS.get(kind, ()):
+            rules += [
+                (_ANY_COMPANY, "names a real company"),
+                (_SENSITIVE, "legal, visa, tax and medical topics stay hand-written"),
+                (_PROMISED, "promises an outcome or cites studies"),
+                (_YEAR, "names a year; keep it evergreen"),
+                (_MARKDOWN, "markdown"),
+            ]
+            if name not in _FIGURES_OK.get(kind, ()):
+                rules.append((_PAY, "a pay or money figure (only example resume bullets have one)"))
+            if name not in _PERCENT_OK.get(kind, ()):
+                rules.append((_PERCENT, "a percentage reads as a statistic"))
+        for pattern, problem in rules:
+            found = pattern.search(text)
+            if found:
+                errors.append(f"{path}: {problem} ({found.group()!r})")
+    return list(dict.fromkeys(errors))
+
+
+def check_generated(kind: str, item: object) -> list[str]:
+    """Why a generated content item can't be used ([] when it can): content_lint's checks (a code
+    puzzle runs and must print the marked answer), then the extra rules for model-written text."""
+
+    if kind not in CONTENT_KINDS:
+        raise ValueError(f"{kind!r} is never generated" if kind in content_lint.KINDS else f"unknown library {kind!r}")
+    errors = content_lint.lint_item(kind, item)
+    if isinstance(item, dict):
+        errors += _rule_errors(kind, item)
+    return errors
+
+
+def generated_id(kind: str, item: dict) -> str:
+    """A stable id for a generated item: "g-" and the start of a hash of its library and content."""
+
+    body = json.dumps({key: value for key, value in item.items() if key != "id"}, sort_keys=True, ensure_ascii=False)
+    return content_lint.GENERATED_PREFIX + hashlib.sha256(f"{kind}\n{body}".encode("utf-8")).hexdigest()[:10]
+
+
+def _tidy(value, *, code: bool = False):
+    """Trim what a model adds by accident: runs of spaces, stray newlines (code keeps its lines)."""
+
+    if isinstance(value, str):
+        if code:
+            return "\n".join(line.rstrip() for line in value.replace("\r\n", "\n").split("\n")).strip("\n")
+        return re.sub(r"\s+", " ", value).strip()
+    if isinstance(value, list):
+        return [_tidy(child) for child in value]
+    if isinstance(value, dict):
+        return {str(key): _tidy(child) for key, child in value.items()}
+    return value
+
+
+def _clean_draft(kind: str, draft: dict) -> dict:
+    """The library's fields from a draft, tidied, under a fresh id. Anything else the model added
+    (an id, a source, "retired") is dropped."""
+
+    item = {
+        key: _tidy(draft[key], code=kind == "code_puzzles" and key == "code")
+        for key in content_lint.FIELDS[kind]
+        if key != "id" and key in draft
+    }
+    if "audio_mood" in draft:
+        item["audio_mood"] = _tidy(draft["audio_mood"])
+    return {"id": generated_id(kind, item), **item}
+
+
+def _shown(item: dict) -> dict:
+    """An item as the model sees it: no id, and no source or verification to imitate."""
+
+    return {key: value for key, value in item.items() if key not in ("id", "source", "verification", "retired")}
+
+
+def _headline(kind: str, item: dict) -> str:
+    text = item.get(content_lint.HEADLINE[kind])
+    return re.sub(r"\s*\n\s*", " | ", text)[:100] if isinstance(text, str) else ""
+
+
+_STOPWORDS = frozenset(
+    "a an the of to in on at for and or but is are was were be been it its it's this that these those your you "
+    "you're my i i'm me we our they their with from as by so just pov".split()
+)
+_BUILTINS = frozenset(dir(builtins))
+
+
+def _code_tokens(code: str) -> list[str]:
+    """Code as tokens, with names, numbers and strings blanked (keywords, builtins and attribute
+    names stay), so the same trick with other names or values reads the same."""
+
+    tokens: list[str] = []
+    previous = ""
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(code).readline):
+            if not token.string.strip() or token.type == tokenize.COMMENT:
+                continue
+            text = token.string
+            if token.type == tokenize.NAME and not keyword.iskeyword(text) and text not in _BUILTINS and previous != ".":
+                text = "v"
+            elif token.type == tokenize.NUMBER:
+                text = "n"
+            elif token.type == tokenize.STRING:
+                text = "s"
+            tokens.append(text)
+            previous = token.string
+    except (tokenize.TokenError, SyntaxError):
+        tokens = re.findall(r"\w+|[^\w\s]", code)
+    return tokens
+
+
+def _shape(kind: str, text: str) -> frozenset:
+    if kind == "code_puzzles":
+        tokens = _code_tokens(text)
+        return frozenset(zip(tokens, tokens[1:])) or frozenset(tokens)
+    words = re.findall(r"[a-z0-9']+", content_lint._plain(text).lower())
+    return frozenset(word for word in words if word not in _STOPWORDS)
+
+
+def _signatures(kind: str, item: dict) -> list[str]:
+    """The texts that make an item what it is: hook and first frame, the question, the weak bullet
+    and its rewrite, or the code. A new item may not come close to any existing one."""
+
+    lines = item.get("lines")
+    first = lines[0].get("text") if isinstance(lines, list) and lines and isinstance(lines[0], dict) else None
+    if kind in ("pov_memes", "hot_takes"):
+        found = [item.get("first_frame_text"), first]
+    elif kind == "playbooks":
+        found = [item.get("first_frame_text"), item.get("hook")]
+    elif kind == "answer_abc":
+        found = [item.get("question")]
+    elif kind == "resume_spot":
+        bullets, weak = item.get("bullets"), item.get("weak_index")
+        valid = isinstance(bullets, list) and type(weak) is int and 0 <= weak < len(bullets)
+        found = [bullets[weak] if valid else None, item.get("rewrite")]
+    else:
+        found = [item.get("code")]
+    return [text for text in found if isinstance(text, str) and text.strip()]
+
+
+@dataclass
+class _Taken:
+    """What a new item may not repeat: ids, headlines (normalized as the linter compares them) and
+    the shapes of hook-like texts; plus the texts the draft prompt lists, newest first."""
+
+    ids: set[str] = field(default_factory=set)
+    headlines: set[str] = field(default_factory=set)
+    shapes: list[frozenset] = field(default_factory=list)
+    avoid: list[str] = field(default_factory=list)
+
+    def add(self, kind: str, item: dict) -> None:
+        self.ids.add(str(item.get("id")))
+        headline = item.get(content_lint.HEADLINE[kind])
+        if isinstance(headline, str):
+            self.headlines.add(content_lint._normalize(headline))
+        texts = _signatures(kind, item)
+        self.shapes.extend(shape for shape in (_shape(kind, text) for text in texts) if shape)
+        if texts:
+            self.avoid.append(re.sub(r"\s*\n\s*", " | ", texts[0]))
+
+    def including(self, kind: str, items: list[dict]) -> "_Taken":
+        taken = _Taken(set(self.ids), set(self.headlines), list(self.shapes), list(self.avoid))
+        for item in items:
+            taken.add(kind, item)
+        return taken
+
+    def repeats(self, kind: str, item: dict) -> bool:
+        if str(item.get("id")) in self.ids:
+            return True
+        headline = item.get(content_lint.HEADLINE[kind])
+        if isinstance(headline, str) and content_lint._normalize(headline) in self.headlines:
+            return True
+        threshold = CODE_REPEAT if kind == "code_puzzles" else TEXT_REPEAT
+        for text in _signatures(kind, item):
+            new = _shape(kind, text)
+            if new and any(len(new & old) / len(new | old) >= threshold for old in self.shapes):
+                return True
+        return False
+
+
+def _taken(db: Database, kind: str) -> _Taken:
+    """Every id and hook of a library: generated (active or not, newest first) and hand-written
+    (live, retired or failing lint)."""
+
+    taken = _Taken()
+    for _key, item in reversed(generated_items(db, kind, include_inactive=True)):
+        taken.add(kind, item)
+    for item in content_library.all_handwritten(kind):
+        taken.add(kind, item)
+    return taken
+
+
+def _unstable(item: dict, runs: int = 4) -> str | None:
+    """Run a puzzle a few more times: the output must never change (a set of strings prints in a
+    different order from run to run, so one lucky match proves nothing)."""
+
+    expected = item["options"][item["answer_index"]].strip()
+    for _ in range(runs):
+        output, problem = content_lint.run_puzzle(item["code"])
+        if problem or output.strip() != expected:
+            return "code: the output changes from run to run"
+    return None
+
+
+def _problem(kind: str, item: dict, taken: _Taken) -> str | None:
+    errors = check_generated(kind, item)
+    if errors:
+        return "; ".join(errors[:3])
+    if taken.repeats(kind, item):
+        return "repeat of an existing item"
+    return _unstable(item) if kind == "code_puzzles" else None
+
+
+def _vet(kind: str, drafts: list, taken: _Taken, stats: dict) -> list[dict]:
+    """Drafts that pass every check and repeat nothing, each other included."""
+
+    seen = taken.including(kind, [])
+    candidates: list[dict] = []
+    for draft in drafts:
+        if not isinstance(draft, dict):
+            continue
+        item = _clean_draft(kind, draft)
+        stats["generated"] += 1
+        reason = _problem(kind, item, seen)
+        if reason:
+            stats["rejected"].append(f"{kind}: {reason} | {json.dumps(item)[:220]}")
+            continue
+        seen.add(kind, item)
+        candidates.append(item)
+    return candidates
+
+
+def _json_items(text: str) -> list:
+    """The objects in a JSON array reply, unwrapping {"items": [...]}. If the reply was cut off,
+    every complete object before the cut is kept."""
+
+    parsed = _json_block(text)
+    if isinstance(parsed, dict):
+        parsed = next((value for value in parsed.values() if isinstance(value, list)), [parsed])
+    if isinstance(parsed, list):
+        return parsed
+    start = re.search(r"\[\s*\{", text or "")
+    if not start:
+        return []
+    decoder, index, found = json.JSONDecoder(), start.start() + 1, []
+    while True:
+        while index < len(text) and text[index] in " \t\r\n,":
+            index += 1
+        try:
+            value, index = decoder.raw_decode(text, index)
+        except json.JSONDecodeError:
+            return found
+        found.append(value)
+
+
+def _one_per_line(values: list) -> str:
+    """A JSON array with one compact object per line: shorter than indented JSON, same shape as the reply."""
+
+    return "[\n" + ",\n".join(json.dumps(value, ensure_ascii=False) for value in values) + "\n]"
+
+
+def _draft_content(
+    settings: Settings, kind: str, examples: list[dict], trending: list[str], avoid: list[str], count: int
+) -> list:
+    prompt = "\n".join(
+        [
+            f"Write {count} NEW items. {FORMAT_HELP[kind]}",
+            "",
+            "Examples of the quality bar (do not reuse their moments or wording):",
+            _one_per_line(examples),
+            "",
+            QUALITY_NOTES[kind],
+            "",
+            "Topics getting unusual engagement in this niche right now (for topic ideas only):",
+            *[f"- {caption}" for caption in trending],
+            "",
+            "Already used (do not repeat or reword):",
+            *[f"- {text}" for text in avoid[:AVOID_LINES]],
+            "",
+            'Reply with a JSON array of objects only: no markdown, no "id" field.',
+        ]
+    )
+    messages = [{"role": "system", "content": CONTENT_SYSTEM}, {"role": "user", "content": prompt}]
+    return _json_items(_chat(settings, messages, max_tokens=CONTENT_TOKENS))
+
+
+def _revise_content(settings: Settings, kind: str, near: list[tuple[dict, str]]) -> list:
+    prompt = "\n".join(
+        [
+            f"Rewrite each item, applying its editor note. Keep the same fields and limits. {FORMAT_HELP[kind]}",
+            QUALITY_NOTES[kind],
+            "",
+            _one_per_line([{"item": _shown(item), "editor_note": fix} for item, fix in near]),
+            "",
+            'Reply with a JSON array of the rewritten items only, same order: no markdown, no "id" field.',
+        ]
+    )
+    messages = [{"role": "system", "content": CONTENT_SYSTEM}, {"role": "user", "content": prompt}]
+    revised = _json_items(_chat(settings, messages, max_tokens=CONTENT_TOKENS))
+    # A reply that echoes the {"item": ..., "editor_note": ...} wrapper still counts.
+    return [entry["item"] if isinstance(entry, dict) and isinstance(entry.get("item"), dict) else entry for entry in revised]
+
+
+def grow_kind(
+    db: Database,
+    settings: Settings,
+    kind: str,
+    *,
+    per_kind: int = 6,
+    trending: list[str] | None = None,
+    rng: random.Random | None = None,
+    stats: dict | None = None,
+) -> int:
+    """Grow one content library: draft, check, grade, keep the best (8/10 or better). Returns how
+    many items were kept. hacks_v2 raises ValueError: search tricks are never generated."""
+
+    if kind not in CONTENT_KINDS:
+        raise ValueError(f"{kind!r} is never generated" if kind in content_lint.KINDS else f"unknown library {kind!r}")
+    stats = stats if stats is not None else {"generated": 0, "kept": 0, "rejected": []}
+    rng = rng or random.Random(datetime.now(timezone.utc).strftime("%Y-%W") + kind)
+    pool = content_library.load(kind)
+    if len(pool) < 2:
+        stats["rejected"].append(f"{kind}: needs at least 2 hand-written items to learn from")
+        return 0
+    _ensure_table(db)
+    examples = [_shown(item) for item in rng.sample(pool, min(6, len(pool)))]
+    taken = _taken(db, kind)
+    try:
+        drafts = _draft_content(settings, kind, examples, list(trending or []), taken.avoid, per_kind + CONTENT_DRAFTS_EXTRA)
+    except Exception as exc:
+        stats["rejected"].append(f"{kind}: call failed {str(exc)[:120]}")
+        return 0
+    candidates = _vet(kind, drafts, taken, stats)
+    if not candidates:
+        return 0
+    try:
+        graded = _grade(settings, kind, examples, [_shown(item) for item in candidates])
+    except Exception as exc:
+        stats["rejected"].append(f"{kind}: grading failed {str(exc)[:120]}")
+        return 0
+    stats.setdefault("grades", {})[kind] = [grade for grade, _fix in graded]
+    stats.setdefault("notes", []).extend(
+        f"{kind} {grade:.0f}: {_headline(kind, item)} | fix: {fix}" for item, (grade, fix) in zip(candidates, graded)
+    )
+    kept = [(item, grade) for item, (grade, _fix) in zip(candidates, graded) if grade >= 8]
+    # One rewrite pass for the near misses, using the editor's own notes.
+    near = [(item, fix) for item, (grade, fix) in zip(candidates, graded) if 6 <= grade < 8 and fix]
+    if near:
+        try:
+            revised = _vet(kind, _revise_content(settings, kind, near), taken.including(kind, [i for i, _g in kept]), stats)
+            if revised:
+                regraded = _grade(settings, kind, examples, [_shown(item) for item in revised])
+                stats["grades"][kind + "_revised"] = [grade for grade, _fix in regraded]
+                kept += [(item, grade) for item, (grade, _fix) in zip(revised, regraded) if grade >= 8]
+        except Exception as exc:
+            stats["rejected"].append(f"{kind}: revise failed {str(exc)[:120]}")
+    kept = sorted(kept, key=lambda pair: -pair[1])[:per_kind]
+    now = datetime.now(timezone.utc).isoformat()
+    with db.connect() as conn:
+        for item, grade in kept:
+            conn.execute(
+                "INSERT INTO generated_items(kind, payload_json, score, created_at) VALUES (?, ?, ?, ?)",
+                (kind, json.dumps(item), grade, now),
+            )
+    stats["kept"] += len(kept)
+    LOG.info("Library growth %s: %d drafts passed the checks, %d kept.", kind, len(candidates), len(kept))
+    return len(kept)
+
+
+def _seconds_left() -> float:
+    return float("inf") if DEADLINE[0] is None else DEADLINE[0] - time.monotonic()
+
+
+def _used_keys(db: Database) -> dict[str, set[str]]:
+    """format -> item keys that any script has used (hook ids fmt:<format>:<key>)."""
+
+    used: dict[str, set[str]] = {}
+    try:
+        with db.connect() as conn:
+            rows = conn.execute("SELECT metadata_json FROM scripts WHERE metadata_json LIKE ?", ("%fmt:%",)).fetchall()
+    except Exception as exc:
+        LOG.info("Could not read used hooks (%s); counting every item as unused.", type(exc).__name__)
+        return used
+    for row in rows:
+        try:
+            hook = json.loads(row[0]).get("hook_id")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        parts = hook.split(":") if isinstance(hook, str) else []
+        if len(parts) == 3 and parts[0] == "fmt":
+            used.setdefault(parts[1], set()).add(parts[2])
+    return used
+
+
+def unused_counts(db: Database, kinds: tuple[str, ...] | list[str] = CONTENT_KINDS) -> dict[str, int]:
+    """Content library -> live items (hand-written and generated) that no script has used yet."""
+
+    used = _used_keys(db)
+    counts = {}
+    for kind in kinds:
+        posted = used.get(content_library.FORMATS[kind], set())
+        counts[kind] = sum(1 for item in content_library.items(kind, db) if item["id"] not in posted)
+    return counts
+
+
+def _recent_attempts(db: Database, every_days: int) -> set[str]:
+    """Content libraries growth tried within every_days (a due one among them kept nothing)."""
+
+    since = (datetime.now(timezone.utc) - timedelta(days=every_days)).date().isoformat()
+    try:
+        with db.connect() as conn:
+            rows = conn.execute(
+                "SELECT metric_name FROM daily_metrics WHERE metric_name LIKE ? AND metric_date >= ?",
+                (ATTEMPT_METRIC + "%", since),
+            ).fetchall()
+    except Exception:
+        return set()
+    return {str(row[0])[len(ATTEMPT_METRIC):] for row in rows}
+
+
+def _record_attempt(db: Database, kind: str, kept: int) -> None:
+    try:
+        today = datetime.now(timezone.utc).date().isoformat()
+        db.set_metric(today, ATTEMPT_METRIC + kind, float(kept), "generated items kept")
+    except Exception as exc:  # bookkeeping only
+        LOG.info("Could not record the %s growth attempt (%s).", kind, type(exc).__name__)
+
+
+def _grow_content(
+    db: Database,
+    settings: Settings,
+    due: list[str],
+    per_kind: int,
+    every_days: int,
+    limit: int,
+    trending: list[str],
+    rng: random.Random,
+    stats: dict,
+) -> None:
+    """Grow up to `limit` due content libraries, fewest unused items first, while the budget lasts."""
+
+    unused = unused_counts(db, due)
+    tried = _recent_attempts(db, every_days)
+    order = sorted(due, key=lambda kind: (kind in tried, unused[kind], CONTENT_KINDS.index(kind)))
+    stocked = [kind for kind in order if unused[kind] >= ENOUGH_UNUSED]
+    rotation = {"unused": unused, "grew": [], "waiting": [], "stocked": stocked}
+    stats["rotation"] = rotation
+    for kind in order:
+        if kind in stocked:
+            continue
+        if len(rotation["grew"]) >= limit or _seconds_left() < MIN_SECONDS_PER_KIND:
+            rotation["waiting"].append(kind)  # still due: a later run picks it up
+            continue
+        rotation["grew"].append(kind)
+        try:
+            kept = grow_kind(db, settings, kind, per_kind=per_kind, trending=trending, rng=rng, stats=stats)
+        except Exception as exc:  # one library's failure never stops the next
+            stats["rejected"].append(f"{kind}: failed {type(exc).__name__}: {str(exc)[:120]}")
+            kept = 0
+        _record_attempt(db, kind, kept)

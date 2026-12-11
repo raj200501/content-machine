@@ -321,7 +321,7 @@ def grow_preview() -> None:
     import tempfile
 
     from app.db import Database
-    from app.writing.library_growth import generated_items, grow_libraries
+    from app.writing.library_growth import CONTENT_KINDS, generated_items, grow_libraries
 
     logging.basicConfig(level=logging.INFO)
     with tempfile.TemporaryDirectory() as tmp:
@@ -332,9 +332,10 @@ def grow_preview() -> None:
         for reason in stats.get("rejected", [])[:20]:
             print(f"  rejected: {reason}")
         print(f"grades: {stats.get('grades')}")
+        print(f"content rotation: {stats.get('rotation')}")
         for note in stats.get("notes", []):
             print(f"  note: {note[:400]}")
-        for kind in ("redline", "chat"):
+        for kind in ("redline", "chat", *CONTENT_KINDS):
             for key, item in generated_items(scratch, kind):
                 print(f"({kind} {key}) " + json.dumps(item)[:600])
 
@@ -349,7 +350,36 @@ def trends() -> None:
     console.print(collect_trends(db, settings))
     console.print(trend_format_weights(db))
     for row in top_outperformers(db, limit=10):
-        console.print(f"@{row['username']} {row['ratio']:.1f}x [{row['topics']}] {(row['caption'] or '')[:100]!r}")
+        console.print(f"@{row['username']} {row['ratio']:.1f}x [{row['topics']}]")
+
+
+# Learning v2 -------------------------------------------------------------------
+@app.command("learning")
+def learning() -> None:
+    """Show what the learning loop concludes from the state DB (read-only, no network)."""
+    db, _settings = _ctx()
+    db.init_db()
+    from app.insight.performance import load_reels, score_groups
+    from app.planning.experiments import summary
+    from app.publishing.insights import category_weights, format_weights, generated_share
+    from app.publishing.trends import trend_format_weights
+
+    reels = load_reels(db)
+    console.print(f"{len(reels)} reels with insights, {sum(reel.hold is not None for reel in reels)} with a skip rate")
+    own, trend = format_weights(db), trend_format_weights(db)
+    table = Table(title="Formats: shared score (0 = account average)")
+    for column in ("Format", "Reels", "With retention", "Median reach", "Score", "±", "Own", "Niche", "Planner"):
+        table.add_column(column)
+    groups = score_groups(reels, lambda reel: reel.format or None)
+    for fmt, group in sorted(groups.items(), key=lambda item: item[1].score, reverse=True):
+        mine, niche = own.get(fmt, 1.0), trend.get(fmt, 1.0)
+        table.add_row(fmt, str(group.n), str(group.n_retention), f"{group.median_reach:.0f}", f"{group.score:+.3f}",
+                      f"{group.uncertainty:.3f}", f"{mine:.2f}", f"{niche:.2f}", f"{mine * niche:.2f}")
+    console.print(table)
+    console.print({"category_weights": category_weights(db), "generated_share": generated_share(db)})
+    for line in summary(db):
+        console.print(f"- {line}")
+# end Learning v2 ---------------------------------------------------------------
 
 
 @app.command("weekly-report")
@@ -418,6 +448,67 @@ def smoke_test() -> None:
             "rendered": rendered,
             "published": published,
             "sample_publish_slot": slots[0].isoformat(),
+        }
+    )
+
+
+# Voice v2 -------------------------------------------------------------------
+
+
+@app.command("fetch-whisper")
+def fetch_whisper() -> None:
+    """Download the speech aligner model (faster-whisper) into WHISPER_MODEL_DIR."""
+
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    from app.media.align import fetch_model
+
+    try:
+        fetch_model(settings)
+    except Exception as exc:
+        console.print(f"Speech aligner model unavailable ({type(exc).__name__}); reels will be voiced with Kokoro.")
+        raise typer.Exit(code=1)
+    console.print(f"Speech aligner model ready: {settings.whisper_model}")
+
+
+@app.command("voice-check")
+def voice_check(
+    out: Path = typer.Option(Path("voice-check"), help="Folder for the MP4"),
+    voice: str = typer.Option("", help="Gemini voice (default GEMINI_TTS_VOICE)"),
+) -> None:
+    """Render ONE dry-run studio reel with Gemini TTS and print what ran. Never publishes."""
+
+    import random
+    import shutil
+    import time
+
+    from app.media.studio import render_studio
+    from app.writing.formats import chat
+
+    settings = get_settings().model_copy(update={"tts_engine": "gemini", "dry_run": True, "capture_postings": False})
+    configure_logging(settings.log_level)
+    script = chat(0, random.Random(7))
+    row = {
+        "id": 0,
+        "full_script": "\n".join(script.lines),
+        "metadata_json": json.dumps(
+            {"format": script.format, "scenes": script.scenes, "variant": {"voice": f"gemini:{voice or settings.gemini_tts_voice}"}}
+        ),
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    artifact = render_studio(settings, row, out / "work")
+    elapsed = time.monotonic() - started
+    shutil.copy(artifact.video_path, out / "voice-check.mp4")
+    meta = artifact.metadata
+    console.print(
+        {
+            "engine": meta.get("tts_engine"),
+            "voice_mode": meta.get("voice_mode"),
+            "duration_seconds": round(artifact.duration_seconds, 2),
+            "render_seconds": round(elapsed, 1),
+            "lines": len(script.lines),
+            **(meta.get("voice_stats") or {}),
         }
     )
 

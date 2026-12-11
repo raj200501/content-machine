@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     max_source_items_per_ingest: int = 20
     meta_graph_api_version: str = "v24.0"
     public_media_base_url: str = ""
+    # "url": Instagram fetches each reel from PUBLIC_MEDIA_BASE_URL (the tunnel).
+    # "resumable": reels are uploaded straight to Instagram (no public URL needed);
+    # the tunnel script switches to it when no tunnel could be opened.
+    instagram_upload_mode: str = "url"
     user_agent: str = "content-machine/0.1 (+https://example.com/content-machine)"
     r2_account_id: str = ""
     r2_access_key_id: str = ""
@@ -82,13 +86,32 @@ class Settings(BaseSettings):
     kokoro_speed: float = 1.0
     voice_pause_after_hook: float = 0.32
     voice_pause_between_lines: float = 0.2
+    # Voice v2: with TTS_ENGINE=auto, Gemini TTS (free tier, uses LLM_API_KEY) voices
+    # the whole script in one take and a local speech aligner (faster-whisper, model
+    # fetched by `python -m app.cli fetch-whisper`) times every caption word. Any
+    # failure falls back to Kokoro. TTS_ENGINE=kokoro keeps the old voice only.
+    gemini_tts_enabled: bool = True
+    gemini_tts_models: str = "gemini-3.8-flash-tts,gemini-3.8-flash-lite-tts,gemini-2.5-flash-preview-tts"
+    gemini_tts_voice: str = "Laomedeia"
+    gemini_tts_style: str = (
+        "Read this as a fast, upbeat tech creator talking straight to one friend on Instagram: "
+        "punchy, confident, a little playful, natural rhythm, never an announcer. "
+        "Leave a short beat between lines."
+    )
+    whisper_model: str = "base.en"
+    whisper_model_dir: Path = Path("models/whisper")
+    voice_target_wpm: float = 185.0
+    voice_polish: bool = True  # highpass/compressor/presence/de-esser on the voice before the mix
+    # End Voice v2
     # Soft generated music bed under the voice (no licensed audio needed).
     music_bed: bool = True
     music_bed_volume_db: float = -24.0
     render_fps: int = 30
     tip_style: str = "notes"  # notes (typing on a phone) | motion (big kinetic text)
     sound_effects: bool = True
-    capture_postings: bool = True  # screen-capture real job postings (needs Playwright + Chromium)
+    # Screen-capture real job postings (needs Playwright + Chromium). Off: the house rules allow no
+    # screenshots of real company pages, so posting cards are drawn from structured data.
+    capture_postings: bool = False
     sfx_volume_db: float = -10.0
     # Scheduled runs: GitHub cron fires late or not at all, so the app decides
     # what to post. At most one post per run, spaced out, never overnight, and
@@ -114,6 +137,36 @@ class Settings(BaseSettings):
     default_cta: str = "Follow for daily internship and new-grad reels."
     brand_handle: str = ""
     burn_subtitles: bool = False
+
+    # --- Publishing v2 (app/publishing/addons.py, ig_audio.py) ---
+    # Native poll or comment prompt when a script carries an "addon"; the caption opens with its question.
+    caption_addons: bool = True
+    # Instagram music from the Audio API: off | experiment (half the reels, by script id) | always.
+    ig_audio_mode: str = "experiment"
+    # Music level under the voice (Meta's audio_volume, 1-100); the voice keeps video_volume 100.
+    ig_audio_volume: int = 15
+    # Name of the reel's own sound when no Instagram track is attached (Meta's audio_name).
+    original_audio_name: str = "careerstacked • CS career tips"
+    # --- end Publishing v2 ---
+    # --- comments package: comment engine (app/publishing/comments.py) ---
+    # Master switch: reply to comments on the last week's posts and seed first comments.
+    # Off until the safe defaults in GROWTH_PLAN.md item #3 are built (template pools of at
+    # least 40 lines per intent, a 7-day no-repeat check); set COMMENT_REPLIES=true after that.
+    comment_replies: bool = False
+    # Questions and disagreement get a model-written reply (needs LLM_API_KEY); else templates.
+    # Off: a stranger's comment text should never reach a model (GROWTH_PLAN.md item #3).
+    comment_llm_replies: bool = False
+    comment_reply_max_per_run: int = 8
+    comment_reply_max_per_day: int = 40
+    # Post a script's "first_comment" once on its new reel.
+    seed_first_comment: bool = True
+    # Hide sure spam (links, follow-for-follow, scams); other promotion is only skipped.
+    comment_hide_spam: bool = False
+    # Private-reply DMs: also need instagram_manage_messages on the token and message access
+    # allowed on the account. Nothing sends a DM for a keyword comment yet, so no reel, caption
+    # or first comment may promise one; seeded first comments that do are blocked.
+    dm_funnel_enabled: bool = False
+    # --- end comments package ---
 
     @field_validator("instagram_access_token", "instagram_ig_user_id", "instagram_app_id", "instagram_app_secret")
     @classmethod
@@ -168,8 +221,14 @@ class Settings(BaseSettings):
     def publish_ready(self) -> bool:
         return bool(
             self.instagram_access_token
-            and self.public_media_base_url
+            and (self.public_media_base_url or self.direct_upload)
         )
+
+    @property
+    def direct_upload(self) -> bool:
+        """Reels go straight to Instagram because there is no public media URL."""
+
+        return not self.public_media_base_url and self.instagram_upload_mode.strip().lower() == "resumable"
 
     @property
     def turso_replica_path(self) -> Path:
