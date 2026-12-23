@@ -186,6 +186,14 @@ def _time_left() -> float:
 # so the list below is a fallback; normally the live list decides.
 FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.0-flash"]
 _MODEL_CACHE: dict[str, list[str]] = {}
+# Thinking counts against maxOutputTokens (Google's thinking guide). At the default level a Gemini
+# 3.x Flash model thought about 7,860 tokens on a draft prompt and was cut off at the old 8,192
+# limit with a third of one item written (finish=MAX_TOKENS, Dec 23). So: a high limit, capped at
+# what the model allows, and low thinking on the models that take a thinking level (3.x and later).
+MIN_OUTPUT_TOKENS = 32768
+THINKING_LEVEL = "low"
+_MODEL_INFO: dict[str, dict] = {}  # model -> {"output": outputTokenLimit, "thinking": bool}, from the model list
+_NO_THINKING_LEVEL: set[str] = set()  # models that refused a thinking level (HTTP 400): asked without one
 GEMINI_HOST = "https://generativelanguage.googleapis.com/v1beta"
 SKIP_MODEL_WORDS = ("image", "tts", "audio", "live", "embedding", "vision", "robotics", "computer-use", "native", "learnlm", "gemma", "aqa")
 
@@ -217,12 +225,33 @@ def available_models(settings: Settings) -> list[str]:
                 methods = model.get("supportedGenerationMethods") or []
                 if "generateContent" in methods and "flash" in name and not any(word in name for word in SKIP_MODEL_WORDS):
                     names.append(name)
+                    info = {"thinking": model.get("thinking")}
+                    try:
+                        info["output"] = int(model.get("outputTokenLimit") or 0)
+                    except (TypeError, ValueError):
+                        info["output"] = 0
+                    _MODEL_INFO[name] = info
         LOG.info("Model list -> HTTP %s, %d usable flash models", response.status_code, len(names))
     except requests.RequestException as exc:
         LOG.info("Model list failed: %s", type(exc).__name__)
     names = sorted(set(names), key=_model_rank)[:6] or list(FALLBACK_MODELS)
     _MODEL_CACHE[key] = names
     return names
+
+
+def _generation_config(model: str, max_tokens: int) -> dict:
+    """Room for thinking and the whole reply, within the model's own output limit; low thinking
+    where the model takes a thinking level (Gemini 3 and later; earlier models reject one)."""
+
+    info = _MODEL_INFO.get(model, {})
+    tokens = max(max_tokens, MIN_OUTPUT_TOKENS)
+    if info.get("output"):
+        tokens = min(tokens, info["output"])
+    config: dict = {"temperature": 0.8, "maxOutputTokens": tokens}
+    version = re.search(r"gemini-(\d+)", model)
+    if version and int(version.group(1)) >= 3 and info.get("thinking") is not False and model not in _NO_THINKING_LEVEL:
+        config["thinkingConfig"] = {"thinkingLevel": THINKING_LEVEL}
+    return config
 
 
 def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -> str:
@@ -234,9 +263,8 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
         for m in messages
         if m["role"] != "system"
     ]
-    # Newer Gemini models "think" first and that counts against the output limit,
-    # so leave plenty of room.
-    body = {"contents": contents, "generationConfig": {"temperature": 0.8, "maxOutputTokens": max(max_tokens, 8192)}}
+    # Newer Gemini models "think" first and that counts against the output limit: see _generation_config.
+    body: dict = {"contents": contents}
     if system:
         body["systemInstruction"] = {"parts": [{"text": system}]}
     live = available_models(settings)
@@ -253,6 +281,7 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
             if model in BENCHED:
                 continue
             for attempt in range(2):
+                body["generationConfig"] = _generation_config(model, max_tokens)
                 try:
                     response = requests.post(host.format(model=model), headers={"x-goog-api-key": settings.llm_api_key}, json=body, timeout=_time_left())
                 except requests.RequestException as exc:
@@ -263,6 +292,10 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                     response = None
                     break
                 LOG.info("Model call %s on %s -> HTTP %s", model, host_name, response.status_code)
+                if (response.status_code == 400 and attempt == 0 and "thinkingConfig" in body["generationConfig"]
+                        and "thinking" in response.text.lower()):
+                    _NO_THINKING_LEVEL.add(model)  # this model takes no thinking level: ask again without one
+                    continue
                 if response.status_code in (429, 500, 502, 503, 504) and attempt == 0:
                     _time_left()
                     time.sleep(8)  # overloaded or rate-limited: one patient retry

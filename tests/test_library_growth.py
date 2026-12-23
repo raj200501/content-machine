@@ -974,3 +974,94 @@ def test_the_preview_reports_zeros_without_a_key_and_survives_a_failing_library(
     assert result.exit_code == 0, result.output
     assert "pov_memes: failed OSError: disk full" in result.output and "kept=1" in result.output
     assert growth.DEADLINE[0] is None and not growth.BENCHED
+
+
+# ---------------------------------------------------------------- thinking and the output limit
+
+
+class FakeGoogle:
+    """The Gemini API: a model list, and generateContent replies queued per model."""
+
+    def __init__(self, models, replies):
+        self.models, self.replies, self.bodies = models, replies, []
+
+    def get(self, url, **kwargs):
+        return FakeResponse(200, {"models": self.models})
+
+    def post(self, url, json=None, **kwargs):
+        model = url.split("/models/")[1].split(":")[0]
+        self.bodies.append((model, copy.deepcopy(json)))
+        status, payload = self.replies[model].pop(0)
+        return FakeResponse(status, payload)
+
+
+class FakeResponse:
+    def __init__(self, status, payload):
+        self.status_code, self._payload = status, payload
+        self.text = payload if isinstance(payload, str) else json.dumps(payload)
+
+    def json(self):
+        return self._payload
+
+
+def _reply(text, finish="STOP"):
+    return 200, {"candidates": [{"content": {"parts": [{"text": "thinking...", "thought": True}, {"text": text}]},
+                                 "finishReason": finish}],
+                 "usageMetadata": {"promptTokenCount": 10, "thoughtsTokenCount": 5, "candidatesTokenCount": 3}}
+
+
+def _google(monkeypatch, models, replies):
+    fake = FakeGoogle(models, replies)
+    monkeypatch.setattr(growth.requests, "get", fake.get)
+    monkeypatch.setattr(growth.requests, "post", fake.post)
+    monkeypatch.setattr(growth, "_MODEL_CACHE", {})
+    monkeypatch.setattr(growth, "_MODEL_INFO", {})
+    monkeypatch.setattr(growth, "_NO_THINKING_LEVEL", set())
+    monkeypatch.setattr(growth, "BENCHED", set())
+    return fake
+
+
+def _model(name, output=65536, thinking=True):
+    return {"name": f"models/{name}", "supportedGenerationMethods": ["generateContent"],
+            "outputTokenLimit": output, "thinking": thinking}
+
+
+GOOGLE = Settings(llm_api_key="AIza-test", llm_base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                  llm_model="gemini-3.8-flash")
+
+
+def test_a_thinking_model_gets_room_to_finish_and_low_thinking(monkeypatch):
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-2.5-flash", thinking=None)],
+                   {"gemini-3.8-flash": [_reply("[]")]})
+    assert growth._chat(GOOGLE, [{"role": "user", "content": "hi"}], max_tokens=6000) == "[]"
+    model, body = fake.bodies[0]
+    assert model == "gemini-3.8-flash"
+    assert body["generationConfig"] == {"temperature": 0.8, "maxOutputTokens": growth.MIN_OUTPUT_TOKENS,
+                                        "thinkingConfig": {"thinkingLevel": "low"}}
+
+
+def test_an_older_model_gets_no_thinking_level_and_the_limit_stays_within_the_model(monkeypatch):
+    fake = _google(monkeypatch, [_model("gemini-2.5-flash", output=8192, thinking=None)],
+                   {"gemini-2.5-flash": [_reply("[]")]})
+    growth._chat(Settings(llm_api_key="AIza-test", llm_base_url="x", llm_model="gemini-2.5-flash"),
+                 [{"role": "user", "content": "hi"}], max_tokens=6000)
+    assert fake.bodies[0][1]["generationConfig"] == {"temperature": 0.8, "maxOutputTokens": 8192}
+
+
+def test_a_model_that_refuses_the_thinking_level_is_asked_again_without_it(monkeypatch):
+    refusal = (400, {"error": {"code": 400, "message": "Thinking level is not supported for this model.",
+                               "status": "INVALID_ARGUMENT"}})
+    fake = _google(monkeypatch, [_model("gemini-3.7-flash")], {"gemini-3.7-flash": [refusal, _reply("[1]"), _reply("[2]")]})
+    settings = Settings(llm_api_key="AIza-test", llm_base_url="x", llm_model="gemini-3.7-flash")
+    assert growth._chat(settings, [{"role": "user", "content": "hi"}]) == "[1]"
+    assert [("thinkingConfig" in body["generationConfig"]) for _model_name, body in fake.bodies] == [True, False]
+    assert growth._chat(settings, [{"role": "user", "content": "again"}]) == "[2]"  # remembered for the run
+    assert "thinkingConfig" not in fake.bodies[-1][1]["generationConfig"]
+
+
+def test_a_reply_cut_off_at_the_limit_is_logged(monkeypatch, caplog):
+    _google(monkeypatch, [_model("gemini-3.6-flash")], {"gemini-3.6-flash": [_reply('[{"a": 1}, {"b"', "MAX_TOKENS")]})
+    with caplog.at_level("INFO", logger=growth.LOG.name):
+        growth._chat(Settings(llm_api_key="AIza-test", llm_base_url="x", llm_model="gemini-3.6-flash"),
+                     [{"role": "user", "content": "hi"}])
+    assert "Model reply gemini-3.6-flash: finish=MAX_TOKENS, tokens: prompt 10, thinking 5, answer 3" in caplog.text
