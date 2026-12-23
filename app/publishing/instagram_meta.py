@@ -13,6 +13,7 @@ from urllib.parse import quote
 import requests
 
 from app.config import Settings
+from app.deadline import Deadline
 from app.publishing.addons import addon_params, caption_for_addon
 from app.retry_utils import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 from app.utils import ensure_directory, slugify
@@ -72,6 +73,9 @@ TRANSIENT_PAUSE_SECONDS = 3
 # without the new features; that wait is shorter, to stay well inside the run's limit.
 RETRY_READY_SECONDS = 300
 CHECK_TIMEOUT_SECONDS = 4  # each post-publish check; they never hold a post up for long
+# Container polling stops this long before the run's time limit (app/deadline.py), leaving
+# room to publish what is ready and to save the run's state before the job is killed.
+POLL_DEADLINE_MARGIN_SECONDS = 30
 AUDIO_LIST_TIMEOUT_SECONDS = 10
 MAX_COVER_BYTES = 8 * 1024 * 1024
 
@@ -147,8 +151,10 @@ def _safe_request_error(exc: requests.RequestException, path: str) -> requests.R
 class InstagramMetaPublisher:
     """Publish reels through the official Content Publishing API."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, deadline: Deadline | None = None) -> None:
         self.settings = settings
+        # The run's time limit (app/deadline.py): container polling stops before it.
+        self.deadline = deadline
         self.session = requests.Session()
         self._publish_credentials: tuple[str, str] | None = None
         self._followers: int | None = None
@@ -600,9 +606,19 @@ class InstagramMetaPublisher:
         return accounts
 
     def poll_until_ready(self, creation_id: str, timeout_seconds: int = 600, interval_seconds: int = 10) -> dict:
+        """Wait for Meta to finish a container. With a run deadline (self.deadline), polling
+        stops POLL_DEADLINE_MARGIN_SECONDS before it, after at least one check."""
+
         token, _ = self.publish_credentials()
+        limited = False
+        if self.deadline is not None and self.deadline.limited:
+            room = self.deadline.left() - POLL_DEADLINE_MARGIN_SECONDS
+            if room < timeout_seconds:
+                timeout_seconds, limited = max(room, 0.0), True
         deadline = time.time() + timeout_seconds
-        while time.time() < deadline:
+        checked = False
+        while not checked or time.time() < deadline:
+            checked = True
             data = self._request(
                 "GET",
                 creation_id,
@@ -616,7 +632,15 @@ class InstagramMetaPublisher:
                 return data
             if status_code in {"ERROR", "EXPIRED"}:
                 raise ContainerFailed(f"Meta container failed: {data}")
-            time.sleep(interval_seconds)
+            pause = min(interval_seconds, deadline - time.time()) if limited else interval_seconds
+            if pause <= 0:
+                break
+            time.sleep(pause)
+        if limited:
+            LOG.warning("Stopped polling container %s: the run's time limit is near", creation_id)
+            raise TimeoutError(
+                f"Stopped waiting for Meta media container {creation_id}: the run's time limit is near"
+            )
         raise TimeoutError(f"Timed out waiting for Meta media container {creation_id}")
 
     def publish_container_response(self, creation_id: str) -> dict:

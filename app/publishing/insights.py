@@ -21,6 +21,7 @@ from datetime import datetime, time, timezone
 
 from app.config import Settings
 from app.db import Database
+from app.deadline import Deadline
 from app.insight.performance import library_source, load_reels, mark_learning_start, multipliers, score_groups
 from app.publishing.instagram_meta import InstagramMetaPublisher, MetaAPIError
 from app.utils import json_dumps, json_loads
@@ -312,38 +313,67 @@ MORNING, EVENING = time(7, 30), time(19, 30)
 EVENING_BUDGET_SECONDS = 240
 
 
-def collect_after_post(db: Database, settings: Settings, current: datetime, ran_insights: bool = False) -> dict[str, dict]:
-    out: dict[str, dict] = {}
+# With a run deadline (app/deadline.py), an after-post step starts only while this much
+# of the run's time is left, and the evening budget is cut to what is left less this.
+AFTER_POST_MARGIN_SECONDS = 60
+MIN_STEP_SECONDS = 30
+
+
+def collect_after_post(
+    db: Database, settings: Settings, current: datetime, ran_insights: bool = False, deadline: Deadline | None = None
+) -> dict[str, dict]:
+    """The account's daily numbers, the evening insights run and a small backfill.
+
+    A step the run's ``deadline`` leaves no time for is skipped (its daily marker is not
+    set, so a later run does it) and named under "deadline_skipped".
+    """
+
+    out: dict = {}
     local = current.timetz().replace(tzinfo=None)
     if not settings.publish_ready or settings.dry_run or local < MORNING:
         return out
     day = current.date().isoformat()
     done = {row["metric_name"] for row in db.metrics_for_day(day)}
     mark_learning_start(db, current.date())
+    skipped: list[str] = []
     if "account_collected" not in done:
-        try:
-            from app.publishing.account_insights import collect_account_daily
-
-            out["account"] = collect_account_daily(db, settings, current)
-        except Exception as exc:  # optional; never blocks posting
-            out["account"] = {"error": type(exc).__name__}
-        db.set_metric(day, "account_collected", float(out["account"].get("saved", 0)))
-    if local >= EVENING and "insights_collected_pm" not in done:
-        began = clock.monotonic()
-        if ran_insights:  # this run's morning collection only just happened
-            out["insights_pm"] = {"same_run": 1}
+        if deadline is not None and deadline.passed(AFTER_POST_MARGIN_SECONDS):
+            skipped.append("account")
         else:
             try:
-                out["insights_pm"] = collect_insights(db, settings, budget_seconds=EVENING_BUDGET_SECONDS)
-            except Exception as exc:  # insights must never block posting
-                out["insights_pm"] = {"error": type(exc).__name__}
-        db.set_metric(day, "insights_collected_pm", float(out["insights_pm"].get("updated", 0)))
-        left = EVENING_BUDGET_SECONDS - (clock.monotonic() - began)
-        if left > 30 and not set(out["insights_pm"]) & {"error", "rate_limited", "timed_out", "no_access"}:
-            try:
-                out["insights_backfill"] = backfill_insights(db, settings, budget_seconds=left)
-            except Exception as exc:  # optional
-                out["insights_backfill"] = {"error": type(exc).__name__}
+                from app.publishing.account_insights import collect_account_daily
+
+                out["account"] = collect_account_daily(db, settings, current)
+            except Exception as exc:  # optional; never blocks posting
+                out["account"] = {"error": type(exc).__name__}
+            db.set_metric(day, "account_collected", float(out["account"].get("saved", 0)))
+    if local >= EVENING and "insights_collected_pm" not in done:
+        began = clock.monotonic()
+        budget = EVENING_BUDGET_SECONDS
+        if deadline is not None:
+            budget = deadline.budget(EVENING_BUDGET_SECONDS, AFTER_POST_MARGIN_SECONDS)
+        if not ran_insights and budget < MIN_STEP_SECONDS:
+            skipped.append("insights_pm")
+        else:
+            if ran_insights:  # this run's morning collection only just happened
+                out["insights_pm"] = {"same_run": 1}
+            else:
+                try:
+                    out["insights_pm"] = collect_insights(db, settings, budget_seconds=budget)
+                except Exception as exc:  # insights must never block posting
+                    out["insights_pm"] = {"error": type(exc).__name__}
+            db.set_metric(day, "insights_collected_pm", float(out["insights_pm"].get("updated", 0)))
+            left = budget - (clock.monotonic() - began)
+            healthy = not set(out["insights_pm"]) & {"error", "rate_limited", "timed_out", "no_access"}
+            if left > MIN_STEP_SECONDS and healthy:
+                try:
+                    out["insights_backfill"] = backfill_insights(db, settings, budget_seconds=left)
+                except Exception as exc:  # optional
+                    out["insights_backfill"] = {"error": type(exc).__name__}
+            elif healthy and budget < EVENING_BUDGET_SECONDS:
+                skipped.append("insights_backfill")  # the run's time limit left it no room
+    if skipped:
+        out["deadline_skipped"] = skipped
     return out
 
 

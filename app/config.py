@@ -120,6 +120,11 @@ class Settings(BaseSettings):
     posting_end: str = "23:30"
     min_publish_gap_minutes: int = 100
     stale_after_hours: int = 12
+    # The automation tick's time limit, from its start: optional steps (insights, trend
+    # scans, backfills, library growth, comment replies) are skipped once it is near, and
+    # container polling stops before it. Publishing a due reel is never skipped for it.
+    # 0 turns the limit off. The Actions job itself is killed at 30 minutes.
+    tick_deadline_min: float = 22
     # Disclose the synthetic voice (Meta's AI-content labeling policy). A reel with a
     # synthetic voice always carries the label, pinned, whatever this says; this only
     # decides whether voice-free reels carry it too (as an optional, droppable field).

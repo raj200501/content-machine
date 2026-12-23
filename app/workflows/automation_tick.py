@@ -6,11 +6,36 @@ from datetime import datetime, time, timedelta, timezone
 
 from app.config import Settings
 from app.db import Database
+from app.deadline import Deadline
 from app.publishing.insights import collect_insights
 from app.workflows.plan_day import run_plan_day
 from app.workflows.publish_batch import run_publish_batch
 from app.workflows.refresh_sources import run_refresh_sources
 from app.workflows.render_batch import run_render_batch
+
+
+# The tick's time limit (Settings.tick_deadline_min, app/deadline.py). Optional steps
+# before the post (insights, trend scan, token check) start only while this much of it is
+# left, so they never eat the time rendering and publishing the due reel needs; optional
+# steps after the post need only a minute (comment replies their own short budget, library
+# growth room for one library). Publishing a due reel never waits on the limit.
+PUBLISH_RESERVE_SECONDS = 600
+AFTER_POST_MARGIN_SECONDS = 60
+
+
+def _skip_for_deadline(results: dict, step: str) -> None:
+    """Note an optional step the tick's time limit skipped (only then is "deadline" present)."""
+
+    results.setdefault("deadline", {"skipped": []})["skipped"].append(step)
+
+
+def _room(results: dict, deadline: Deadline, step: str, margin: float) -> bool:
+    """True when the step may start: more than ``margin`` seconds of the tick are left."""
+
+    if deadline.passed(margin):
+        _skip_for_deadline(results, step)
+        return False
+    return True
 
 
 def _metric_map(db: Database, metric_date: str) -> dict[str, float]:
@@ -44,8 +69,12 @@ def _hold_reason(db: Database, settings: Settings, current: datetime) -> str | N
     return None
 
 
-def run_automation_tick(db: Database, settings: Settings, *, now: datetime | None = None) -> dict[str, dict]:
-    results = _tick(db, settings, now=now)
+def run_automation_tick(
+    db: Database, settings: Settings, *, now: datetime | None = None, deadline: Deadline | None = None
+) -> dict[str, dict]:
+    # The time limit counts from here, the start of the tick (TICK_DEADLINE_MIN).
+    deadline = deadline or Deadline(settings.tick_deadline_min)
+    results = _tick(db, settings, now=now, deadline=deadline)
     # Learning v2 ---------------------------------------------------------------
     # After this tick's post: the account's daily numbers, the evening insights run
     # (from 19:30) and a small backfill. Each step is bounded and optional.
@@ -53,33 +82,48 @@ def run_automation_tick(db: Database, settings: Settings, *, now: datetime | Non
         from app.publishing.insights import collect_after_post
 
         current = now or datetime.now(settings.tzinfo)
-        results.update(collect_after_post(db, settings, current, ran_insights="insights" in results))
+        learned = collect_after_post(db, settings, current, ran_insights="insights" in results, deadline=deadline)
+        for step in learned.pop("deadline_skipped", None) or []:
+            _skip_for_deadline(results, step)
+        results.update(learned)
     except Exception as exc:  # optional; never blocks posting
         results["learning"] = {"error": type(exc).__name__}
     # end Learning v2 -----------------------------------------------------------
     # --- comments package: once per tick, after the publish step; it runs on a ~45 s
     # budget and reports counts only (printed in public logs). It can never block a post.
     if settings.comment_replies and settings.instagram_access_token and not settings.dry_run:
-        try:
-            from app.publishing.comments import sync_and_reply
+        if _room(results, deadline, "comments", AFTER_POST_MARGIN_SECONDS):
+            try:
+                from app.publishing.comments import sync_and_reply
 
-            results["comments"] = sync_and_reply(db, settings, now)
-        except Exception as exc:  # optional; never blocks posting
-            results["comments"] = {"error": type(exc).__name__}
+                results["comments"] = sync_and_reply(db, settings, now)
+            except Exception as exc:  # optional; never blocks posting
+                results["comments"] = {"error": type(exc).__name__}
     # --- end comments package ---
     if "trends" in results:
         # Once a day, after this tick's post went out: new tips from the free model.
         # Slow model calls here can never delay a post.
         try:
-            from app.writing.library_growth import grow_libraries
+            from app.writing import library_growth
 
-            results["library_growth"] = grow_libraries(db, settings)
+            budget = deadline.budget(None, AFTER_POST_MARGIN_SECONDS)
+            if budget is not None and budget < library_growth.MIN_SECONDS_PER_KIND:
+                _skip_for_deadline(results, "library_growth")
+            else:
+                results["library_growth"] = library_growth.grow_libraries(db, settings, budget_seconds=budget)
         except Exception as exc:  # optional; never blocks posting
             results["library_growth"] = {"error": str(exc)[:200]}
+    if deadline.passed():
+        results.setdefault("deadline", {"skipped": []})["passed"] = True
+    if "deadline" in results:
+        results["deadline"]["minutes"] = deadline.minutes
     return results
 
 
-def _tick(db: Database, settings: Settings, *, now: datetime | None = None) -> dict[str, dict]:
+def _tick(
+    db: Database, settings: Settings, *, now: datetime | None = None, deadline: Deadline | None = None
+) -> dict[str, dict]:
+    deadline = deadline or Deadline(None)
     current = now or datetime.now(settings.tzinfo)
     metric_date = current.date().isoformat()
     metrics = _metric_map(db, metric_date)
@@ -93,14 +137,24 @@ def _tick(db: Database, settings: Settings, *, now: datetime | None = None) -> d
         results["plan"] = run_plan_day(db, settings, run_date=current.date())
         metrics = _metric_map(db, metric_date)
 
-    if settings.publish_ready and not settings.dry_run and "insights_collected" not in metrics and _time_reached(current, time(7, 30)):
+    if (
+        settings.publish_ready and not settings.dry_run and "insights_collected" not in metrics
+        and _time_reached(current, time(7, 30)) and _room(results, deadline, "insights", PUBLISH_RESERVE_SECONDS)
+    ):
         try:
-            results["insights"] = collect_insights(db, settings)
+            budget = deadline.budget(None, PUBLISH_RESERVE_SECONDS)
+            if budget is None:
+                results["insights"] = collect_insights(db, settings)
+            else:
+                results["insights"] = collect_insights(db, settings, budget_seconds=max(budget, 1.0))
         except Exception as exc:  # insights must never block posting
             results["insights"] = {"error": str(exc)[:200]}
         db.set_metric(metric_date, "insights_collected", float(results["insights"].get("updated", 0)))
 
-    if settings.publish_ready and not settings.dry_run and "trends_collected" not in metrics and _time_reached(current, time(7, 30)):
+    if (
+        settings.publish_ready and not settings.dry_run and "trends_collected" not in metrics
+        and _time_reached(current, time(7, 30)) and _room(results, deadline, "trends", PUBLISH_RESERVE_SECONDS)
+    ):
         try:
             from app.publishing.trends import collect_trends
 
@@ -109,7 +163,10 @@ def _tick(db: Database, settings: Settings, *, now: datetime | None = None) -> d
             results["trends"] = {"error": str(exc)[:200]}
         db.set_metric(metric_date, "trends_collected", float(results["trends"].get("posts", 0) if isinstance(results["trends"], dict) else 0))
 
-    if settings.publish_ready and not settings.dry_run and "token_checked" not in metrics and _time_reached(current, time(7, 30)):
+    if (
+        settings.publish_ready and not settings.dry_run and "token_checked" not in metrics
+        and _time_reached(current, time(7, 30)) and _room(results, deadline, "token", PUBLISH_RESERVE_SECONDS)
+    ):
         try:
             from app.publishing.token_health import token_health
 
@@ -133,6 +190,7 @@ def _tick(db: Database, settings: Settings, *, now: datetime | None = None) -> d
             now=current,
             ignore_schedule=True,
             limit=publish_now,
+            deadline=deadline,
         )
         if results["publish_now"].get("missing_media", 0) > 0:
             # A reel left "ready" by an earlier runner has no file here; it was
@@ -144,6 +202,7 @@ def _tick(db: Database, settings: Settings, *, now: datetime | None = None) -> d
                 now=current,
                 ignore_schedule=True,
                 limit=publish_now,
+                deadline=deadline,
             )
         return results
 
@@ -161,13 +220,13 @@ def _tick(db: Database, settings: Settings, *, now: datetime | None = None) -> d
             run_date=current.date(),
             scheduled_before=current.isoformat(),
         )
-        publish = run_publish_batch(db, settings, now=current, limit=1)
+        publish = run_publish_batch(db, settings, now=current, limit=1, deadline=deadline)
         results["publish"] = publish
         if publish.get("missing_media", 0) > 0 and not publish.get("published"):
             results["render_missing"] = run_render_batch(
                 db, settings, count=1, run_date=current.date(), scheduled_before=current.isoformat()
             )
-            results["publish_retry"] = run_publish_batch(db, settings, now=current, limit=1)
+            results["publish_retry"] = run_publish_batch(db, settings, now=current, limit=1, deadline=deadline)
         return results
     elif metrics.get("renders_succeeded", 0) < settings.posts_per_day and _time_reached(current, time(1, 0)):
         results["render"] = run_render_batch(db, settings, count=settings.batch_render_size, run_date=current.date())
@@ -179,6 +238,7 @@ def _tick(db: Database, settings: Settings, *, now: datetime | None = None) -> d
             now=current,
             ignore_schedule=settings.dry_run,
             limit=settings.posts_per_day,
+            deadline=deadline,
         )
         results["publish"] = publish
         if publish.get("missing_media", 0) > 0:
@@ -195,6 +255,7 @@ def _tick(db: Database, settings: Settings, *, now: datetime | None = None) -> d
                 now=current,
                 ignore_schedule=settings.dry_run,
                 limit=settings.posts_per_day,
+                deadline=deadline,
             )
     else:
         results["publish"] = {"published": 0, "blocked_duplicates": 0, "failed": 0, "missing_media": 0, "skipped": 1}

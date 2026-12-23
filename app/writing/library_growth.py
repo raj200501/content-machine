@@ -385,8 +385,12 @@ def grow_libraries(
     per_kind: int = 6,
     every_days: int = 7,
     content_kinds_per_run: int = CONTENT_KINDS_PER_RUN,
+    budget_seconds: float | None = None,
 ) -> dict:
-    DEADLINE[0] = time.monotonic() + GROWTH_BUDGET_SECONDS
+    # budget_seconds: what the calling run can spare (its own time limit); never more
+    # than GROWTH_BUDGET_SECONDS.
+    budget = GROWTH_BUDGET_SECONDS if budget_seconds is None else min(GROWTH_BUDGET_SECONDS, max(0.0, budget_seconds))
+    DEADLINE[0] = time.monotonic() + budget
     BENCHED.clear()
     try:
         return _grow(db, settings, per_kind, every_days, content_kinds_per_run)

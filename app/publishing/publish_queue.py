@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.config import Settings
+from app.deadline import Deadline
 from app.db import Database
 from app.publishing.addons import caption_for_addon, normalize_addon
 from app.publishing.feature_health import feature_enabled, record_result
@@ -221,8 +222,12 @@ def publish_due_jobs(
     now: datetime | None = None,
     ignore_schedule: bool = False,
     limit: int = 20,
+    deadline: Deadline | None = None,
 ) -> dict[str, int]:
-    publisher = InstagramMetaPublisher(settings)
+    """Publish the due reels. ``deadline`` (the run's time limit) only stops container
+    polling before it; a due reel is never skipped for it."""
+
+    publisher = InstagramMetaPublisher(settings, deadline=deadline)
     run_now = now or datetime.now(settings.tzinfo)
     # Without a public media URL (direct upload) carousels cannot go out: Meta fetches
     # images from a URL. Leave them untouched for the next run and look a little

@@ -212,6 +212,11 @@ jobs:
         run: |
           today=$(TZ=America/New_York date +%F)
           if [ "$(TZ=America/New_York date +%u)" = "1" ] && ! grep -q "$today" REPORT.md 2>/dev/null; then
+            # A tick that used its whole time limit (TICK_DEADLINE_MIN) leaves the report to the next run.
+            if python3 -c 'import json,sys; sys.exit(0 if json.load(open("output/last_tick.json")).get("deadline", {}).get("passed") else 1)' 2>/dev/null; then
+              echo "This run used its time limit; the weekly report waits for the next run."
+              exit 0
+            fi
             python -m app.cli weekly-report --out REPORT.md || exit 0
             git config user.name "careerstacked-bot"
             git config user.email "careerstacked-bot@users.noreply.github.com"
