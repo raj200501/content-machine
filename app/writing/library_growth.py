@@ -1176,8 +1176,41 @@ _NOT_REPAIRED = {"code_puzzles": ("code:", "answer_index:")}
 _SLOW_HOOK = re.compile(r"(?P<path>[^:]+): " + re.escape(content_lint.REASON_SLOW.split("{")[0]))
 
 
-def _repairable(kind: str, errors: list[str]) -> bool:
-    return errors != [REPEAT] and not any(error.startswith(_NOT_REPAIRED.get(kind, ())) for error in errors)
+def _marked(item: object) -> object:
+    """A code puzzle's marked option, or None when answer_index doesn't point at one."""
+
+    if not isinstance(item, dict):
+        return None
+    options, index = item.get("options"), item.get("answer_index")
+    if isinstance(options, list) and isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(options):
+        return options[index]
+    return None
+
+
+def _answer_ran(item: dict) -> bool:
+    """The puzzle's marked answer is text and is what its code prints: checked by running it. When
+    the options aren't text, or the index doesn't fit them, the checks never ran the code, so a
+    misread can hide behind a format error."""
+
+    code, marked = item.get("code"), _marked(item)
+    return isinstance(code, str) and bool(code.strip()) and isinstance(marked, str) and not content_lint.check_puzzle(code, marked)
+
+
+def _repairable(kind: str, item: dict, errors: list[str]) -> bool:
+    if errors == [REPEAT] or any(error.startswith(_NOT_REPAIRED.get(kind, ())) for error in errors):
+        return False
+    return kind != "code_puzzles" or _answer_ran(item)
+
+
+def _kept_puzzle(kind: str, fix: object, item: dict) -> bool:
+    """A repaired code puzzle keeps its code and its marked answer: its explanation was written for them."""
+
+    if kind != "code_puzzles":
+        return True
+    if not isinstance(fix, dict):
+        return False
+    tidy = _clean_draft(kind, fix)
+    return tidy.get("code") == item.get("code") and _marked(tidy) is not None and _marked(tidy) == _marked(item)
 
 
 def _repair_note(item: dict, errors: list[str]) -> str:
@@ -1213,7 +1246,7 @@ def _vet(kind: str, drafts: list, taken: _Taken, stats: dict, rejects: list | No
         if errors:
             more = f" (+{len(errors) - 3} more)" if len(errors) > 3 else ""
             stats["rejected"].append(f"{kind}: {'; '.join(errors[:3])}{more} | {json.dumps(item)[:220]}")
-            if rejects is not None and _repairable(kind, errors):
+            if rejects is not None and _repairable(kind, item, errors):
                 rejects.append((item, errors))
             continue
         seen.add(kind, item)
@@ -1350,17 +1383,28 @@ def grow_kind(
     repairs: list[tuple[dict, str]] = []
     if rejects and _seconds_left() > REPAIR_MIN_SECONDS:
         repairs = [(item, _repair_note(item, errors)) for item, errors in rejects[:MAX_REPAIRS]]
+    revised: list[dict] = []
+    repaired: list[dict] = []
     if near or repairs:
         try:
+            # The reply is split by position (asked for "same order"); a dropped or reordered item
+            # can only miscount, or cost a rewrite: both slices are vetted, the second against the first.
             rewritten = _revise_content(settings, kind, near + repairs)
-            seen = taken.including(kind, [item for item, _grade in kept])
-            revised = _vet(kind, rewritten[: len(near)], seen, stats)
-            repaired = _vet(kind, rewritten[len(near):], seen.including(kind, revised), stats)
+            # A near miss's rewrite is checked against the items kept, not against its own original.
+            revised = _vet(kind, rewritten[: len(near)], taken.including(kind, [item for item, _grade in kept]), stats)
+            # A repair is checked against every first-pass draft that passed, kept or not: a broken
+            # near-copy of a passing draft gets past the first repeat check (the checks failed first).
+            fixes = [fix for fix, (item, _note) in zip(rewritten[len(near):], repairs) if _kept_puzzle(kind, fix, item)]
+            repaired = _vet(kind, fixes, taken.including(kind, candidates + revised), stats)
             if repairs:
                 stats.setdefault("repaired", {})[kind] = len(repaired)
             if revised + repaired:
                 regraded = _grade(settings, kind, examples, [_shown(item) for item in revised + repaired])
                 stats.setdefault("grades", {})[kind + "_revised"] = [grade for grade, _fix in regraded]
+                stats.setdefault("notes", []).extend(
+                    f"{kind} {grade:.0f} (rewritten): {_headline(kind, item)} | fix: {fix}"
+                    for item, (grade, fix) in zip(revised + repaired, regraded)
+                )
                 kept += [(item, grade) for item, (grade, _fix) in zip(revised + repaired, regraded) if grade >= 8]
         except Exception as exc:
             stats["rejected"].append(f"{kind}: revise failed {str(exc)[:120]}")
@@ -1373,7 +1417,8 @@ def grow_kind(
                 (kind, json.dumps(item), grade, now),
             )
     stats["kept"] += len(kept)
-    LOG.info("Library growth %s: %d drafts passed the checks, %d kept.", kind, len(candidates), len(kept))
+    LOG.info("Library growth %s: %d drafts passed the checks, %d more after a rewrite (%d of them repaired), %d kept.",
+             kind, len(candidates), len(revised) + len(repaired), len(repaired), len(kept))
     return len(kept)
 
 

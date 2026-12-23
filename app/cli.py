@@ -346,7 +346,7 @@ def grow_preview(
         scratch = Database(Path(tmp) / "preview.db", settings)
         scratch.init_db()
         if chosen and not (settings.llm_api_key and settings.llm_base_url):
-            stats = {"skipped": "no LLM_API_KEY configured"}
+            stats = {"generated": 0, "kept": 0, "rejected": [], "skipped": "no LLM_API_KEY configured"}
         elif chosen:
             stats = {"generated": 0, "kept": 0, "rejected": []}
             for kind in chosen:  # each with the budget a production run gives growth
@@ -354,6 +354,8 @@ def grow_preview(
                 library_growth.BENCHED.clear()
                 try:
                     library_growth.grow_kind(scratch, settings, kind, stats=stats)
+                except Exception as exc:  # one library failing doesn't stop the others
+                    stats["rejected"].append(f"{kind}: failed {type(exc).__name__}: {str(exc)[:160]}")
                 finally:
                     library_growth.DEADLINE[0] = None
                     library_growth.BENCHED.clear()

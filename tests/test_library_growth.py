@@ -755,6 +755,56 @@ def test_a_code_puzzle_unstable_output_is_never_sent_back(library, db, monkeypat
     assert kept == 0 and model.calls == [("draft", "code_puzzles")]
 
 
+def test_a_repair_that_copies_a_passing_draft_is_a_repeat_even_when_that_draft_was_not_kept(library, db, monkeypatch):
+    # The broken near-copy got past the first repeat check (its checks failed first): its repair is
+    # checked against every first-pass draft that passed, kept or not.
+    near = copy.deepcopy(DRAFTS["playbooks"])
+    twin = {key: value for key, value in near.items() if key != "send_line"}
+    rewrite = {**copy.deepcopy(near), "first_frame_text": "Two offers, one deadline?", "hook": "Two offers. One weekend."}
+    model = PromptLog(drafts={"playbooks": [near, twin]}, grade=7, regrade=9,
+                      revised={"playbooks": [rewrite, copy.deepcopy(near)]})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert stats["repaired"] == {"playbooks": 0}
+    assert any(growth.REPEAT in reason for reason in stats["rejected"]), stats["rejected"]
+    assert kept == 1 and [item["first_frame_text"] for _key, item in growth.generated_items(db, "playbooks")] == [
+        rewrite["first_frame_text"]]
+
+
+def test_rewritten_drafts_are_in_the_notes_and_the_log(library, db, monkeypatch, caplog):
+    broken = {key: value for key, value in OTHER_PLAYBOOK.items() if key != "send_line"}
+    model = PromptLog(drafts={"playbooks": [broken]}, revised={"playbooks": [copy.deepcopy(OTHER_PLAYBOOK)]})
+    with caplog.at_level("INFO", logger=growth.LOG.name):
+        kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert kept == 1
+    assert stats["notes"] == [f"playbooks 9 (rewritten): {OTHER_PLAYBOOK['first_frame_text']} | fix: sharper hook"]
+    assert "0 drafts passed the checks, 1 more after a rewrite (1 of them repaired), 1 kept" in caplog.text
+
+
+def test_a_code_puzzle_whose_code_never_ran_is_not_sent_back(library, db, monkeypatch):
+    # Options written as numbers: the checks never ran the code, so a wrong marked answer hides
+    # behind "must be text", and a fix that re-marks the answer would keep the wrong explanation.
+    draft = {**copy.deepcopy(DRAFTS["code_puzzles"]), "code": "x = [1, 2]\ny = x\ny += [4]\nprint(len(x))",
+             "options": [2, 3, "Error"], "answer_index": 0, "explain": "y += [4] builds a new list, so x keeps 2 items."}
+    fixed = {**draft, "options": ["2", "3", "Error"], "answer_index": 1}
+    model = PromptLog(drafts={"code_puzzles": [draft]}, revised={"code_puzzles": [fixed]})
+    kept, stats = grow(db, "code_puzzles", model, monkeypatch)
+    assert kept == 0 and model.calls == [("draft", "code_puzzles")]
+    assert any("must be text" in reason for reason in stats["rejected"]), stats["rejected"]
+
+
+@pytest.mark.parametrize("change", [
+    {"answer_index": 0, "options": ["desserts", "stressed", "Error"]},  # same answer, moved: still "desserts"
+    {"code": "s = \"stressed\"\nprint(s[::-1])  # flip"},
+])
+def test_a_repaired_code_puzzle_must_keep_its_code_and_marked_answer(change, library, db, monkeypatch):
+    broken = {key: value for key, value in DRAFTS["code_puzzles"].items() if key != "send_line"}
+    repair = {**copy.deepcopy(DRAFTS["code_puzzles"]), **change}
+    model = PromptLog(drafts={"code_puzzles": [broken]}, revised={"code_puzzles": [repair]})
+    kept, stats = grow(db, "code_puzzles", model, monkeypatch)
+    moved_only = change.get("options") == ["desserts", "stressed", "Error"]
+    assert kept == (1 if moved_only else 0), stats["rejected"]  # the marked text is what must not change
+
+
 def test_a_slow_hook_goes_back_with_its_syllables_and_breaks():
     item = {"lines": [{"text": "47 apps. Zero callbacks.", "role": "hook"}]}
     errors = [e for e in content_lint.lint_item("hot_takes", {"id": "g-0000000000", **item}) if "to say" in e]
@@ -899,3 +949,28 @@ def test_the_preview_grows_the_libraries_named_each_with_a_full_budget(library, 
     assert "kept=2" in result.output and all(left > growth.GROWTH_BUDGET_SECONDS - 60 for left in budgets)
     assert growth.DEADLINE[0] is None and not growth.BENCHED
     assert CliRunner().invoke(cli.app, ["grow-preview", "--kinds", "hacks_v2"]).exit_code != 0
+
+
+def test_the_preview_reports_zeros_without_a_key_and_survives_a_failing_library(library, monkeypatch):
+    from typer.testing import CliRunner
+
+    import app.cli as cli
+
+    monkeypatch.setattr(cli, "_ctx", lambda: (None, Settings(llm_api_key="", llm_base_url="")))
+    result = CliRunner().invoke(cli.app, ["grow-preview", "--kinds", "pov_memes"])
+    assert result.exit_code == 0 and "generated=0 kept=0 skipped=no LLM_API_KEY" in result.output
+
+    real = growth.grow_kind
+
+    def flaky(db, settings, kind, **kwargs):
+        if kind == "pov_memes":
+            raise OSError("disk full")
+        return real(db, settings, kind, **kwargs)
+
+    monkeypatch.setattr(cli, "_ctx", lambda: (None, SETTINGS))
+    monkeypatch.setattr(growth, "_chat", FakeModel())
+    monkeypatch.setattr(growth, "grow_kind", flaky)
+    result = CliRunner().invoke(cli.app, ["grow-preview", "--kinds", "pov_memes,code_puzzles"])
+    assert result.exit_code == 0, result.output
+    assert "pov_memes: failed OSError: disk full" in result.output and "kept=1" in result.output
+    assert growth.DEADLINE[0] is None and not growth.BENCHED
