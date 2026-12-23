@@ -161,9 +161,18 @@ LAST_MODEL = [""]
 # Wall-clock budget for one growth run (time.monotonic() deadline). Growth runs inside
 # the posting job, so it must never run long enough to delay or time out a post.
 DEADLINE: list[float | None] = [None]
-# Models that timed out or ran out of quota during this growth run: skip them for
-# the rest of the run instead of waiting on them again.
+# Models that timed out, are missing, or ran out of a daily quota during this growth run: skip
+# them for the rest of the run instead of waiting on them again.
 BENCHED: set[str] = set()
+# A 429 is usually a per-minute limit, and Google says when that model frees up (RetryInfo). Such a
+# model rests until then instead of being benched for the run: the other models are tried
+# meanwhile, and when every model left is resting the soonest is waited for, if the budget allows.
+# (Benching on every 429 left no model for a rewrite's regrade, and lost every repaired draft.)
+RESTING: dict[str, float] = {}  # model -> time.monotonic() when it may be asked again
+PATIENT_SECONDS = 8.0  # an overloaded model's one retry, and a 429's rest when it names no delay
+MAX_REST_SECONDS = 60.0  # a longer delay (or a daily quota) benches the model for the run
+MODEL_ROUNDS = 3  # rounds over the models on one host, with a rest between them
+REST_MARGIN_SECONDS = 30.0  # a rest is waited out only with this much budget left after it
 GROWTH_BUDGET_SECONDS = 420
 # The content libraries growth adds to: every one but hacks_v2 (see content_library).
 CONTENT_KINDS = content_library.GENERATED_KINDS
@@ -242,6 +251,37 @@ def available_models(settings: Settings) -> list[str]:
     return names
 
 
+def _rest_seconds(response) -> float | None:
+    """How long a 429 says to wait before asking that model again: Google's RetryInfo delay, or
+    "retry in 17.3s" in the message, else PATIENT_SECONDS. None when a daily quota ran out or the
+    wait is longer than MAX_REST_SECONDS: that model is done for this run."""
+
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    error = error if isinstance(error, dict) else {}
+    details = error.get("details") if isinstance(error.get("details"), list) else []
+    wait = None
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        kind = str(detail.get("@type", ""))
+        if kind.endswith("QuotaFailure"):
+            violations = detail.get("violations") if isinstance(detail.get("violations"), list) else []
+            if any(isinstance(violation, dict) and "PerDay" in str(violation.get("quotaId", "")) for violation in violations):
+                return None
+        elif kind.endswith("RetryInfo"):
+            match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)s\s*", str(detail.get("retryDelay", "")))
+            if match:
+                wait = float(match.group(1))
+    if wait is None:
+        match = re.search(r"retry in (\d+(?:\.\d+)?)\s*s", str(error.get("message", "")), re.IGNORECASE)
+        wait = float(match.group(1)) if match else PATIENT_SECONDS
+    return wait if wait <= MAX_REST_SECONDS else None
+
+
 def _generation_config(model: str, max_tokens: int) -> dict:
     """Room for thinking and the whole reply, within the model's own output limit; low thinking
     where the model takes a thinking level (Gemini 3 and later; earlier models reject one)."""
@@ -281,55 +321,95 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
     ]
     for host in hosts:
         host_name = host.split("/")[2]
-        for model in models:
-            if model in BENCHED:
-                continue
-            busy_retried = False
-            while True:  # at most 3 requests: one without a refused thinking level, one patient retry
-                body["generationConfig"] = _generation_config(model, max_tokens)
-                try:
-                    response = requests.post(host.format(model=model), headers={"x-goog-api-key": settings.llm_api_key}, json=body, timeout=_time_left())
-                except requests.RequestException as exc:
-                    last_error = f"{model}: {type(exc).__name__}"
-                    LOG.info("Model call %s on %s failed: %s", model, host_name, type(exc).__name__)
-                    if isinstance(exc, requests.Timeout):
-                        BENCHED.add(model)
-                    response = None
+        accepted = False  # this host took the key: it answered, or said a model is busy or rate-limited
+        failed: set[str] = set()  # models that failed some other way: later rounds are only for rests
+        for round_number in range(MODEL_ROUNDS):
+            resting: list[str] = []
+            refused = False
+            for model in models:
+                if model in BENCHED or model in failed:
+                    continue
+                if RESTING.get(model, 0.0) > time.monotonic():
+                    resting.append(model)
+                    continue
+                busy_retried = False
+                while True:  # at most 3 requests: one without a refused thinking level, one patient retry
+                    body["generationConfig"] = _generation_config(model, max_tokens)
+                    try:
+                        response = requests.post(host.format(model=model), headers={"x-goog-api-key": settings.llm_api_key}, json=body, timeout=_time_left())
+                    except requests.RequestException as exc:
+                        last_error = f"{model}: {type(exc).__name__}"
+                        LOG.info("Model call %s on %s failed: %s", model, host_name, type(exc).__name__)
+                        if isinstance(exc, requests.Timeout):
+                            BENCHED.add(model)
+                        failed.add(model)
+                        response = None
+                        break
+                    LOG.info("Model call %s on %s -> HTTP %s", model, host_name, response.status_code)
+                    if (response.status_code == 400 and "thinkingConfig" in body["generationConfig"]
+                            and "thinking" in response.text.lower()):
+                        _NO_THINKING_LEVEL.add(model)  # this model takes no thinking level: ask again without one
+                        continue
+                    if response.status_code in (500, 502, 503, 504) and not busy_retried:
+                        busy_retried = True
+                        _time_left()
+                        time.sleep(PATIENT_SECONDS)  # overloaded: one patient retry
+                        continue
                     break
-                LOG.info("Model call %s on %s -> HTTP %s", model, host_name, response.status_code)
-                if (response.status_code == 400 and "thinkingConfig" in body["generationConfig"]
-                        and "thinking" in response.text.lower()):
-                    _NO_THINKING_LEVEL.add(model)  # this model takes no thinking level: ask again without one
+                if response is None:
                     continue
-                if response.status_code in (429, 500, 502, 503, 504) and not busy_retried:
-                    busy_retried = True
-                    _time_left()
-                    time.sleep(8)  # overloaded or rate-limited: one patient retry
+                if response.status_code == 429:
+                    accepted = True
+                    last_error = f"{model}: HTTP 429"
+                    rest = _rest_seconds(response)
+                    if rest is None:
+                        BENCHED.add(model)  # a daily quota ran out, or a long wait: done for this run
+                    else:
+                        RESTING[model] = time.monotonic() + rest  # a per-minute limit: ask again after it
+                        resting.append(model)
+                        LOG.info("Model %s is rate-limited: resting %.0f s", model, rest)
                     continue
+                if response.status_code == 404 or response.status_code >= 500:
+                    accepted = accepted or response.status_code >= 500
+                    last_error = f"{model}: HTTP {response.status_code}"
+                    failed.add(model)
+                    if response.status_code == 404:
+                        BENCHED.add(model)  # missing
+                    continue
+                if response.status_code >= 400:
+                    last_error = f"{host_name} HTTP {response.status_code}: {response.text[:300]}"
+                    refused = True
+                    break  # key not valid for this host: try the next host
+                payload = response.json()
+                candidate = (payload.get("candidates") or [{}])[0]
+                parts = (candidate.get("content") or {}).get("parts") or []
+                text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+                usage = payload.get("usageMetadata") or {}
+                # Thinking counts against maxOutputTokens: a reply cut off at the limit loses its last items.
+                LOG.info("Model reply %s: finish=%s, tokens: prompt %s, thinking %s, answer %s, reply %d chars", model,
+                         candidate.get("finishReason"), usage.get("promptTokenCount"), usage.get("thoughtsTokenCount"),
+                         usage.get("candidatesTokenCount"), len(text))
+                if text.strip():
+                    LAST_MODEL[0] = f"{model} via {host_name}"
+                    return text
+                accepted = True
+                failed.add(model)
+                last_error = f"{model}: empty reply ({candidate.get('finishReason')})"
+            # No answer this round. Wait for the soonest resting model, if the budget leaves room for a
+            # request after the wait; every model whose rest ends by then is free again.
+            if refused or not resting or round_number == MODEL_ROUNDS - 1:
                 break
-            if response is None:
-                continue
-            if response.status_code == 404 or response.status_code == 429 or response.status_code >= 500:
-                last_error = f"{model}: HTTP {response.status_code}"
-                if response.status_code in (404, 429):
-                    BENCHED.add(model)  # missing, or out of quota for now
-                continue
-            if response.status_code >= 400:
-                last_error = f"{host_name} HTTP {response.status_code}: {response.text[:300]}"
-                break  # key not valid for this host: try the next host
-            payload = response.json()
-            candidate = (payload.get("candidates") or [{}])[0]
-            parts = (candidate.get("content") or {}).get("parts") or []
-            text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
-            usage = payload.get("usageMetadata") or {}
-            # Thinking counts against maxOutputTokens: a reply cut off at the limit loses its last items.
-            LOG.info("Model reply %s: finish=%s, tokens: prompt %s, thinking %s, answer %s, reply %d chars", model,
-                     candidate.get("finishReason"), usage.get("promptTokenCount"), usage.get("thoughtsTokenCount"),
-                     usage.get("candidatesTokenCount"), len(text))
-            if text.strip():
-                LAST_MODEL[0] = f"{model} via {host_name}"
-                return text
-            last_error = f"{model}: empty reply ({candidate.get('finishReason')})"
+            soonest = min(RESTING[model] for model in resting)
+            wait = max(0.0, soonest - time.monotonic())
+            if wait + REST_MARGIN_SECONDS > _seconds_left():
+                break
+            LOG.info("Every model left is rate-limited: waiting %.0f s", wait)
+            time.sleep(wait)
+            for model in resting:
+                if RESTING.get(model, 0.0) <= soonest:
+                    RESTING.pop(model, None)
+        if host_name == "generativelanguage.googleapis.com" and accepted:
+            break  # the key works on the Gemini API: Vertex won't help
         if host_name == "generativelanguage.googleapis.com" and last_error.startswith("gemini") and "HTTP 4" not in last_error:
             # The key works on the Gemini API but models were busy; Vertex won't help.
             break
@@ -437,11 +517,13 @@ def grow_libraries(
     budget = GROWTH_BUDGET_SECONDS if budget_seconds is None else min(GROWTH_BUDGET_SECONDS, max(0.0, budget_seconds))
     DEADLINE[0] = time.monotonic() + budget
     BENCHED.clear()
+    RESTING.clear()
     try:
         return _grow(db, settings, per_kind, every_days, content_kinds_per_run)
     finally:
         DEADLINE[0] = None
         BENCHED.clear()
+        RESTING.clear()
 
 
 def _grow(
@@ -1349,8 +1431,12 @@ def _draft_content(
 
 
 def _entry_number(entry: object) -> int | None:
+    """A rewrite's entry number: an int, a whole float (2.0) or a decimal string (" 2 "); else None."""
+
     number = entry.get("n") if isinstance(entry, dict) else None
-    if isinstance(number, str) and number.strip().isdigit():
+    if isinstance(number, str) and number.strip().isdecimal():  # not isdigit: int() refuses "²"
+        number = int(number)
+    elif isinstance(number, float) and number.is_integer():
         number = int(number)
     return number if isinstance(number, int) and not isinstance(number, bool) else None
 

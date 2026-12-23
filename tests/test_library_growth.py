@@ -890,6 +890,15 @@ def test_a_rewrite_with_an_unknown_or_repeated_number_is_dropped(library, db, mo
                        "playbooks: rewrite without its entry's n"]
 
 
+@pytest.mark.parametrize("number, expected", [
+    (2, 2), ("2", 2), (" 2 ", 2), ("01", 1), (2.0, 2), (0, 0), (-1, -1),
+    ("²", None), ("③", None), ("two", None), (2.5, None), (True, None), (None, None), ([2], None),
+])
+def test_an_entry_number_is_read_without_ever_raising(number, expected):
+    assert growth._entry_number({"n": number, "item": {}}) == expected
+    assert growth._entry_number(["n", number]) is None
+
+
 def test_a_slow_hook_goes_back_with_its_syllables_and_breaks():
     item = {"lines": [{"text": "47 apps. Zero callbacks.", "role": "hook"}]}
     errors = [e for e in content_lint.lint_item("hot_takes", {"id": "g-0000000000", **item}) if "to say" in e]
@@ -1103,6 +1112,7 @@ def _google(monkeypatch, models, replies):
     monkeypatch.setattr(growth, "_MODEL_INFO", {})
     monkeypatch.setattr(growth, "_NO_THINKING_LEVEL", set())
     monkeypatch.setattr(growth, "BENCHED", set())
+    monkeypatch.setattr(growth, "RESTING", {})
     return fake
 
 
@@ -1156,7 +1166,7 @@ def test_a_reply_cut_off_at_the_limit_is_logged(monkeypatch, caplog):
 
 def test_a_refused_thinking_level_after_a_busy_retry_is_still_caught(monkeypatch):
     fake = _google(monkeypatch, [_model("gemini-3.7-flash"), _model("gemini-3.6-flash")],
-                   {"gemini-3.7-flash": [(429, {"error": {"code": 429}}), REFUSAL, _reply("[1]")]})
+                   {"gemini-3.7-flash": [(503, {"error": {"code": 503}}), REFUSAL, _reply("[1]")]})
     sleeps = []
     monkeypatch.setattr(growth.time, "sleep", sleeps.append)
     settings = Settings(llm_api_key="AIza-test", llm_base_url="x", llm_model="gemini-3.7-flash")
@@ -1178,7 +1188,7 @@ def test_the_level_free_retry_leaves_the_patient_retry_for_a_busy_model(monkeypa
 
 
 def test_without_the_model_list_fallback_models_stay_within_their_known_limits(monkeypatch):
-    fake = _google(monkeypatch, [], {"gemini-2.5-flash": [(429, {}), (429, {})], "gemini-flash-latest": [(404, {})],
+    fake = _google(monkeypatch, [], {"gemini-2.5-flash": [(429, {})], "gemini-flash-latest": [(404, {})],
                                      "gemini-2.0-flash": [_reply("[3]")]})
 
     def offline(url, **kwargs):
@@ -1189,6 +1199,106 @@ def test_without_the_model_list_fallback_models_stay_within_their_known_limits(m
     settings = Settings(llm_api_key="AIza-test", llm_base_url="x", llm_model="gemini-2.5-flash")
     assert growth._chat(settings, [{"role": "user", "content": "hi"}]) == "[3]"
     assert [(model, body["generationConfig"]) for model, body in fake.bodies] == [
-        ("gemini-2.5-flash", {"temperature": 0.8, "maxOutputTokens": growth.MIN_OUTPUT_TOKENS})] * 2 + [
+        ("gemini-2.5-flash", {"temperature": 0.8, "maxOutputTokens": growth.MIN_OUTPUT_TOKENS}),
         ("gemini-flash-latest", {"temperature": 0.8, "maxOutputTokens": growth.MIN_OUTPUT_TOKENS}),
         ("gemini-2.0-flash", {"temperature": 0.8, "maxOutputTokens": 8192})]
+
+
+# ---------------------------------------------------------------- rate limits (HTTP 429)
+
+
+def _limited(delay=None, daily=False, message=None):
+    """A Gemini API 429 as Google sends it: QuotaFailure (per minute or per day), RetryInfo."""
+    quota = "GenerateRequestsPerDayPerProjectPerModel-FreeTier" if daily else "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+    details = [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": quota}]}]
+    if delay is not None:
+        details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay})
+    return 429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "details": details,
+                           "message": message or "You exceeded your current quota."}}
+
+
+LIMITED = Settings(llm_api_key="AIza-test", llm_base_url="x", llm_model="gemini-3.8-flash")
+
+
+def test_a_rate_limited_model_rests_while_the_others_are_tried_then_answers(monkeypatch):
+    # The regrade after a rewrite: every model just used is at its per-minute limit. Benched on a
+    # 429, none was left and the repaired drafts were lost; resting, the soonest is waited for.
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash")],
+                   {"gemini-3.8-flash": [_limited("20s"), _reply("[ok]")], "gemini-3.6-flash": [_limited("35s")]})
+    sleeps = []
+    monkeypatch.setattr(growth.time, "sleep", sleeps.append)
+    assert growth._chat(LIMITED, [{"role": "user", "content": "hi"}]) == "[ok]"
+    assert [model for model, _body in fake.bodies] == ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.8-flash"]
+    assert len(sleeps) == 1 and 19 < sleeps[0] <= 20  # the soonest rest, not a fixed 8 s per model
+    assert not growth.BENCHED and "gemini-3.6-flash" in growth.RESTING  # still resting: asked again only after its rest
+
+
+def test_a_daily_quota_benches_the_model_for_the_run(monkeypatch):
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash")],
+                   {"gemini-3.8-flash": [_limited("40s", daily=True)], "gemini-3.6-flash": [_limited("5s"), _reply("[ok]")]})
+    monkeypatch.setattr(growth.time, "sleep", lambda seconds: None)
+    assert growth._chat(LIMITED, [{"role": "user", "content": "hi"}]) == "[ok]"
+    assert [model for model, _body in fake.bodies] == ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.6-flash"]
+    assert growth.BENCHED == {"gemini-3.8-flash"}
+
+
+def test_a_rest_is_not_waited_out_without_time_for_a_request_after_it(monkeypatch):
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash")], {"gemini-3.8-flash": [_limited("50s")]})
+    sleeps = []
+    monkeypatch.setattr(growth.time, "sleep", sleeps.append)
+    monkeypatch.setattr(growth, "DEADLINE", [time.monotonic() + 70])  # 50 s rest + 30 s for the request > 70
+    with pytest.raises(RuntimeError, match="gemini-3.8-flash: HTTP 429"):
+        growth._chat(LIMITED, [{"role": "user", "content": "hi"}])
+    assert sleeps == [] and len(fake.bodies) == 1  # and Vertex isn't tried: the key works on the Gemini API
+
+
+def test_rests_are_waited_out_a_bounded_number_of_times(monkeypatch):
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash")], {"gemini-3.8-flash": [_limited("10s")] * 9})
+    sleeps = []
+    monkeypatch.setattr(growth.time, "sleep", sleeps.append)
+    with pytest.raises(RuntimeError, match="HTTP 429"):
+        growth._chat(LIMITED, [{"role": "user", "content": "hi"}])
+    assert len(fake.bodies) == growth.MODEL_ROUNDS and len(sleeps) == growth.MODEL_ROUNDS - 1
+
+
+def test_later_rounds_skip_models_that_failed_some_other_way(monkeypatch):
+    # An overloaded model had its patient retry; the next round is only for the rested one.
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash")],
+                   {"gemini-3.8-flash": [(503, {}), (503, {})], "gemini-3.6-flash": [_limited("12s"), _reply("[ok]")]})
+    sleeps = []
+    monkeypatch.setattr(growth.time, "sleep", sleeps.append)
+    assert growth._chat(LIMITED, [{"role": "user", "content": "hi"}]) == "[ok]"
+    assert [model for model, _body in fake.bodies] == ["gemini-3.8-flash"] * 2 + ["gemini-3.6-flash"] * 2
+    assert sleeps[0] == growth.PATIENT_SECONDS and len(sleeps) == 2
+
+
+@pytest.mark.parametrize("response, expected", [
+    (_limited("17s"), 17.0),
+    (_limited("17.5s"), 17.5),
+    (_limited(message="Quota exceeded. Please retry in 21.369797702s."), 21.369797702),
+    (_limited(), growth.PATIENT_SECONDS),  # no delay named: the patient retry's wait
+    (_limited("3600s"), None),  # an hour: done for this run
+    (_limited("20s", daily=True), None),
+    ((429, "<html>Too Many Requests</html>"), growth.PATIENT_SECONDS),
+    ((429, {"error": "busy"}), growth.PATIENT_SECONDS),
+    ((429, {"error": {"details": [None, {"@type": "x.RetryInfo", "retryDelay": 5}]}}), growth.PATIENT_SECONDS),
+    ((429, ["not", "a", "dict"]), growth.PATIENT_SECONDS),
+])
+def test_a_429_rest_is_read_without_ever_raising(response, expected):
+    status, payload = response
+
+    class Unparsable(FakeResponse):
+        def json(self):
+            if isinstance(self._payload, str):
+                raise ValueError("not JSON")
+            return self._payload
+
+    assert growth._rest_seconds(Unparsable(status, payload)) == expected
+
+
+def test_growth_runs_start_and_end_with_no_model_resting(library, db, monkeypatch):
+    monkeypatch.setattr(growth, "RESTING", {"gemini-3.8-flash": time.monotonic() + 600})
+    seen = []
+    monkeypatch.setattr(growth, "_grow", lambda *args, **kwargs: seen.append(dict(growth.RESTING)) or {})
+    growth.grow_libraries(db, SETTINGS)
+    assert seen == [{}] and growth.RESTING == {}
