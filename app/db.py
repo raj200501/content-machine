@@ -432,6 +432,22 @@ class Database:
             )
             return self._fetchall_dicts(cursor)
 
+    def listed_job_items(self, days: int = 3, limit: int = 1000) -> list[dict[str, Any]]:
+        """Job postings seen on their board in the last ``days`` days, however long ago they
+        were first seen (big companies keep intern roles open for months)."""
+
+        with self.connect() as conn:
+            cursor = conn.execute(
+                """
+                SELECT * FROM source_items
+                WHERE source_type = 'job_board' AND datetime(fetched_at) >= datetime('now', ?)
+                ORDER BY relevance_score DESC, freshness_score DESC, created_at DESC
+                LIMIT ?
+                """,
+                (f"-{days} day", limit),
+            )
+            return self._fetchall_dicts(cursor)
+
     def source_items_by_ids(self, item_ids: list[int]) -> list[dict[str, Any]]:
         if not item_ids:
             return []

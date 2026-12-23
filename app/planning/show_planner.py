@@ -280,7 +280,16 @@ def _statuses(stats: dict[str, ArmStats], run_date: date) -> None:
             entry.status = "rework"
 
 
-def caps_for(entry: ArmStats, run_date: date, slots: int) -> tuple[int, int | None]:
+def caps_for(entry: ArmStats, run_date: date, slots: int, sustain: int | None = None) -> tuple[int, int | None]:
+    """(per day, per week) for an arm; ``sustain`` is its library's sustainable weekly rate."""
+
+    day, week = _caps(entry, run_date, slots)
+    if sustain is not None and day > 0:
+        week = sustain if week is None else min(week, sustain)
+    return day, week
+
+
+def _caps(entry: ArmStats, run_date: date, slots: int) -> tuple[int, int | None]:
     day, week = CAPS.get(entry.arm, DEFAULT_CAPS)
     if entry.status == "scale":
         return max(day, math.ceil(slots / 2)), None
@@ -292,6 +301,26 @@ def caps_for(entry: ArmStats, run_date: date, slots: int) -> tuple[int, int | No
     if entry.arm == "oa" and entry.first_post is not None and (run_date - entry.first_post).days >= 21 and entry.escapes == 0:
         week = min(week or 2, 2)
     return day, week
+
+
+def sustain_caps(db, specs: dict) -> dict[str, int]:
+    """Weekly ceilings for segments that draw on a content library. An item comes back only
+    after the segment's repeat window, so size x 7 / window a week never runs the library
+    dry, even for an arm that is scaling; library growth raises the ceiling on its own."""
+
+    from app.writing import content_library
+
+    caps: dict[str, int] = {}
+    for name, spec in specs.items():
+        kind, days = getattr(spec, "library", ""), getattr(spec, "repeat_days", 0)
+        if not kind or not days:
+            continue
+        try:
+            size = len(content_library.items(kind, db))
+        except Exception:
+            continue
+        caps[name] = max(1, size * 7 // days)
+    return caps
 
 
 # --------------------------------------------------------------- planner --
@@ -310,6 +339,7 @@ class ShowPlanner:
         self.planner = planner
         self.rng = random.Random(f"show:{run_date.isoformat()}")
         self.specs = {spec.name: spec for spec in segments.segments(include_bench=False)}
+        self.sustain = sustain_caps(db, self.specs)
         recent = db.recent_scripts(days=150)
         ordered = sorted(recent, key=lambda row: str(row.get("scheduled_at", "")), reverse=True)
         self.hook_ids: list[str] = []
@@ -357,7 +387,7 @@ class ShowPlanner:
         rest: list[tuple[float, str]] = []
         for arm in self.arms:
             entry = self.stats[arm]
-            day_cap, week_cap = caps_for(entry, self.run_date, self.slots)
+            day_cap, week_cap = caps_for(entry, self.run_date, self.slots, self.sustain.get(arm))
             if relax:
                 if entry.status == "retired":
                     continue
@@ -380,8 +410,9 @@ class ShowPlanner:
         if not order and self.today:  # only the previous arm is left: allow a repeat
             last = self.today[-1]
             entry = self.stats[last]
-            day_cap, week_cap = caps_for(entry, self.run_date, self.slots)
-            if entry.posts_today + self.today.count(last) < day_cap:
+            day_cap, week_cap = caps_for(entry, self.run_date, self.slots, self.sustain.get(last))
+            if entry.posts_today + self.today.count(last) < day_cap and (
+                    week_cap is None or entry.posts_7d + self.today.count(last) < week_cap):
                 order = [last]
         return order
 
@@ -478,16 +509,18 @@ def report_lines(db, run_date: date, slots: int = 5) -> list[str]:
 
     from app.writing import segments
 
-    names = [spec.name for spec in segments.segments(include_bench=False)]
+    specs = {spec.name: spec for spec in segments.segments(include_bench=False)}
+    names = list(specs)
     arms = names + [arm for arm in CLASSIC_ARMS if arm not in names]
     stats = arm_stats(db, arms, run_date, db.recent_scripts(days=150))
+    sustain = sustain_caps(db, specs)
     lines = [
         "| Arm | Posts scored | Escapes | Pending | Escape rate (posterior) | S | Status | Caps (day/week) |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for arm in sorted(stats, key=lambda name: (-stats[name].mean, name)):
         entry = stats[arm]
-        day_cap, week_cap = caps_for(entry, run_date, slots)
+        day_cap, week_cap = caps_for(entry, run_date, slots, sustain.get(arm))
         lines.append(
             f"| {arm} | {entry.trials} | {entry.escapes} | {entry.pending} | {entry.mean:.1%} | "
             f"{entry.score:+.2f} | {entry.status} | {day_cap}/{week_cap if week_cap is not None else '-'} |"

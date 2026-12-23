@@ -42,6 +42,8 @@ def run_plan_day(db: Database, settings: Settings, run_date: date | None = None)
     taken_slots = {str(row.get("scheduled_at") or "") for row in db.scripts_for_day(target_date.isoformat())}
 
     source_items = db.recent_source_items(days=30, limit=1500)  # 77 job boards x 10 roles, plus news
+    seen = {item.get("id") for item in source_items}
+    source_items += [item for item in db.listed_job_items(days=3) if item.get("id") not in seen]
     recent_scripts = db.recent_scripts(days=30)
     slots = day_schedule(target_date, settings)
     multipliers = category_weights(db)

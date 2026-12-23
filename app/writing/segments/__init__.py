@@ -48,6 +48,10 @@ class SegmentSpec:
     intern: bool = True  # False when the segment never shows the intern
     launch: bool = True  # launch segment (False: bench, built but not scheduled)
     description: str = ""
+    # A segment that draws on a content library (an item returns only after repeat_days):
+    # the planner keeps it to size x 7 / repeat_days reels a week so the library never runs dry.
+    library: str = ""
+    repeat_days: int = 0
 
 
 @dataclass

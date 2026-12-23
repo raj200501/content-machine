@@ -432,3 +432,41 @@ def test_new_job_boards_are_well_formed() -> None:
     for board in boards:
         assert board["board_type"] in {"greenhouse", "lever", "ashby"} and board["company"] and board["filters"]
         assert board["max_items"] >= 10
+
+
+def test_still_listed_postings_stay_in_the_pool(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    source_id = db.upsert_source("b", "job_board", {"name": "b", "source_type": "job_board"})
+    now = datetime.now(timezone.utc).isoformat()
+    item_id = db.insert_source_item(source_id, {
+        "source_type": "job_board", "source_url": "https://example.com/j/1", "title": "Acme Software Engineer Intern",
+        "normalized_title": "acme software engineer intern", "published_at": now, "fetched_at": now,
+        "text_content": "x", "summary": "x", "extracted_entities": ["Acme"], "extracted_roles": ["internship"],
+        "freshness_score": 50, "relevance_score": 50, "duplicate_hash": "h1", "metadata": {"company": "Acme"},
+    })
+    with db.connect() as conn:  # first seen 45 days ago, still on the board today
+        conn.execute("UPDATE source_items SET created_at = datetime('now', '-45 day') WHERE id = ?", (item_id,))
+    assert not db.recent_source_items(days=30)
+    assert [item["id"] for item in db.listed_job_items(days=3)] == [item_id]
+    with db.connect() as conn:  # gone from the board for a week: closed
+        conn.execute("UPDATE source_items SET fetched_at = datetime('now', '-7 day') WHERE id = ?", (item_id,))
+    assert not db.listed_job_items(days=3)
+
+
+def test_show_and_classic_formats_share_todays_postings(tmp_path: Path) -> None:
+    planner = _FakePlanner()
+    show = sp.ShowPlanner(_db(tmp_path), Settings(posts_per_day=5), RUN, planner)
+    assert show.ctx.used_urls is planner.used_urls  # a posting is used once a day, whichever arm takes it
+
+
+def test_library_segments_never_outrun_their_library() -> None:
+    from app.writing import content_library
+
+    caps = sp.sustain_caps(None, {"pov": pov.SPEC, "oa": oa.SPEC, "higher_lower": hl.SPEC})
+    assert "higher_lower" not in caps  # real postings, no library
+    assert caps["pov"] == len(content_library.items("pov_memes")) * 7 // pov.REPEAT_DAYS
+    assert caps["oa"] == len(content_library.items("code_puzzles")) * 7 // oa.REPEAT_DAYS
+    scaling = sp.ArmStats("pov", status="scale")
+    assert sp.caps_for(scaling, RUN, 5, caps["pov"]) == (3, caps["pov"])  # scaling, but within the library
+    assert sp.caps_for(sp.ArmStats("oa"), RUN, 5, 99) == (1, 4)  # the plan's cap still applies
+    assert sp.caps_for(sp.ArmStats("x", status="retired", last_post=RUN), RUN, 5, 3) == (0, 0)

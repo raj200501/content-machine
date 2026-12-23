@@ -151,5 +151,7 @@ SPEC = register(SegmentSpec(
     series=SERIES,
     voice_mode="tts",
     fiction=True,
+    library="code_puzzles",
+    repeat_days=REPEAT_DAYS,
     description="A few lines of Python, three seconds to answer, then the output and why.",
 ))

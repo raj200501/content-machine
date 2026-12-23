@@ -142,5 +142,7 @@ SPEC = register(SegmentSpec(
     series=SERIES,
     voice_mode="none",
     fiction=True,
+    library="pov_memes",
+    repeat_days=REPEAT_DAYS,
     description="A voice-free beat from the intern's week with a payoff card of real tips.",
 ))
