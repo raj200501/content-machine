@@ -736,7 +736,9 @@ class Database:
         hook: str,
         script_hash: str,
         metadata: dict[str, Any],
+        published_at: str | None = None,
     ) -> None:
+        # published_at: when the post went live, if not now (a post found already live).
         with self.connect() as conn:
             conn.execute(
                 """
@@ -749,7 +751,7 @@ class Database:
                     publish_job_id,
                     script_id,
                     instagram_media_id,
-                    iso_now(),
+                    published_at or iso_now(),
                     caption,
                     hook,
                     script_hash,

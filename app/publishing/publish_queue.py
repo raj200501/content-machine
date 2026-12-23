@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.config import Settings
@@ -26,6 +28,11 @@ FAILURES_WITHOUT_NEW_FEATURES = 2
 # A reel whose container Meta refuses this many times with nothing optional left on it
 # but the AI label is not tried again: it is never posted without the label.
 AI_LABEL_MAX_REFUSALS = 3
+# Before a live post, the account's newest posts are read once per run: a reel whose
+# caption already went live within this window (its record lost, e.g. a run whose state
+# was never saved) is not posted again.
+DUPLICATE_WINDOW = timedelta(hours=48)
+RECENT_POSTS_CHECKED = 10
 
 
 def ai_label_required(render_meta: dict) -> bool:
@@ -110,6 +117,122 @@ def _hold_for_label(db: Database, job: dict, exc: PinnedFieldRefused, attempts: 
     stats["failed"] += 1
     stats["ai_label_refused"] = stats.get("ai_label_refused", 0) + 1
     stats.setdefault("errors", []).append(reason[:300])
+
+
+def caption_hash(caption: object) -> str:
+    """Hash of a caption with its whitespace normalized ('' for an empty caption)."""
+
+    text = " ".join(str(caption or "").split())
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else ""
+
+
+def _live_time(stamp: object) -> datetime | None:
+    """A Graph API timestamp ("2026-12-20T10:00:00+0000") as an aware datetime, or None."""
+
+    text = str(stamp or "").strip()
+    if not text:
+        return None
+    text = re.sub(r"Z$", "+00:00", text)
+    text = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", text)
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+class LiveTwins:
+    """The account's newest posts, read at most once per run and only when a reel is due.
+
+    ``find`` returns the post that already carries one of a reel's captions and went live
+    within DUPLICATE_WINDOW (a post whose time cannot be read counts as recent), else None.
+    When the posts cannot be read, nothing is found and publishing goes ahead as usual.
+    """
+
+    def __init__(self, publisher: InstagramMetaPublisher) -> None:
+        self.publisher = publisher
+        self.posts: list[dict] | None = None
+        self.read = False
+
+    def find(self, captions: list[str], now: datetime) -> dict | None:
+        if not self.read:
+            self.read = True
+            try:
+                self.posts = self.publisher.recent_media(limit=RECENT_POSTS_CHECKED)
+            except Exception as exc:  # the check is best-effort; publishing goes ahead
+                LOG.info("Duplicate check skipped (%s)", type(exc).__name__)
+                self.posts = None
+        wanted = {digest for digest in (caption_hash(caption) for caption in captions) if digest}
+        if not self.posts or not wanted:
+            return None
+        current = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+        for post in self.posts:
+            if caption_hash(post.get("caption")) not in wanted:
+                continue
+            when = _live_time(post.get("timestamp"))
+            if when is None or current - when <= DUPLICATE_WINDOW:
+                return post
+        return None
+
+
+def _captions_to_match(db: Database, job: dict) -> list[str]:
+    """The captions this reel could have gone out with: its own, and with its add-on's question."""
+
+    captions = [str(job.get("caption") or "")]
+    try:
+        script = db.script_by_id(int(job["script_id"])) or {}
+        addon, _reason = normalize_addon((json_loads(script.get("metadata_json"), default={}) or {}).get("addon"))
+        if addon:
+            captions.append(caption_for_addon(captions[0], addon))
+    except Exception as exc:
+        LOG.info("Add-on caption not checked for job %s (%s)", job.get("id"), type(exc).__name__)
+    return captions
+
+
+def _media_recorded(db: Database, media_id: str) -> bool:
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT 1 FROM published_posts WHERE instagram_media_id = ? LIMIT 1", (media_id,)
+        ).fetchone() is not None
+
+
+def _skip_live_twin(db: Database, job: dict, twin: dict, attempts: int, stats: dict) -> None:
+    """The reel's caption is already live: record that post instead of posting a second one.
+
+    A post no other job claims is this reel, published by a run whose record was lost: the
+    job is marked published with that media ID and the post is recorded with its real
+    time. A post another job already claims makes this one a duplicate (blocked_duplicate).
+    """
+
+    media_id = str(twin.get("id") or "")
+    when = _live_time(twin.get("timestamp"))
+    note = {"media_id": media_id, "live_at": when.isoformat() if when else str(twin.get("timestamp") or "")}
+    if not media_id or _media_recorded(db, media_id):
+        LOG.warning("Job %s not published: the same caption is already live on another recorded post", job["id"])
+        db.update_publish_job(
+            job["id"], status="blocked_duplicate", attempts=attempts,
+            last_error="duplicate-prevention block: the same caption is already live",
+            metadata_json=json_dumps({**_job_meta(job), "duplicate_guard": note}),
+        )
+        stats["blocked_duplicates"] += 1
+        return
+    LOG.warning("Job %s not published again: its caption is already live as media %s", job["id"], media_id)
+    db.update_publish_job(
+        job["id"], status="published", instagram_media_id=media_id, attempts=attempts,
+        last_error="already live (found by the duplicate check); not posted again",
+        metadata_json=json_dumps({**_job_meta(job), "duplicate_guard": note}),
+    )
+    db.insert_published_post(
+        publish_job_id=job["id"],
+        script_id=job["script_id"],
+        instagram_media_id=media_id,
+        caption=str(twin.get("caption") or job["caption"]),
+        hook=job["hook"],
+        script_hash=script_hash(job["full_script"]),
+        metadata={"mode": "live", "instagram_media_id": media_id, "duplicate_guard": note},
+        published_at=when.astimezone(timezone.utc).isoformat() if when else None,
+    )
+    stats["already_live"] = stats.get("already_live", 0) + 1
 
 
 def _reel_extras(db: Database, settings: Settings, job: dict, render_meta: dict, now: datetime) -> tuple[dict, dict]:
@@ -237,6 +360,7 @@ def publish_due_jobs(
     recent_posts = db.recent_published_posts(30)
     stats = {"published": 0, "blocked_duplicates": 0, "failed": 0, "missing_media": 0}
     handled = 0
+    live_twins = None if settings.dry_run else LiveTwins(publisher)
 
     for job in due_jobs:
         if direct:
@@ -256,6 +380,15 @@ def publish_due_jobs(
             )
             stats["blocked_duplicates"] += 1
             continue
+        if live_twins is not None:
+            try:
+                twin = live_twins.find(_captions_to_match(db, job), run_now)
+            except Exception as exc:  # a failed check never stops a post
+                LOG.info("Duplicate check skipped for job %s (%s)", job["id"], type(exc).__name__)
+                twin = None
+            if twin is not None:
+                _skip_live_twin(db, job, twin, current_attempts, stats)
+                continue
 
         db.update_publish_job(job["id"], status="publishing", attempts=current_attempts)
         try:

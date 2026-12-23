@@ -5,10 +5,18 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from app.config import Settings
 from app.db import Database
 from app.publishing import publish_queue
 from app.publishing.instagram_meta import InstagramMetaPublisher
+
+
+@pytest.fixture(autouse=True)
+def _no_meta_reads(monkeypatch):
+    # The best-effort reads (the duplicate check, the AI label read-back) stay offline too.
+    monkeypatch.setattr(InstagramMetaPublisher, "_read_once", lambda self, *args, **kwargs: None)
 
 
 def _setup(tmp_path: Path, **overrides) -> tuple[Settings, Database]:

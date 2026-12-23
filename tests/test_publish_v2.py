@@ -41,9 +41,14 @@ class Reply:
 class FakeMeta:
     """Every HTTP call the publisher makes, answered like Meta would."""
 
-    def __init__(self, publish_reply=None, reads=None, containers=(), refuse=None, statuses=(), label_reply=None) -> None:
+    def __init__(self, publish_reply=None, reads=None, containers=(), refuse=None, statuses=(), label_reply=None,
+                 live_media=None) -> None:
         self.publish_reply = publish_reply or {"id": "m1"}
         self.reads = reads or {}
+        # The account's newest posts, read once per run before posting (the duplicate check);
+        # a Reply or an exception replaces the listing. Kept out of .paths.
+        self.live_media = live_media if live_media is not None else []
+        self.media_reads = 0
         # The AI label read-back after publishing, kept out of .paths.
         self.label_reply = label_reply if label_reply is not None else Reply({"id": "m1"})
         self.label_reads: list[str] = []
@@ -66,6 +71,11 @@ class FakeMeta:
             if isinstance(self.label_reply, Exception):
                 raise self.label_reply
             return self.label_reply
+        if method == "GET" and path == "123/media":
+            self.media_reads += 1
+            if isinstance(self.live_media, Exception):
+                raise self.live_media
+            return self.live_media if isinstance(self.live_media, Reply) else Reply({"data": self.live_media})
         self.paths.append(path)
         if method == "POST" and path == "123/media":
             self.sent.append(dict(kwargs["data"]))
@@ -669,6 +679,7 @@ def test_dry_run_records_the_planned_features_without_any_network(tmp_path: Path
 
 def test_carousels_are_unchanged(tmp_path: Path, monkeypatch) -> None:
     settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch)  # answers the duplicate check before posting
     slide = tmp_path / "slide.jpg"
     slide.write_bytes(b"jpg")
     seen = []
@@ -681,7 +692,7 @@ def test_carousels_are_unchanged(tmp_path: Path, monkeypatch) -> None:
 
     assert _publish(db, settings)["published"] == 1
 
-    assert seen == ["cap 1"]
+    assert seen == ["cap 1"] and fake.media_reads == 1
     job_meta, caption, post_meta = _records(db, script_id)
     assert job_meta == {} and caption == "cap 1" and post_meta == {"instagram_media_id": "m9"}
 

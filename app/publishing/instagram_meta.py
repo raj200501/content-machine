@@ -77,6 +77,7 @@ CHECK_TIMEOUT_SECONDS = 4  # each post-publish check; they never hold a post up 
 # room to publish what is ready and to save the run's state before the job is killed.
 POLL_DEADLINE_MARGIN_SECONDS = 30
 AUDIO_LIST_TIMEOUT_SECONDS = 10
+RECENT_MEDIA_TIMEOUT_SECONDS = 10  # the duplicate check before a post (publish_queue)
 MAX_COVER_BYTES = 8 * 1024 * 1024
 
 
@@ -722,6 +723,24 @@ class InstagramMetaPublisher:
             kind = str(data.get("media_audio_type") or "").upper()
             checks["audio_verified"] = True if kind == "MUSIC" else False if kind == "ORIGINAL_SOUND" else None
         return checks
+
+    def recent_media(self, limit: int = 10) -> list[dict] | None:
+        """The account's newest posts (id, caption, timestamp), newest first.
+
+        One short GET without retries; None when they cannot be read (never raises)."""
+
+        try:
+            _token, ig_user_id = self.publish_credentials()
+        except Exception as exc:
+            LOG.info("Recent posts not read (%s)", type(exc).__name__)
+            return None
+        data = self._read_once(
+            f"{ig_user_id}/media", "recent media", timeout=RECENT_MEDIA_TIMEOUT_SECONDS,
+            fields="caption,timestamp", limit=str(limit),
+        )
+        if not data or not isinstance(data.get("data"), list):
+            return None
+        return [item for item in data["data"] if isinstance(item, dict)]
 
     def read_ai_label(self, media_id: str) -> bool | None:
         """Whether a published reel carries the AI label, as Meta reads it back.
