@@ -41,9 +41,17 @@ class Reply:
 class FakeMeta:
     """Every HTTP call the publisher makes, answered like Meta would."""
 
-    def __init__(self, publish_reply=None, reads=None, containers=(), refuse=None, statuses=()) -> None:
+    def __init__(self, publish_reply=None, reads=None, containers=(), refuse=None, statuses=(), label_reply=None,
+                 live_media=None) -> None:
         self.publish_reply = publish_reply or {"id": "m1"}
         self.reads = reads or {}
+        # The account's newest posts, read once per run before posting (the duplicate check);
+        # a Reply or an exception replaces the listing. Kept out of .paths.
+        self.live_media = live_media if live_media is not None else []
+        self.media_reads = 0
+        # The AI label read-back after publishing, kept out of .paths.
+        self.label_reply = label_reply if label_reply is not None else Reply({"id": "m1"})
+        self.label_reads: list[str] = []
         self.container_replies = list(containers)
         self.refuse = refuse  # container fields -> Meta's refusal, or None to accept
         self.status = "FINISHED"  # the container's processing status
@@ -58,6 +66,16 @@ class FakeMeta:
             return Reply({"success": True})
         assert url.startswith("https://graph.facebook.com/v24.0/"), "only Meta's API is called"
         path = url.split("/v24.0/", 1)[1]
+        if method == "GET" and (kwargs.get("params") or {}).get("fields") == "is_ai_generated":
+            self.label_reads.append(path)
+            if isinstance(self.label_reply, Exception):
+                raise self.label_reply
+            return self.label_reply
+        if method == "GET" and path == "123/media":
+            self.media_reads += 1
+            if isinstance(self.live_media, Exception):
+                raise self.live_media
+            return self.live_media if isinstance(self.live_media, Reply) else Reply({"data": self.live_media})
         self.paths.append(path)
         if method == "POST" and path == "123/media":
             self.sent.append(dict(kwargs["data"]))
@@ -325,7 +343,7 @@ def test_a_last_resort_drop_does_not_count_against_the_add_on(tmp_path: Path, mo
     assert _publish(db, settings)["published"] == 1
 
     assert _optional(fake.sent[1]) == {"thumb_offset", "is_ai_generated"}  # first without the new features
-    assert _optional(fake.sent[2]) == set()
+    assert _optional(fake.sent[2]) == {"is_ai_generated"}  # the voiced reel keeps its AI label
     features = _records(db, script_id)[0]["features"]
     assert features["refused"] == features["suspected"] == [] and "addon" in features["dropped"]  # that did not help
     assert _health(db) == {}  # unknown which field it was: nothing counted
@@ -342,7 +360,8 @@ def test_a_guess_that_did_not_help_is_not_counted_against_the_track(tmp_path: Pa
     assert _publish(db, settings)["published"] == 1
 
     assert [_optional(sent) for sent in fake.sent] == [
-        {"audio_configuration", "thumb_offset", "is_ai_generated"}, {"thumb_offset", "is_ai_generated"}, set()]
+        {"audio_configuration", "thumb_offset", "is_ai_generated"}, {"thumb_offset", "is_ai_generated"},
+        {"is_ai_generated"}]
     features = _records(db, script_id)[0]["features"]
     assert features["refused"] == [] and features["audio_id"] is None
     assert _health(db) == {} and feature_enabled(db, "ig_audio", _now(settings))
@@ -660,6 +679,7 @@ def test_dry_run_records_the_planned_features_without_any_network(tmp_path: Path
 
 def test_carousels_are_unchanged(tmp_path: Path, monkeypatch) -> None:
     settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch)  # answers the duplicate check before posting
     slide = tmp_path / "slide.jpg"
     slide.write_bytes(b"jpg")
     seen = []
@@ -672,7 +692,7 @@ def test_carousels_are_unchanged(tmp_path: Path, monkeypatch) -> None:
 
     assert _publish(db, settings)["published"] == 1
 
-    assert seen == ["cap 1"]
+    assert seen == ["cap 1"] and fake.media_reads == 1
     job_meta, caption, post_meta = _records(db, script_id)
     assert job_meta == {} and caption == "cap 1" and post_meta == {"instagram_media_id": "m9"}
 

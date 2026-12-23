@@ -43,9 +43,9 @@ def test_gate_script_wakes_up_for_the_evening_insights(tmp_path: Path) -> None:
 def test_tick_reports_a_failed_learning_step_and_carries_on(monkeypatch, tmp_path: Path) -> None:
     settings = live_settings(tmp_path)
     seen = {}
-    monkeypatch.setattr(automation_tick, "_tick", lambda db, s, now=None: {"insights": {"updated": 3}})
+    monkeypatch.setattr(automation_tick, "_tick", lambda db, s, now=None, **kw: {"insights": {"updated": 3}})
 
-    def fake_after(db, s, current, ran_insights=False):
+    def fake_after(db, s, current, ran_insights=False, **kw):
         seen["ran_insights"] = ran_insights
         return {"insights_pm": {"same_run": 1}}
 

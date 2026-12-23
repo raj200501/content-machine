@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   preview:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       PIPER_VOICE: en_US-lessac-medium
@@ -42,8 +42,8 @@ jobs:
           if ! command -v ffmpeg >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
       - name: Install Python dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python -m pip install --upgrade pip -c constraints.txt || python -m pip install --upgrade pip
+          pip install -r requirements.txt -c constraints.txt || { echo "::warning::constraints.txt did not resolve; installing without it."; pip install -r requirements.txt; }
       - name: Restore voice models
         uses: actions/cache@v4
         with:

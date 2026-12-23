@@ -13,6 +13,7 @@ from urllib.parse import quote
 import requests
 
 from app.config import Settings
+from app.deadline import Deadline
 from app.publishing.addons import addon_params, caption_for_addon
 from app.retry_utils import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 from app.utils import ensure_directory, slugify
@@ -30,14 +31,19 @@ LOG = logging.getLogger(__name__)
 
 # Optional reel container features. When Meta refuses one, the container is retried
 # without just that feature (at most twice); thumb_offset, the AI label and the
-# cover are kept whenever possible.
+# cover are kept whenever possible. A pinned feature is never left out: the AI label
+# of a reel with a synthetic voice. When Meta refuses a container that carries nothing
+# but the required fields and the pinned ones, the reel is not published at all
+# (PinnedFieldRefused) rather than published without them.
 MAX_FEATURE_RETRIES = 2
 # The features this package adds; thumb_offset, the AI label and trial params went out
 # for months before them. When Meta's refusal names no field, the first retry leaves
 # out all of these together and keeps the older ones; only a retry after that leaves
-# out every optional field, as before. Errors Meta calls temporary drop nothing
+# out every optional field that is not pinned. Errors Meta calls temporary drop nothing
 # (TRANSIENT_* below).
 NEW_FEATURES = ("audio_name", "audio", "cover", "addon")
+# The container field each pinnable feature carries (for messages).
+PINNED_FIELDS = {"ai_label": "is_ai_generated"}
 ADDON_SUBCODES = range(2207101, 2207108)  # Caption add-ons guide, "Error codes"
 FEATURE_SUBCODES = {2207057: "thumb_offset", 2207004: "cover", 2207005: "cover", 2207009: "cover"}
 FEATURE_WORDS = (
@@ -52,7 +58,7 @@ FEATURE_WORDS = (
 # Auth, throttling, the daily limit, a restricted account or a spam block: dropping a
 # field cannot help, so these are never retried. 80002 (Instagram) and 80001 (Page
 # token) are Meta's rate limits, where Meta says to stop calling (Graph API "Rate Limits").
-NO_RETRY_CODES = {4, 17, 32, 190, 613, 80001, 80002}
+NO_RETRY_CODES = {4, 17, 32, 102, 190, 613, 80001, 80002}
 NO_RETRY_SUBCODES = {2207042, 2207050, 2207051}
 # Errors Meta documents as temporary ("try again"): Graph API codes 1 and 2 (unless the
 # subcode names a field: code 1 also carries the thumbnail-offset refusal), Instagram's
@@ -67,7 +73,11 @@ TRANSIENT_PAUSE_SECONDS = 3
 # without the new features; that wait is shorter, to stay well inside the run's limit.
 RETRY_READY_SECONDS = 300
 CHECK_TIMEOUT_SECONDS = 4  # each post-publish check; they never hold a post up for long
+# Container polling stops this long before the run's time limit (app/deadline.py), leaving
+# room to publish what is ready and to save the run's state before the job is killed.
+POLL_DEADLINE_MARGIN_SECONDS = 30
 AUDIO_LIST_TIMEOUT_SECONDS = 10
+RECENT_MEDIA_TIMEOUT_SECONDS = 10  # the duplicate check before a post (publish_queue)
 MAX_COVER_BYTES = 8 * 1024 * 1024
 
 
@@ -85,6 +95,15 @@ class MetaAPIError(RuntimeError):
 
 class ContainerFailed(RuntimeError):
     """Meta took the container but could not finish it (status ERROR or EXPIRED)."""
+
+
+class PinnedFieldRefused(MetaAPIError):
+    """Meta refused a container that carried only its required fields and the pinned ones
+    (the AI label). Nothing was published: a reel never goes out without a pinned field."""
+
+    def __init__(self, message: str, code: int | None = None, subcode: int | None = None, pinned=()) -> None:
+        super().__init__(message, code=code, subcode=subcode)
+        self.pinned = tuple(pinned)
 
 
 def _never_retry(exc: MetaAPIError) -> bool:
@@ -133,8 +152,10 @@ def _safe_request_error(exc: requests.RequestException, path: str) -> requests.R
 class InstagramMetaPublisher:
     """Publish reels through the official Content Publishing API."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, deadline: Deadline | None = None) -> None:
         self.settings = settings
+        # The run's time limit (app/deadline.py): container polling stops before it.
+        self.deadline = deadline
         self.session = requests.Session()
         self._publish_credentials: tuple[str, str] | None = None
         self._followers: int | None = None
@@ -311,14 +332,17 @@ class InstagramMetaPublisher:
         if self.settings.delete_staged_media_after_publish and staged_path.exists():
             staged_path.unlink(missing_ok=True)
 
-    def token_status(self) -> dict:
-        """What Meta reports about the access token (validity, expiry, data access, permissions)."""
+    def token_status(self, self_check: bool = False) -> dict:
+        """What Meta reports about the access token (validity, expiry, data access, permissions).
+
+        Checked with the app's credentials when both are set, else (or with ``self_check``)
+        with the token itself."""
 
         token = self.settings.instagram_access_token
         if not token:
             return {}
         app_id, app_secret = self.settings.instagram_app_id, self.settings.instagram_app_secret
-        checker = f"{app_id}|{app_secret}" if app_id and app_secret else token
+        checker = f"{app_id}|{app_secret}" if app_id and app_secret and not self_check else token
         info = self._request("GET", "debug_token", params={"input_token": token, "access_token": checker}).get("data") or {}
         return {
             "valid": bool(info.get("is_valid")),
@@ -350,13 +374,16 @@ class InstagramMetaPublisher:
         followers = self.followers_count()
         return followers is not None and followers >= self.settings.trial_reels_min_followers
 
-    def _base_features(self, thumb_offset_ms: int | None, trial: bool) -> dict[str, dict[str, str]]:
+    def _base_features(
+        self, thumb_offset_ms: int | None, trial: bool, ai_label: bool = False
+    ) -> dict[str, dict[str, str]]:
         features: dict[str, dict[str, str]] = {}
         if thumb_offset_ms is not None:
             # Cover frame: the moment the hook is fully on screen.
             features["thumb_offset"] = {"thumb_offset": str(int(thumb_offset_ms))}
-        if self.settings.label_ai_generated:
+        if self.settings.label_ai_generated or ai_label:
             # The voice is synthetic; Meta asks for realistic synthetic audio to be disclosed.
+            # ai_label (a synthetic voice) sends it whatever LABEL_AI_GENERATED says.
             features["ai_label"] = {"is_ai_generated": "true"}
         if trial:
             # Shown to non-followers first; shared to followers automatically if it performs.
@@ -364,15 +391,20 @@ class InstagramMetaPublisher:
         return features
 
     def _open_container(
-        self, payload: dict[str, str], features: dict[str, dict[str, str]], label: str
+        self, payload: dict[str, str], features: dict[str, dict[str, str]], label: str, pinned=()
     ) -> tuple[dict, dict[str, dict[str, str]], dict[str, list[str]]]:
-        """POST a reel container with its optional features; none of them ever blocks the post.
+        """POST a reel container with its optional features; none of them ever blocks the post,
+        and none of the ``pinned`` ones is ever left out.
 
         When Meta refuses the container it is sent again, at most MAX_FEATURE_RETRIES times:
         after an error Meta calls temporary, unchanged; after an error that names a
         feature, without just that feature; after any other refusal, first without the
-        new features (NEW_FEATURES), then without every optional field, as before. A
-        feature's fields may override the payload (an add-on brings its caption).
+        new features (NEW_FEATURES), then without every optional field that is not
+        pinned. A pinned feature stays even when Meta's error names it. When Meta refuses
+        a container that carries nothing but the required fields and the pinned ones
+        (and the error is not a temporary one), PinnedFieldRefused is raised: nothing is
+        published without them. A feature's fields may override the payload (an add-on
+        brings its caption).
 
         Returns (Meta's reply, the features it accepted, the record of those left out:
         "dropped" all of them, "refused" those Meta refused, "suspected" new features
@@ -385,6 +417,7 @@ class InstagramMetaPublisher:
 
         token, ig_user_id = self.publish_credentials()
         features = dict(features)
+        pinned = frozenset(name for name in pinned if name in features)
         record: dict[str, list[str]] = {"dropped": [], "refused": [], "suspected": []}
         pending: dict | None = None  # the last drop, blamed once the next try bears it out
         pauses = 0
@@ -396,7 +429,12 @@ class InstagramMetaPublisher:
                 if pending and pending["named"] and pending["error"] != str(exc):
                     record["refused"] += pending["names"]  # Meta named it, and its error went away without it
                 pending = None
-                if retry_number == MAX_FEATURE_RETRIES or _never_retry(exc):
+                if _never_retry(exc):
+                    raise
+                droppable = {name: group for name, group in features.items() if name not in pinned}
+                if pinned and not droppable and not _is_transient(exc):
+                    raise self._pinned_refusal(exc, pinned, label) from exc
+                if retry_number == MAX_FEATURE_RETRIES:
                     raise
                 if _is_transient(exc):
                     pauses += 1
@@ -406,16 +444,16 @@ class InstagramMetaPublisher:
                     )
                     time.sleep(TRANSIENT_PAUSE_SECONDS * pauses)
                     continue
-                if not features:
+                if not droppable:
                     raise
-                named = _named_feature(exc, features)
-                new = [name for name in NEW_FEATURES if name in features]
+                named = _named_feature(exc, droppable)  # a pinned feature is never dropped, even when named
+                new = [name for name in NEW_FEATURES if name in droppable]
                 if named:
                     names, blame = [named], "refused"
                 elif new:
                     names, blame = new, "refused" if len(new) == 1 else "suspected"
                 else:
-                    names, blame = list(features), None  # the last resort blames none
+                    names, blame = list(droppable), None  # the last resort blames none and keeps the pinned
                 LOG.warning(
                     "%s container refused (code %s, subcode %s); retrying without %s",
                     label, exc.code, exc.subcode, ", ".join(names),
@@ -429,6 +467,19 @@ class InstagramMetaPublisher:
                     record[pending["blame"]] += pending["names"]
                 return data, features, record
         raise AssertionError("unreachable")  # pragma: no cover
+
+    @staticmethod
+    def _pinned_refusal(exc: MetaAPIError, pinned: frozenset[str], label: str) -> PinnedFieldRefused:
+        fields = ", ".join(sorted(PINNED_FIELDS.get(name, name) for name in pinned))
+        LOG.warning(
+            "%s container refused with only its required fields and %s (code %s, subcode %s); not published without it",
+            label, fields, exc.code, exc.subcode,
+        )
+        return PinnedFieldRefused(
+            f"{label} not published: Meta refused its container even with only the required fields and "
+            f"{fields}, and a reel never goes out without {fields}. {exc}",
+            code=exc.code, subcode=exc.subcode, pinned=sorted(pinned),
+        )
 
     def _upload_uri(self, data: dict) -> tuple[str, str]:
         container_id = str(data["id"])
@@ -452,26 +503,32 @@ class InstagramMetaPublisher:
         caption: str,
         thumb_offset_ms: int | None = None,
         trial: bool = False,
+        ai_label_required: bool = True,
     ) -> str:
         payload = {"media_type": "REELS", "video_url": video_url, "caption": caption, "share_to_feed": "true"}
-        data = self._open_container(payload, self._base_features(thumb_offset_ms, trial), "Reel")[0]
+        pinned = ("ai_label",) if ai_label_required else ()
+        data = self._open_container(payload, self._base_features(thumb_offset_ms, trial, ai_label_required), "Reel", pinned)[0]
         return str(data["id"])
 
     def create_resumable_container(
         self,
         caption: str,
         thumb_offset_ms: int | None = None,
+        ai_label_required: bool = True,
     ) -> tuple[str, str]:
         """Open a reel container whose video is uploaded by us, not fetched from a URL.
 
         Returns (container_id, upload_uri). Meta documents fewer optional fields
-        for resumable reels, so anything rejected is dropped rather than blocking.
+        for resumable reels, so anything rejected is dropped rather than blocking,
+        except the AI label while ``ai_label_required`` (a synthetic voice).
         """
 
         # trial_params is not among the fields Meta documents for resumable uploads,
         # so trials stay on the URL path.
         payload = {"media_type": "REELS", "upload_type": "resumable", "caption": caption}
-        data = self._open_container(payload, self._base_features(thumb_offset_ms, False), "Resumable reel")[0]
+        pinned = ("ai_label",) if ai_label_required else ()
+        features = self._base_features(thumb_offset_ms, False, ai_label_required)
+        data = self._open_container(payload, features, "Resumable reel", pinned)[0]
         return self._upload_uri(data)
 
     def _uploaded_bytes(self, container_id: str) -> int:
@@ -553,9 +610,19 @@ class InstagramMetaPublisher:
         return accounts
 
     def poll_until_ready(self, creation_id: str, timeout_seconds: int = 600, interval_seconds: int = 10) -> dict:
+        """Wait for Meta to finish a container. With a run deadline (self.deadline), polling
+        stops POLL_DEADLINE_MARGIN_SECONDS before it, after at least one check."""
+
         token, _ = self.publish_credentials()
+        limited = False
+        if self.deadline is not None and self.deadline.limited:
+            room = self.deadline.left() - POLL_DEADLINE_MARGIN_SECONDS
+            if room < timeout_seconds:
+                timeout_seconds, limited = max(room, 0.0), True
         deadline = time.time() + timeout_seconds
-        while time.time() < deadline:
+        checked = False
+        while not checked or time.time() < deadline:
+            checked = True
             data = self._request(
                 "GET",
                 creation_id,
@@ -569,7 +636,15 @@ class InstagramMetaPublisher:
                 return data
             if status_code in {"ERROR", "EXPIRED"}:
                 raise ContainerFailed(f"Meta container failed: {data}")
-            time.sleep(interval_seconds)
+            pause = min(interval_seconds, deadline - time.time()) if limited else interval_seconds
+            if pause <= 0:
+                break
+            time.sleep(pause)
+        if limited:
+            LOG.warning("Stopped polling container %s: the run's time limit is near", creation_id)
+            raise TimeoutError(
+                f"Stopped waiting for Meta media container {creation_id}: the run's time limit is near"
+            )
         raise TimeoutError(f"Timed out waiting for Meta media container {creation_id}")
 
     def publish_container_response(self, creation_id: str) -> dict:
@@ -652,6 +727,39 @@ class InstagramMetaPublisher:
             checks["audio_verified"] = True if kind == "MUSIC" else False if kind == "ORIGINAL_SOUND" else None
         return checks
 
+    def recent_media(self, limit: int = 10) -> list[dict] | None:
+        """The account's newest posts (id, caption, timestamp), newest first.
+
+        One short GET without retries; None when they cannot be read (never raises)."""
+
+        try:
+            _token, ig_user_id = self.publish_credentials()
+        except Exception as exc:
+            LOG.info("Recent posts not read (%s)", type(exc).__name__)
+            return None
+        data = self._read_once(
+            f"{ig_user_id}/media", "recent media", timeout=RECENT_MEDIA_TIMEOUT_SECONDS,
+            fields="caption,timestamp", limit=str(limit),
+        )
+        if not data or not isinstance(data.get("data"), list):
+            return None
+        return [item for item in data["data"] if isinstance(item, dict)]
+
+    def read_ai_label(self, media_id: str) -> bool | None:
+        """Whether a published reel carries the AI label, as Meta reads it back.
+
+        One short read; None when the API does not expose the field or the read fails.
+        """
+
+        data = self._read_once(media_id, "is_ai_generated", fields="is_ai_generated")
+        if not data or "is_ai_generated" not in data:
+            return None
+        value = data["is_ai_generated"]
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().lower()
+        return True if text in {"true", "1"} else False if text in {"false", "0"} else None
+
     def publish_carousel(self, slide_paths: list[Path], caption: str, slug: str) -> dict:
         """Publish an image carousel (2-10 JPEG slides)."""
 
@@ -730,6 +838,7 @@ class InstagramMetaPublisher:
         audio: dict | None = None,
         cover_path: Path | None = None,
         audio_name: str = "",
+        ai_label_required: bool = True,
     ) -> dict:
         """Publish one reel.
 
@@ -739,6 +848,12 @@ class InstagramMetaPublisher:
         Meta refuses it, and all of them if Meta takes the container but cannot finish
         it (then one more container goes without them; the reel goes out with its own
         sound). ``result["features"]`` records what was applied and verified.
+
+        ``ai_label_required`` (a synthetic voice; pass False only for a voice-free reel)
+        pins the AI label: it is never dropped, and if Meta refuses the container with
+        nothing else optional left on it, PinnedFieldRefused is raised and nothing is
+        published. ``result["ai_label_sent"]`` and ``result["ai_label_read"]`` (Meta's
+        read-back: True, False or None when it cannot tell) record the label.
         """
 
         staged_path, media_url, object_key = self.stage_media(render_path, slug)
@@ -770,8 +885,9 @@ class InstagramMetaPublisher:
         else:
             payload = {"media_type": "REELS", "video_url": media_url, "caption": caption, "share_to_feed": "true"}
         label = "Resumable reel" if resumable else "Reel"
+        pinned = ("ai_label",) if ai_label_required else ()
         data, accepted, record = self._open_container(
-            payload, {**self._base_features(thumb_offset_ms, trial), **features}, label
+            payload, {**self._base_features(thumb_offset_ms, trial, ai_label_required), **features}, label, pinned
         )
         creation_id = self._send_video(data, staged_path, resumable)
         try:
@@ -785,7 +901,7 @@ class InstagramMetaPublisher:
             # that container finishes.
             LOG.warning("%s %s; trying once more without %s", label, exc, ", ".join(extras))
             older = {name: fields for name, fields in accepted.items() if name not in extras}
-            data, accepted, retry_record = self._open_container(payload, older, label)
+            data, accepted, retry_record = self._open_container(payload, older, label, pinned)
             creation_id = self._send_video(data, staged_path, resumable)
             container_status = self.poll_until_ready(creation_id, timeout_seconds=RETRY_READY_SECONDS)
             record["dropped"] += extras
@@ -814,6 +930,15 @@ class InstagramMetaPublisher:
             applied.update(self.verify_features(media_id, applied, reply))
         except Exception as exc:  # pragma: no cover - checks are best-effort by design
             LOG.info("Feature checks skipped (%s)", type(exc).__name__)
+        result["ai_label_sent"] = "ai_label" in accepted
+        result["ai_label_read"] = None
+        if result["ai_label_sent"]:
+            try:  # best-effort: the reel is out whatever the read-back says
+                result["ai_label_read"] = self.read_ai_label(media_id)
+            except Exception as exc:  # pragma: no cover - read_ai_label never raises
+                LOG.info("AI label read-back skipped (%s)", type(exc).__name__)
+            if result["ai_label_read"] is False:
+                LOG.warning("Reel %s went out with the AI label, but Meta reads it back as unlabelled", media_id)
         for staged in [(staged_path, object_key)] + ([(cover[0], cover[2])] if cover else []):
             try:
                 self.cleanup_staged_media(*staged)

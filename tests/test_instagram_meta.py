@@ -45,6 +45,8 @@ def test_instagram_meta_publish_flow(monkeypatch, tmp_path: Path) -> None:
             return DummyResponse({"status_code": "FINISHED"})
         if url.endswith("/123/media_publish"):
             return DummyResponse({"id": "media_1"})
+        if url.endswith("/media_1"):
+            return DummyResponse({"is_ai_generated": True, "id": "media_1"})
         raise AssertionError(f"Unexpected URL: {url}")
 
     monkeypatch.setattr(publisher.session, "request", fake_request)
@@ -52,8 +54,11 @@ def test_instagram_meta_publish_flow(monkeypatch, tmp_path: Path) -> None:
 
     assert result["creation_id"] == "creation_1"
     assert result["instagram_media_id"] == "media_1"
-    assert len(calls) == 3
+    assert len(calls) == 4  # container, status, publish, then the AI label read-back
     assert calls[0][2]["data"]["video_url"] == "https://cdn.example.com/reels/sample-reel.mp4"
+    assert calls[0][2]["data"]["is_ai_generated"] == "true"
+    assert calls[3][0] == "GET" and calls[3][2]["params"]["fields"] == "is_ai_generated"
+    assert result["ai_label_sent"] is True and result["ai_label_read"] is True
 
 
 def test_instagram_meta_r2_stage_and_cleanup(monkeypatch, tmp_path: Path) -> None:
@@ -300,9 +305,23 @@ def test_rejected_optional_fields_never_block_the_post(monkeypatch, tmp_path: Pa
         return DummyResponse({"id": "creation_9"})
 
     monkeypatch.setattr(publisher.session, "request", fake_request)
-    assert publisher.create_media_container("https://cdn.example.com/v.mp4", "caption", thumb_offset_ms=3000) == "creation_9"
+    # A voice-free reel: the AI label is optional and goes like any other refused field.
+    assert publisher.create_media_container(
+        "https://cdn.example.com/v.mp4", "caption", thumb_offset_ms=3000, ai_label_required=False
+    ) == "creation_9"
     assert "is_ai_generated" in sent[0] and sent[0]["thumb_offset"] == "3000"
     assert "is_ai_generated" not in sent[-1] and sent[-1]["media_type"] == "REELS"
+
+    # A voiced reel (the default): the label is pinned, so a refusal of it blocks the post.
+    import pytest
+
+    from app.publishing.instagram_meta import PinnedFieldRefused
+
+    sent.clear()
+    with pytest.raises(PinnedFieldRefused):
+        publisher.create_media_container("https://cdn.example.com/v.mp4", "caption", thumb_offset_ms=3000)
+    assert all("is_ai_generated" in body for body in sent)
+    assert "thumb_offset" not in sent[-1]  # the other optional field still went first
 
 
 def test_trial_reels_wait_for_follower_threshold(monkeypatch, tmp_path: Path) -> None:
@@ -435,10 +454,21 @@ def test_resumable_container_drops_rejected_optional_fields(monkeypatch, tmp_pat
         return {"id": "c2"}
 
     monkeypatch.setattr(publisher, "_request", lambda method, path, **kw: fake_request(method, path, 0, **kw))
-    container_id, uri = publisher.create_resumable_container("caption", 900)
+    # A voice-free reel: the refused AI label is dropped like any optional field.
+    container_id, uri = publisher.create_resumable_container("caption", 900, ai_label_required=False)
     assert container_id == "c2"
     assert uri == "https://rupload.facebook.com/ig-api-upload/v24.0/c2"
     assert len(bodies) == 2 and "thumb_offset" not in bodies[1]
+
+    # A voiced reel keeps the label: refused with nothing else optional left, nothing is opened.
+    import pytest
+
+    from app.publishing.instagram_meta import PinnedFieldRefused
+
+    bodies.clear()
+    with pytest.raises(PinnedFieldRefused):
+        publisher.create_resumable_container("caption", 900)
+    assert len(bodies) == 2 and all(body.get("is_ai_generated") == "true" for body in bodies)
 
 
 def test_carousels_wait_for_a_public_url(monkeypatch, tmp_path: Path) -> None:

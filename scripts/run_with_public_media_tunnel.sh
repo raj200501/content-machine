@@ -29,6 +29,12 @@ if [ -n "${PUBLIC_MEDIA_BASE_URL:-}" ]; then
 fi
 
 if ! command -v cloudflared >/dev/null 2>&1; then
+  if [ "${MEDIA_TUNNEL_FALLBACK:-}" = "resumable" ]; then
+    # CI goes on without cloudflared when its pinned download fails (install_cloudflared.sh).
+    echo "cloudflared is not installed; uploading reels directly to Instagram instead." >&2
+    export INSTAGRAM_UPLOAD_MODE=resumable
+    exec "$@"
+  fi
   cat >&2 <<EOF
 cloudflared is not installed.
 

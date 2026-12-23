@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   inspect:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
       - name: Restore state database
@@ -65,10 +65,9 @@ jobs:
         if: inputs.probe
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
-          curl -fsSL -o cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-          sudo dpkg -i cloudflared.deb
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          ./scripts/install_cloudflared.sh
+          python -m pip install --upgrade pip -c constraints.txt || python -m pip install --upgrade pip
+          pip install -r requirements.txt -c constraints.txt || { echo "::warning::constraints.txt did not resolve; installing without it."; pip install -r requirements.txt; }
       - name: Probe publishing features (creates test containers, never publishes)
         if: inputs.probe
         env:
@@ -92,7 +91,7 @@ jobs:
           VOICE_SAMPLES_ROUND: ${{ inputs.voice_round }}
           VOICE_SAMPLES_VOICES: ${{ inputs.voice_list }}
         run: |
-          python -m pip install --quiet requests
+          python -m pip install --quiet requests -c constraints.txt || python -m pip install --quiet requests
           python scripts/voice_samples.py voice-samples
       - name: Upload voice samples
         if: inputs.voice_samples
@@ -113,8 +112,8 @@ jobs:
         if: inputs.voice_check
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python -m pip install --upgrade pip -c constraints.txt || python -m pip install --upgrade pip
+          pip install -r requirements.txt -c constraints.txt || { echo "::warning::constraints.txt did not resolve; installing without it."; pip install -r requirements.txt; }
       - name: Restore voice models (voice check)
         if: inputs.voice_check
         uses: actions/cache/restore@v4

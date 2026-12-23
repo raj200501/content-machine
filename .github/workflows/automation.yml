@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   automation:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       # Only INSTAGRAM_ACCESS_TOKEN is required (a long-lived user token or a Page token). Turso is optional: without it,
@@ -95,15 +95,14 @@ jobs:
 
       - name: Install cloudflared
         if: env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true'
-        run: |
-          curl -fsSL -o cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-          sudo dpkg -i cloudflared.deb
+        # A fixed release, sha256-checked; if that fails, the run goes on without it (direct upload).
+        run: ./scripts/install_cloudflared.sh
 
       - name: Install Python dependencies
         if: env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true'
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python -m pip install --upgrade pip -c constraints.txt || python -m pip install --upgrade pip
+          pip install -r requirements.txt -c constraints.txt || { echo "::warning::constraints.txt did not resolve; installing without it."; pip install -r requirements.txt; }
 
       - name: Restore voice models
         if: env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true'
@@ -215,6 +214,11 @@ jobs:
         run: |
           today=$(TZ=America/New_York date +%F)
           if [ "$(TZ=America/New_York date +%u)" = "1" ] && ! grep -q "$today" REPORT.md 2>/dev/null; then
+            # A tick that used its whole time limit (TICK_DEADLINE_MIN) leaves the report to the next run.
+            if python3 -c 'import json,sys; sys.exit(0 if json.load(open("output/last_tick.json")).get("deadline", {}).get("passed") else 1)' 2>/dev/null; then
+              echo "This run used its time limit; the weekly report waits for the next run."
+              exit 0
+            fi
             python -m app.cli weekly-report --out REPORT.md || exit 0
             git config user.name "careerstacked-bot"
             git config user.email "careerstacked-bot@users.noreply.github.com"
@@ -222,6 +226,11 @@ jobs:
             git commit -qm "Weekly report $today" || exit 0
             git pull -q --rebase origin main && git push -q origin HEAD:main || echo "Report push failed; will retry next run."
           fi
+
+      # Only the .db file is saved below: fold SQLite's write-ahead log into it first.
+      - name: Checkpoint state database
+        if: always() && env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true' && env.USE_TURSO != 'true'
+        run: python -m app.cli checkpoint-db || echo "::warning::Database checkpoint skipped."
 
       - name: Save state database
         if: always() && env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true' && env.USE_TURSO != 'true'

@@ -97,6 +97,13 @@ def init_db() -> None:
     console.print(f"Initialized {settings.database_backend} schema.")
 
 
+@app.command("checkpoint-db")
+def checkpoint_db() -> None:
+    """Fold SQLite's write-ahead log into the database file before the file is saved or copied."""
+    db, settings = _ctx()
+    console.print(f"Database checkpoint ({settings.database_backend}): {db.checkpoint()}")
+
+
 @app.command("setup-status")
 def setup_status(
     strict_live: bool = typer.Option(False, "--strict-live", help="Exit non-zero unless live publishing is ready."),

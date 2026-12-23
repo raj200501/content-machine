@@ -348,6 +348,27 @@ class Database:
             conn.executescript(SCHEMA)
             self._maybe_sync(conn, force=True)
 
+    def checkpoint(self) -> dict[str, Any]:
+        """Fold the write-ahead log into the database file: PRAGMA wal_checkpoint(TRUNCATE).
+
+        Run before the file alone is copied (the Actions cache, the state branch), so the
+        copy holds every committed write even if a run died with the log still open.
+        A no-op with Turso or without a database file.
+        """
+
+        if self.settings.use_turso:
+            return {"skipped": "turso"}
+        if not self.path.exists():
+            return {"skipped": "no database file"}
+        conn = sqlite3.connect(self.path)
+        try:
+            busy, log_frames, folded = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        finally:
+            conn.close()
+        wal = Path(f"{self.path}-wal")
+        return {"busy": int(busy), "log_frames": int(log_frames), "checkpointed": int(folded),
+                "wal_bytes": wal.stat().st_size if wal.exists() else 0}
+
     def upsert_source(self, name: str, source_type: str, config: dict[str, Any]) -> int:
         now = iso_now()
         with self.connect() as conn:
@@ -752,7 +773,9 @@ class Database:
         hook: str,
         script_hash: str,
         metadata: dict[str, Any],
+        published_at: str | None = None,
     ) -> None:
+        # published_at: when the post went live, if not now (a post found already live).
         with self.connect() as conn:
             conn.execute(
                 """
@@ -765,7 +788,7 @@ class Database:
                     publish_job_id,
                     script_id,
                     instagram_media_id,
-                    iso_now(),
+                    published_at or iso_now(),
                     caption,
                     hook,
                     script_hash,
