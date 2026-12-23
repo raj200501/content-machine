@@ -2039,9 +2039,13 @@ def test_a_model_list_that_isnt_googles_shape_falls_back_to_the_known_models(lis
 
 def test_a_model_list_keeps_the_good_entries_among_bad_ones(monkeypatch):
     _google(monkeypatch, [], {"gemini-3.6-flash": [_reply("[ok]")]})
-    listing = {"models": [None, "gemini-3.8-flash", _model("gemini-3.6-flash"), {"name": 5}]}
+    listing = {"models": [None, "gemini-3.8-flash", _model("gemini-3.6-flash"), {"name": 5},
+                          {**_model("gemini-3.9-flash"), "supportedGenerationMethods": 1},
+                          {**_model("gemini-3.7-flash"), "supportedGenerationMethods": "generateContent"},
+                          {**_model("gemini-3.5-flash"), "outputTokenLimit": float("inf")}]}
     monkeypatch.setattr(growth.requests, "get", lambda *args, **kwargs: Unparsable(200, listing))
-    assert growth.available_models(LIMITED) == ["gemini-3.6-flash"]
+    assert growth.available_models(LIMITED) == ["gemini-3.6-flash", "gemini-3.5-flash"]
+    assert growth._MODEL_INFO["gemini-3.5-flash"]["output"] == 0
 
 
 @pytest.mark.parametrize("payload", ["<html>oops</html>", {}, {"choices": []}, {"choices": [{"message": None}]},
@@ -2051,3 +2055,12 @@ def test_an_openai_style_reply_that_isnt_its_shape_fails_as_a_runtime_error(payl
     monkeypatch.setattr(growth.requests, "post", lambda *args, **kwargs: Unparsable(200, payload))
     with pytest.raises(RuntimeError, match="unreadable reply"):
         growth._chat(settings, HI)
+
+
+
+@pytest.mark.parametrize("content", ["[ok]", ""])
+def test_an_openai_style_reply_in_its_shape_is_returned(content, monkeypatch):
+    settings = Settings(llm_api_key="sk-abc", llm_base_url="https://llm.example/v1", llm_model="m")
+    reply = {"choices": [{"message": {"role": "assistant", "content": content, "refusal": None}, "finish_reason": "stop"}]}
+    monkeypatch.setattr(growth.requests, "post", lambda *args, **kwargs: Unparsable(200, reply))
+    assert growth._chat(settings, HI) == content

@@ -248,13 +248,15 @@ def available_models(settings: Settings) -> list[str]:
                 if not isinstance(model, dict):
                     continue
                 name = str(model.get("name", "")).removeprefix("models/")
-                methods = model.get("supportedGenerationMethods") or []
+                methods = model.get("supportedGenerationMethods")
+                if not isinstance(methods, list):
+                    continue  # an entry that isn't Google's shape: skipped
                 if "generateContent" in methods and "flash" in name and not any(word in name for word in SKIP_MODEL_WORDS):
                     names.append(name)
                     info = {"thinking": model.get("thinking")}
                     try:
                         info["output"] = int(model.get("outputTokenLimit") or 0)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         info["output"] = 0
                     _MODEL_INFO[name] = info
         LOG.info("Model list -> HTTP %s, %d usable flash models", response.status_code, len(names))

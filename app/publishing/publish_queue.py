@@ -207,12 +207,13 @@ def _media_recorded(db: Database, media_id: str) -> bool:
         ).fetchone() is not None
 
 
-def _skip_live_twin(db: Database, job: dict, twin: dict, attempts: int, stats: dict) -> None:
+def _skip_live_twin(db: Database, job: dict, twin: dict, attempts: int, stats: dict) -> bool:
     """The reel's caption is already live: record that post instead of posting a second one.
 
     A post no other job claims is this reel, published by a run whose record was lost: the
     job is marked published with that media ID and the post is recorded with its real
-    time. A post another job already claims makes this one a duplicate (blocked_duplicate).
+    time (True). A post another job already claims makes this one a duplicate
+    (blocked_duplicate, False).
     """
 
     media_id = str(twin.get("id") or "")
@@ -226,7 +227,7 @@ def _skip_live_twin(db: Database, job: dict, twin: dict, attempts: int, stats: d
             metadata_json=json_dumps({**_job_meta(job), "duplicate_guard": note}),
         )
         stats["blocked_duplicates"] += 1
-        return
+        return False
     LOG.warning("Job %s not published again: its caption is already live as media %s", job["id"], media_id)
     db.update_publish_job(
         job["id"], status="published", instagram_media_id=media_id, attempts=attempts,
@@ -244,6 +245,17 @@ def _skip_live_twin(db: Database, job: dict, twin: dict, attempts: int, stats: d
         published_at=when.astimezone(timezone.utc).isoformat() if when else None,
     )
     stats["already_live"] = stats.get("already_live", 0) + 1
+    return True
+
+
+def _went_live_within(twin: dict, now: datetime, gap: timedelta) -> bool:
+    """Whether a live post went live less than ``gap`` before ``now`` (a time that can't be read counts)."""
+
+    when = _live_time(twin.get("timestamp"))
+    if when is None:
+        return True
+    current = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    return current - when < gap
 
 
 def _hold_for_token(db: Database, job: dict, exc: Exception, now: datetime, stats: dict) -> None:
@@ -399,8 +411,10 @@ def publish_due_jobs(
     # A reel whose publish failed may be live all the same (Meta published it and its reply was
     # lost). Before a reel with fewer failures takes the run, each such due reel is checked against
     # the account's newest posts (the loop's own check, read once per run): one that is live is
-    # recorded with the time it went live and takes the run's turn, as it did at the head of the
-    # queue, so no live post goes unrecorded and the next run's spacing counts from it.
+    # recorded with the time it went live. It takes the run's turn only if it went live within the
+    # gap between posts (the run's spacing check couldn't know of it); after that, the next run's
+    # spacing counts from it.
+    gap = timedelta(minutes=settings.min_publish_gap_minutes)
     reconciled: set[int] = set()
     if live_twins is not None:
         for job in due_jobs:
@@ -414,9 +428,10 @@ def publish_due_jobs(
                 LOG.info("Duplicate check skipped for job %s (%s)", job["id"], type(exc).__name__)
                 twin = None
             if twin is not None:
-                _skip_live_twin(db, job, twin, int(job.get("attempts", 0) or 0) + 1, stats)
+                recorded = _skip_live_twin(db, job, twin, int(job.get("attempts", 0) or 0) + 1, stats)
                 reconciled.add(job["id"])
-                handled += 1
+                if recorded and _went_live_within(twin, run_now, gap):
+                    handled += 1  # too soon after it for another post in this run
 
     for job in due_jobs:
         if handled >= limit:
@@ -532,6 +547,18 @@ def publish_due_jobs(
             logging.getLogger(__name__).warning(
                 "Publish failed for job %s (attempt %s): %s", job["id"], current_attempts, exc
             )
+            if live_twins is not None:
+                # The try may have gone live with its reply lost: the newest posts are read again
+                # (the run's read predates it), so a live post is recorded now. No later run checks
+                # a reel failed for good or gone stale.
+                try:
+                    twin = LiveTwins(publisher).find(_captions_to_match(db, job), run_now)
+                except Exception as check_error:  # its own name: `exc` is still needed below
+                    LOG.info("Duplicate check skipped for job %s (%s)", job["id"], type(check_error).__name__)
+                    twin = None
+                if twin is not None:
+                    _skip_live_twin(db, job, twin, current_attempts, stats)
+                    continue
             final = _failures(_job_meta(job)) + 1 >= MAX_PUBLISH_FAILURES or current_attempts >= MAX_PUBLISH_ATTEMPTS
             status = "failed" if final else "ready"
             db.update_publish_job(

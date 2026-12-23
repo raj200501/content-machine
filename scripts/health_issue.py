@@ -49,8 +49,9 @@ def advice(errors: list[str], crashed: bool) -> str:
         return (
             "Meta refused the reel even with nothing optional on it but the AI label (is_ai_generated). "
             "Voiced reels are never posted without the label, so this reel was held back: it is retried on "
-            "later runs (reels due before it go first) and stops after 3 refusals, or once it is 12 hours late. "
-            "Run the probe (Actions > inspect) to see whether Meta still takes the field."
+            "later runs, after every due reel with fewer failed tries (even ones scheduled after it), and stops "
+            "after 3 refusals or once it is 12 hours late. Run the probe (Actions > inspect) to see whether Meta "
+            "still takes the field."
         )
     if "190" in text or "token" in text or "session" in text:
         return (

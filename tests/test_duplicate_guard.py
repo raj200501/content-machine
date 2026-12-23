@@ -18,6 +18,7 @@ from app.publishing.publish_queue import _live_time, caption_hash
 from tests.test_publish_v2 import POLL, Reply, _job, _meta, _publish, _setup
 
 RECENT = "2026-12-09T17:00:00+0000"  # two hours before the run (14:00 New York = 19:00 UTC)
+NEAR = "2026-12-09T18:20:00+0000"  # 40 minutes before the run: inside the 100-minute gap between posts
 OLD = "2026-12-07T18:00:00+0000"  # 49 hours before
 
 
@@ -145,12 +146,13 @@ def test_the_newest_posts_are_read_once_per_run_and_never_in_a_dry_run(tmp_path:
 
 
 def test_a_failed_reel_that_went_live_is_recorded_before_a_fresh_reel_takes_the_run(tmp_path: Path, monkeypatch) -> None:
-    # Meta published reel 1 but its reply was lost, so its job counted a failed publish. Reels with
-    # fewer failures go first, but a failed one is checked against the account's newest posts before
-    # a fresh reel takes the run: it is recorded with its real time and takes the run's one turn, as
-    # it did at the head of the queue, so the next run's spacing counts from it.
+    # Meta published reel 1 40 minutes ago but its reply was lost, so its job counted a failed
+    # publish. Reels with fewer failures go first, but a failed one is checked against the account's
+    # newest posts before a fresh reel takes the run: it is recorded with its real time, and since it
+    # went live within the gap between posts it takes the run's one turn; the next run's spacing
+    # counts from it.
     settings, db = _setup(tmp_path, monkeypatch)
-    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": RECENT}])
+    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": NEAR}])
     failed = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=1, failures=1)
     fresh = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
 
@@ -160,8 +162,43 @@ def test_a_failed_reel_that_went_live_is_recorded_before_a_fresh_reel_takes_the_
     assert "123/media_publish" not in fake.paths and fake.media_reads == 1
     assert _job_row(db, failed)[:2] == ("published", "m77")
     assert _job_row(db, fresh)[:2] == ("ready", None)
-    assert _posts(db) == [("m77", "2026-12-09T17:00:00+00:00", failed)]
-    assert db.last_live_publish_at() == "2026-12-09T17:00:00+00:00"
+    assert _posts(db) == [("m77", "2026-12-09T18:20:00+00:00", failed)]
+    assert db.last_live_publish_at() == "2026-12-09T18:20:00+00:00"
+
+
+def test_a_failed_reel_that_went_live_before_the_gap_is_recorded_and_the_fresh_reel_still_posts(tmp_path: Path,
+                                                                                                monkeypatch) -> None:
+    # Live two hours ago: the gap since then is kept, so recording it doesn't cost the fresh reel the
+    # run (whose file this runner just rendered).
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": RECENT}])
+    failed = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=1, failures=1)
+    fresh = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["published"] == 1 and stats["already_live"] == 1 and fake.media_reads == 1
+    assert _job_row(db, failed)[:2] == ("published", "m77") and _job_row(db, fresh)[0] == "published"
+    assert [post[2] for post in _posts(db)] == [failed, fresh]
+
+
+def test_a_failed_reel_whose_caption_another_job_already_posted_never_takes_the_run(tmp_path: Path, monkeypatch) -> None:
+    # The twin is a recorded post of another job: the run's spacing check already counted it, so the
+    # duplicate is blocked and the fresh reel posts.
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 2", "timestamp": NEAR}])
+    first = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    db.insert_published_post(publish_job_id=first, script_id=first, instagram_media_id="m77", caption="cap 2",
+                             hook="hook 1", script_hash="other", metadata={}, published_at="2026-12-09T15:00:00+00:00")
+    with db.connect() as conn:
+        conn.execute("UPDATE publish_jobs SET status = 'published' WHERE script_id = ?", (first,))
+    failed = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"}, attempts=1, failures=1)
+    fresh = _job(db, tmp_path, 3, {"format": "chat"}, {"format": "chat"})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["published"] == 1 and stats["blocked_duplicates"] == 1 and "already_live" not in stats
+    assert _job_row(db, failed)[0] == "blocked_duplicate" and _job_row(db, fresh)[0] == "published"
 
 
 def test_with_room_for_two_the_fresh_reel_still_posts_after_the_live_one_is_recorded(tmp_path: Path, monkeypatch) -> None:
@@ -194,7 +231,7 @@ def test_a_direct_run_records_a_failed_post_that_went_live_whatever_its_format(t
     # Recording a live post sends nothing to Meta, so a direct-upload run (which leaves carousels
     # for a run with a public URL) records a live carousel too, instead of posting past it.
     settings, db = _setup(tmp_path, monkeypatch, url_mode=False)
-    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": RECENT}])
+    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": NEAR}])
     render_meta = {"format": "carousel", "slides": []} if fmt == "carousel" else {"format": "chat"}
     failed = _job(db, tmp_path, 1, {"format": fmt}, render_meta, attempts=1, failures=1)
     fresh = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
@@ -215,3 +252,91 @@ def test_a_check_that_fails_lets_the_fresh_reel_post(tmp_path: Path, monkeypatch
 
     assert stats["published"] == 1 and fake.media_reads == 1
     assert _job_row(db, failed)[0] == "ready" and _job_row(db, fresh)[0] == "published"
+
+
+def _goes_live_then_errors(monkeypatch, fake) -> list[str]:
+    """publish_reel stand-in: Meta publishes the reel, then the reply is lost (the request errors)."""
+
+    tried: list[str] = []
+
+    def publish_reel(self, render_path, caption, slug, **kwargs):
+        tried.append(caption)
+        fake.live_media.insert(0, {"id": f"m-{caption}", "caption": caption, "timestamp": "2026-12-09T19:00:00+0000"})
+        raise requests.ConnectionError("connection reset while reading the publish reply")
+
+    monkeypatch.setattr("app.publishing.instagram_meta.InstagramMetaPublisher.publish_reel", publish_reel)
+    return tried
+
+
+def test_a_reels_last_try_that_went_live_is_recorded_not_failed(tmp_path: Path, monkeypatch) -> None:
+    # No later run checks a failed reel, so on its last try the newest posts are read again.
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[])
+    last = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=4, failures=4)
+    tried = _goes_live_then_errors(monkeypatch, fake)
+
+    stats = _publish(db, settings, limit=1)
+
+    assert tried == ["cap 1"] and fake.media_reads == 2
+    assert stats["failed"] == 0 and stats["already_live"] == 1
+    assert _job_row(db, last)[:2] == ("published", "m-cap 1")
+    assert _posts(db) == [("m-cap 1", "2026-12-09T19:00:00+00:00", last)]
+
+
+def test_a_reels_last_try_that_failed_is_failed_after_one_more_read(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m70", "caption": "something else", "timestamp": RECENT}])
+    last = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=4, failures=4)
+    monkeypatch.setattr("app.publishing.instagram_meta.InstagramMetaPublisher.publish_reel",
+                        lambda self, *args, **kwargs: (_ for _ in ()).throw(RuntimeError("Meta refused the container")))
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["failed"] == 1 and fake.media_reads == 2
+    assert _job_row(db, last)[0] == "failed" and _posts(db) == []
+
+
+def test_a_failed_try_that_went_live_is_recorded_in_the_same_run(tmp_path: Path, monkeypatch) -> None:
+    # Recorded right away, so a reel that goes stale before the next run doesn't leave it unrecorded.
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[])
+    job = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=1, failures=1)
+    _goes_live_then_errors(monkeypatch, fake)
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["failed"] == 0 and stats["already_live"] == 1 and fake.media_reads == 2
+    assert _job_row(db, job)[:2] == ("published", "m-cap 1")
+    assert _posts(db) == [("m-cap 1", "2026-12-09T19:00:00+00:00", job)]
+
+
+def test_a_failed_try_that_isnt_live_stays_due_after_one_more_read(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[])
+    job = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    monkeypatch.setattr("app.publishing.instagram_meta.InstagramMetaPublisher.publish_reel",
+                        lambda self, *args, **kwargs: (_ for _ in ()).throw(RuntimeError("Meta refused the container")))
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["failed"] == 1 and fake.media_reads == 2 and _job_row(db, job)[0] == "ready"
+
+
+def test_a_check_after_a_failed_try_that_fails_still_records_the_failure(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    _meta(monkeypatch, live_media=[])
+    job = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    monkeypatch.setattr("app.publishing.instagram_meta.InstagramMetaPublisher.publish_reel",
+                        lambda self, *args, **kwargs: (_ for _ in ()).throw(RuntimeError("Meta refused the container")))
+
+    def broken_check(self, captions, now):
+        raise OSError("disk read failed")
+
+    monkeypatch.setattr("app.publishing.publish_queue.LiveTwins.find", broken_check)
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["failed"] == 1 and stats["errors"] == ["Meta refused the container"]
+    with db.connect() as conn:
+        row = conn.execute("SELECT status, last_error FROM publish_jobs WHERE script_id = ?", (job,)).fetchone()
+    assert tuple(row) == ("ready", "Meta refused the container")
