@@ -131,7 +131,9 @@ class Settings(BaseSettings):
     # Disclose the synthetic voice (Meta's AI-content labeling policy). A reel with a
     # synthetic voice always carries the label, pinned, whatever this says; this only
     # decides whether voice-free reels carry it too (as an optional, droppable field).
-    label_ai_generated: bool = True
+    # Off: a voice-free reel (POV) is hand-written text and a drawn mascot, with nothing
+    # AI-generated to disclose, and an "AI info" label on it would misdescribe it.
+    label_ai_generated: bool = False
     # Trial Reels (non-followers first) unlock around 200 followers on professional accounts.
     trial_reels: str = "auto"  # auto | off
     trial_reels_min_followers: int = 200

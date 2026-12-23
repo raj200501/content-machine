@@ -289,7 +289,7 @@ def _live_settings(tmp_path: Path, **extra) -> Settings:
 
 
 def test_rejected_optional_fields_never_block_the_post(monkeypatch, tmp_path: Path) -> None:
-    publisher = InstagramMetaPublisher(_live_settings(tmp_path))
+    publisher = InstagramMetaPublisher(_live_settings(tmp_path, label_ai_generated=True))  # label optional on voice-free reels
     sent = []
 
     class ErrorResponse(DummyResponse):

@@ -91,7 +91,7 @@ def test_a_refused_label_holds_the_reel_and_three_refusals_fail_it_for_good(tmp_
 
 
 def test_a_voice_free_reel_may_go_out_without_the_label(tmp_path: Path, monkeypatch) -> None:
-    settings, db = _setup(tmp_path, monkeypatch)
+    settings, db = _setup(tmp_path, monkeypatch, label_ai_generated=True)  # the optional label, when switched on
     fake = _meta(monkeypatch, refuse=_refuse_label)
     script_id = _job(db, tmp_path, 1, {"format": "chat"}, {**VOICE_FREE, "thumb_offset_ms": 300})
 
@@ -182,3 +182,15 @@ def test_the_health_issue_explains_a_label_refusal() -> None:
 
 def test_publish_queue_exports_the_refusal_limit() -> None:
     assert publish_queue.AI_LABEL_MAX_REFUSALS == 3
+
+
+
+def test_voice_free_reels_carry_no_label_by_default(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    assert settings.label_ai_generated is False
+    fake = _meta(monkeypatch)
+    voiced = _job(db, tmp_path, 1, {"format": "chat"}, VOICED)
+    quiet = _job(db, tmp_path, 2, {"format": "pov"}, VOICE_FREE)
+    assert _publish(db, settings)["published"] == 2
+    assert [sent.get("is_ai_generated") for sent in fake.sent] == ["true", None]
+    assert _records(db, voiced)[2]["ai_label_sent"] is True and _records(db, quiet)[2]["ai_label_sent"] is False
