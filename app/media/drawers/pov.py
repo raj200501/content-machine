@@ -145,7 +145,7 @@ def _payoff_tile(title: str, lines: tuple[str, ...], send: str) -> Image.Image:
     lfont = D.inter(34, 700)
     rows = [_wrap_lines(None, line, lfont, width - 96, 2) for line in lines]
     sfont = D.inter(26, 600)
-    srows = _wrap_lines(None, send, sfont, width - 64, 2) if send else []
+    srows = _wrap_lines(None, send, sfont, width - 64, 3) if send else []  # every library send line fits in 3
     height = 36 + int(tfont.size * 1.08) * len(tlines) + 18 + sum(len(r) * 42 + 16 for r in rows) + (len(srows) * 32 + 18 if srows else 0) + 26
     tile, pad = D.sticker(width, height, radius=30, fill=NOTE_FILL, shadow=14)
     draw = ImageDraw.Draw(tile)

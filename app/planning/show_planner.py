@@ -72,7 +72,7 @@ CAPS: dict[str, tuple[int, int | None]] = {
 }
 DEFAULT_CAPS = (1, 4)
 INTERN_ARMS = {"higher_lower", "oa"}
-SKIPPED_STATUSES = {"failed", "cancelled", "skipped"}
+SKIPPED_STATUSES = {"failed", "cancelled", "skipped", "rejected", "expired"}  # never posted: no cap used
 
 
 def arm_of(fmt: str | None) -> str | None:
@@ -259,7 +259,7 @@ def _statuses(stats: dict[str, ArmStats], run_date: date) -> None:
     bottom_third = scored[len(scored) // 3] if len(scored) >= 3 else None
 
     def weak(entry: ArmStats) -> bool:
-        return bottom_third is None or not entry.scored or entry.score <= bottom_third
+        return bottom_third is None or not entry.scored or entry.score < bottom_third  # strictly the lowest third
 
     for entry in stats.values():
         if entry.early_escapes >= SCALE_RULE[0]:

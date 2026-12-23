@@ -117,6 +117,8 @@ def records(source_items: list[dict]) -> list[JobRecord]:
         except ValueError:
             posted = None
         title = str(meta.get("job_title") or item.get("title") or "")
+        if item.get("fetched_at"):  # when the tracker last saw it on its board
+            meta.setdefault("seen_at", str(item["fetched_at"]))
         out.append(
             JobRecord(
                 item_id=int(item.get("id") or 0),

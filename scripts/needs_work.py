@@ -42,6 +42,21 @@ def parse(value: str) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def day_planned(conn: sqlite3.Connection, today: str) -> bool:
+    """Today's reels are planned: all POSTS_PER_DAY of them, or the planner marked the day done
+    (the show leaves a slot empty rather than fill it, so a planned day can have fewer)."""
+
+    planned = conn.execute("SELECT COUNT(*) FROM scripts WHERE script_date = ?", (today,)).fetchone()[0]
+    if planned >= POSTS_PER_DAY:
+        return True
+    try:
+        return conn.execute(
+            "SELECT 1 FROM daily_metrics WHERE metric_date = ? AND metric_name = 'day_planned'", (today,)
+        ).fetchone() is not None
+    except sqlite3.Error:
+        return False
+
+
 def decide(db_path: Path, now: datetime) -> tuple[bool, str]:
     local = now.astimezone(TZ)
     if not START <= local.time().replace(tzinfo=None) <= END:
@@ -50,8 +65,7 @@ def decide(db_path: Path, now: datetime) -> tuple[bool, str]:
         return True, "no saved state yet"
     conn = sqlite3.connect(db_path)
     today = local.date().isoformat()
-    planned = conn.execute("SELECT COUNT(*) FROM scripts WHERE script_date = ?", (today,)).fetchone()[0]
-    if planned < POSTS_PER_DAY:
+    if not day_planned(conn, today):
         return True, "today needs planning"
     collected = conn.execute(
         "SELECT 1 FROM daily_metrics WHERE metric_date = ? AND metric_name = 'insights_collected'", (today,)
@@ -88,8 +102,7 @@ def plan_needed(db_path: Path, now: datetime) -> bool:
         return True
     today = now.astimezone(TZ).date().isoformat()
     with sqlite3.connect(db_path) as conn:
-        planned = conn.execute("SELECT COUNT(*) FROM scripts WHERE script_date = ?", (today,)).fetchone()[0]
-    return planned < POSTS_PER_DAY
+        return not day_planned(conn, today)
 
 
 def main() -> None:

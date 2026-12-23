@@ -21,6 +21,8 @@ LIBRARY = "pov_memes"
 REPEAT_DAYS = 60  # an item can come back after this many days (library growth adds new ones)
 SERIES = "POV"
 COVER_WORDS = 4  # the studio's cover limit
+MIN_SECONDS = 9.0  # whole reel; the render check's floor is 8 s
+PAYOFF_MAX_HOLD = 6.0  # the voice-free engine's longest hold (voice.VOICE_FREE_HOLD)
 
 
 def cover_text(first: str) -> str:
@@ -111,7 +113,10 @@ def build(ctx: SegmentContext) -> FormatScript | None:
             **({"starter": "react", "cover_text": cover_text(first)} if index == 0 else {}),
         })
     lines.append(" ".join(str(payoff["title"]).split()))
-    scenes.append({**base, "stage": "payoff", "role": "reveal", "hold": payoff_hold(payoff), "expression": "happy",
+    # The render check rejects reels under 8 s: a short skit gives its payoff card the rest.
+    hold = payoff_hold(payoff)
+    hold = min(PAYOFF_MAX_HOLD, max(hold, MIN_SECONDS - sum(scene["hold"] for scene in scenes)))
+    scenes.append({**base, "stage": "payoff", "role": "reveal", "hold": round(hold, 2), "expression": "happy",
                    "sfx": [{"name": "pop", "at": 0.05}]})
     tag = TOPIC_TAGS.get(str(item.get("topic") or ""), "#codinglife")
     caption_lines = [first, "", str(payoff["title"])] + [f"- {line}" for line in payoff["lines"]]

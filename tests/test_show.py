@@ -166,7 +166,8 @@ def test_pov_is_voice_free_with_holds_and_a_payoff() -> None:
     script = pov.build(_ctx())
     assert script is not None and script.meta["voice_mode"] == "none"
     assert script.scenes[-1]["stage"] == "payoff"
-    assert 2.8 <= script.scenes[-1]["hold"] <= 3.6
+    assert 2.8 <= script.scenes[-1]["hold"] <= 6.0
+    assert sum(scene["hold"] for scene in script.scenes) >= pov.MIN_SECONDS - 0.01
     assert all(1.2 <= scene["hold"] <= 2.8 for scene in script.scenes[:-1])
     addon = script.meta.get("addon")
     assert addon is None or addon["type"] in {"poll", "comment_prompt"}
@@ -266,6 +267,8 @@ def test_statuses_scale_retire_and_keep_three_active() -> None:
         "c": sp.ArmStats("c", trials=16, escapes=0, score=-0.4, scored=True),
         "d": sp.ArmStats("d", trials=4, escapes=0, score=0.3, scored=True),
         "e": sp.ArmStats("e", trials=20, escapes=1, score=0.2, scored=True),
+        "f": sp.ArmStats("f", trials=5, escapes=0, score=0.4, scored=True),
+        "g": sp.ArmStats("g", trials=6, escapes=1, score=0.5, scored=True),
     }
     sp._statuses(stats, RUN)
     assert stats["a"].status == "scale"
@@ -516,3 +519,76 @@ def test_every_library_reel_gets_an_add_on_the_publisher_accepts(monkeypatch, ki
         assert addon is None or normalized, (item["id"], why)
         assert len(caption_for_addon(script.caption, normalized)) <= MAX_CAPTION_CHARS
     assert built >= 40
+
+
+def test_workflow_precheck_treats_a_show_day_with_empty_slots_as_planned(tmp_path: Path) -> None:
+    import importlib.util
+
+    from app.workflows.plan_day import PLANNED_METRIC
+
+    spec = importlib.util.spec_from_file_location("needs_work", Path(__file__).parents[1] / "scripts" / "needs_work.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    db = _db(tmp_path)
+    when = datetime(2026, 12, 23, 15, 13, tzinfo=timezone.utc)
+    today = when.astimezone(module.TZ).date().isoformat()
+    assert module.plan_needed(tmp_path / "db.sqlite", when) is True
+    assert "planning" in module.decide(tmp_path / "db.sqlite", when)[1]
+    db.set_metric(today, PLANNED_METRIC, 3)  # the show planned 3 reels and left 2 slots empty
+    assert module.plan_needed(tmp_path / "db.sqlite", when) is False
+    assert "planning" not in module.decide(tmp_path / "db.sqlite", when)[1]
+
+
+
+def test_bottom_third_is_strictly_the_lowest_third() -> None:
+    stats = {name: sp.ArmStats(name, trials=30, escapes=0, score=score, scored=True)
+             for name, score in (("low", -1.0), ("mid", 0.0), ("high", 1.0))}
+    stats.update({name: sp.ArmStats(name, trials=4, score=2.0, scored=True) for name in ("new1", "new2")})  # 3 stay active
+    sp._statuses(stats, RUN)
+    assert stats["low"].status == "retired" and stats["mid"].status != "retired" and stats["high"].status != "retired"
+
+
+def test_library_growth_counts_items_the_show_used(tmp_path: Path, monkeypatch) -> None:
+    from app.writing import library_growth
+
+    db = _db(tmp_path)
+    before = library_growth.unused_counts(db, ["pov_memes", "code_puzzles"])
+    script, puzzle = pov.build(_ctx()), oa.build(_ctx())
+    used = {script.format: {script.variant}, puzzle.format: {puzzle.variant}}  # fmt:pov:<id>, fmt:oa:<id>
+    monkeypatch.setattr(library_growth, "_used_keys", lambda db: used)
+    after = library_growth.unused_counts(db, ["pov_memes", "code_puzzles"])
+    assert after["pov_memes"] == before["pov_memes"] - 1 and after["code_puzzles"] == before["code_puzzles"] - 1
+
+
+
+def test_higher_or_lower_frame0_never_hints_at_the_answer() -> None:
+    seen = {(hl.build(SegmentContext(run_date=RUN, rng=random.Random(seed), jobs=list(CHAIN_JOBS), market=None,
+                                     day_number=1)).scenes[0]["highlight"]) for seed in range(12)}
+    assert seen == {"HIGHER", "LOWER?"}  # a coin flip, whatever the answer
+
+
+def test_cards_show_when_the_tracker_last_saw_each_posting() -> None:
+    jobs = [_job(1, "Robinhood", 45), _job(2, "Coinbase", 60), _job(3, "Anduril", 42, 50)]
+    jobs[0].metadata["seen_at"] = "2026-12-21T05:20:00"
+    script = hl.build(_ctx(jobs))
+    sources = {card["company"]: card["source"] for card in script.scenes[0]["cards"]}
+    assert sources["Robinhood"].endswith("Dec 21") and sources["Coinbase"].endswith("Dec 23")
+    assert "between Dec 21 and Dec 23" in script.caption
+
+
+def test_show_templates_are_not_rejected_as_too_similar(tmp_path: Path) -> None:
+    from app.media.quality_check import validate_render
+    from app.models import RenderArtifact
+
+    files = [tmp_path / name for name in ("v.mp4", "a.wav", "c.srt")]
+    for path in files:
+        path.write_bytes(b"x")
+    artifact = RenderArtifact(7, "studio", *files, duration_seconds=12.0, metadata={"format": "higher_lower"})
+    text = "Higher or lower than 45?\n52. Higher.\nCoinbase software. Higher or lower than 52?\nLock it in.\n40. Lower.\nTwo for two?"
+    twin = text.replace("45", "46").replace("52", "53")
+    row = {"id": 7, "full_script": text, "caption": "c", "scheduled_at": "2026-12-23T11:30:00-05:00",
+           "fact_status": "computed", "metadata_json": json.dumps({"format": "higher_lower"})}
+    recent = [{"id": 6, "full_script": twin}]
+    assert validate_render(Settings(), row, artifact, recent).passed
+    classic = {**row, "metadata_json": json.dumps({"format": "chat"})}
+    assert "too similar" in " ".join(validate_render(Settings(), classic, artifact, recent).issues)

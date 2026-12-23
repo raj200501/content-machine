@@ -17,7 +17,7 @@ Data rules (house rules, section 4.1):
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import date, timedelta
 
 from app.writing import formats
 from app.writing.formats import FormatScript
@@ -140,7 +140,26 @@ def board_name(job) -> str:
     return "company careers page"
 
 
+def seen_on(job, run_date):
+    """The day the tracker last saw the posting on its board (never later than the run date)."""
+
+    raw = str((job.metadata or {}).get("seen_at") or "")[:10]
+    try:
+        seen = date.fromisoformat(raw)
+    except ValueError:
+        return run_date
+    return min(seen, run_date)
+
+
+def seen_text(jobs, run_date) -> str:
+    days = sorted({seen_on(job, run_date) for job in jobs})
+    if len(days) == 1:
+        return f"on {days[0]:%b %-d}"
+    return f"between {days[0]:%b %-d} and {days[-1]:%b %-d}"
+
+
 def _card(job, run_date) -> dict:
+    seen = seen_on(job, run_date)
     return {
         "company": job.company,
         "role": clean_title(job.title),
@@ -149,8 +168,8 @@ def _card(job, run_date) -> dict:
         "low": round(job.pay.low),
         "high": round(job.pay.high),
         "value": round(job.pay.high) if _single(job) else round((job.pay.low + job.pay.high) / 2),
-        "source": f"Posted pay · {board_name(job)} · {run_date:%b %-d}",
-        "as_of": f"{job.company} posting, {board_name(job)}, seen {run_date:%b %-d}",
+        "source": f"Posted pay · {board_name(job)} · {seen:%b %-d}",
+        "as_of": f"{job.company} posting, {board_name(job)}, seen {seen:%b %-d}",
         "item_id": job.item_id,
         "url": job.url,
     }
@@ -179,11 +198,16 @@ def _recently_used(ctx: SegmentContext) -> tuple[set[str], set[int], set[int]]:
     return chains, week, month_answers
 
 
+MAX_POOL = 40
+
+
 def chains(ctx: SegmentContext) -> list[tuple]:
     """Every valid (a, b, c, d1, d2) for today, best first (fresh postings, mixed directions)."""
 
     used_chains, used_week, used_answers = _recently_used(ctx)
     pool = [job for job in ctx.available() if _eligible(job) and job.item_id not in used_week]
+    # The search below is cubic: keep it to the freshest postings (40 -> at most 64k chains).
+    pool = sorted(pool, key=lambda job: (job.days_old if job.days_old is not None else 60, job.item_id))[:MAX_POOL]
     anchors = [job for job in pool if _single(job)]
     found = []
     for a in anchors:
@@ -239,7 +263,8 @@ def build(ctx: SegmentContext) -> FormatScript | None:
     }
     scenes = [
         {**base, "stage": "ask", "role": "hook", "starter": "slam", "headline": "Higher or lower?",
-         "highlight": "LOWER?" if d1 == "lower" else "HIGHER", "interrupts": [],
+         # The highlighted word is a coin flip, never the answer (frame 0 must not give it away).
+         "highlight": ctx.rng.choice(["HIGHER", "LOWER?"]), "interrupts": [],
          "cover_text": "Higher or lower?"},
         {**base, "stage": "reveal1", "role": "reveal", "interrupts": [{"kind": "punch", "at": 0.5}],
          "sfx": [{"name": "stamp", "at": 0.5}]},
@@ -258,7 +283,7 @@ def build(ctx: SegmentContext) -> FormatScript | None:
         "",
         *sources,
         "",
-        f"Pay is the range listed on each posting, seen by our tracker on {ctx.run_date:%b %-d}. "
+        f"Pay is the range listed on each posting, seen by our tracker {seen_text((a, b, c), ctx.run_date)}. "
         "The intern is fictional. The jobs and pay are real.",
     ])
     script = FormatScript(

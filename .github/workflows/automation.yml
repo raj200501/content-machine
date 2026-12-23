@@ -211,6 +211,8 @@ jobs:
           INSTAGRAM_IG_USER_ID: ${{ secrets.INSTAGRAM_IG_USER_ID }}
           TIMEZONE: America/New_York
           DRY_RUN: "false"
+          POSTS_PER_DAY: "5"
+          SHOW_MODE: ${{ vars.SHOW_MODE || 'on' }}  # the report's show section matches the planner
         run: |
           today=$(TZ=America/New_York date +%F)
           if [ "$(TZ=America/New_York date +%u)" = "1" ] && ! grep -q "$today" REPORT.md 2>/dev/null; then

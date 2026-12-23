@@ -1281,9 +1281,23 @@ def unused_counts(db: Database, kinds: tuple[str, ...] | list[str] = CONTENT_KIN
     used = _used_keys(db)
     counts = {}
     for kind in kinds:
-        posted = used.get(content_library.FORMATS[kind], set())
+        posted = set().union(*(used.get(name, set()) for name in _formats_of(kind)))
         counts[kind] = sum(1 for item in content_library.items(kind, db) if item["id"] not in posted)
     return counts
+
+
+def _formats_of(kind: str) -> set[str]:
+    """Hook-id formats that use a library's items: its classic format, and every show segment
+    drawing on it (POV writes fmt:pov:<item id>, the OA fmt:oa:<item id>)."""
+
+    names = {content_library.FORMATS[kind]}
+    try:
+        from app.writing import segments
+
+        names |= {spec.name for spec in segments.segments(include_bench=True) if getattr(spec, "library", "") == kind}
+    except Exception as exc:  # bookkeeping only
+        LOG.info("Segments not loaded for growth counts (%s)", type(exc).__name__)
+    return names
 
 
 def _recent_attempts(db: Database, every_days: int) -> set[str]:
