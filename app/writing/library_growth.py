@@ -585,7 +585,34 @@ def _revise(settings: Settings, kind: str, near: list[tuple[dict, str]]) -> list
 
 # ---------------------------------------------------------------- content libraries
 
+def _hard_rules(kind: str) -> str:
+    """The rules a program enforces, said once and plainly (the figure rule follows the same
+    per-field exemptions as _rule_errors: resume bullets may carry a metric, code may print 50%)."""
+
+    def where(ok: frozenset) -> str:
+        return "in any field" if not ok else "outside " + ", ".join(f'"{name}"' for name in sorted(ok))
+
+    code = _CODE_FIELDS.get(kind, frozenset())
+    pay_ok, percent_ok = code | _FIGURES_OK.get(kind, frozenset()), code | _PERCENT_OK.get(kind, frozenset())
+    if code == pay_ok == percent_ok:
+        figures = f'Never write %, "percent", "percentage", $, a pay rate or a year {where(code)}, even in a question.'
+    else:
+        figures = (
+            f'Never write a year {where(code)}, $ or a pay rate {where(pay_ok)}, or %, "percent" or "percentage" '
+            f"{where(percent_ok)}."
+        )
+    return (
+        "Hard limits, checked by a program: an item that breaks one is thrown away, so count characters, words "
+        "and syllables before you reply. Use exactly the fields above, no other keys (inside objects too), and "
+        f'give every listed field, "audio_mood" included. {figures} No company, brand, product or app names '
+        "anywhere, phone screens included. Not even mild swears: no hell, damn, crap, af, badass or pissed. "
+        '"Send this" only in send_line, and never "comment below" or "in the comments".'
+    )
+
+
 CONTENT_DRAFTS_EXTRA = 2  # drafts asked per run: per_kind + this (long items: fewer, better drafts)
+MAX_REPAIRS = 8  # drafts a check threw out that go back once with the check's words
+REPAIR_MIN_SECONDS = 90  # the repair pass runs only with this much of the budget left (grading still needs time)
 CONTENT_TOKENS = 6000
 AVOID_LINES = 120  # how many used hooks and headlines the draft prompt lists
 ATTEMPT_METRIC = "library_growth:"  # daily_metrics name prefix: items kept per content library per try
@@ -609,13 +636,26 @@ Rules:
 - One send line that names a specific person. Never ask for likes, follows, tags, a part 2, a DM,
   a link, or "comment YES"."""
 
+# What check_hook() measures: 1.6 s at 5.5 syllables a second, plus 0.1 s per sentence break.
+_HOOK_SYLLABLES = int(content_lint.HOOK_MAX_SECONDS * content_lint.SYLLABLES_PER_SECOND)
 _HOOK = (
-    "at most 8 words and 45 characters (about 1.5 seconds to say), with at least one tension device: a number "
-    'with a unit ("Ninety minutes"), a contrast ("X, not Y"), a challenge ("Guess", "Spot"), a negative command '
-    '("Never", "Stop", "Don\'t"), an identity call ("If you\'re a CS junior") or a surprising negation ("isn\'t")'
+    f"at most {content_lint.HOOK_MAX_WORDS} words, {content_lint.HOOK_MAX_CHARS} characters and {_HOOK_SYLLABLES} "
+    f"syllables ({_HOOK_SYLLABLES - 1} with three sentences; digits are said as words, \"47\" is 3 syllables; "
+    'acronyms letter by letter, "OA" is 2), with at least one tension device: a number with a unit ("Ninety '
+    'minutes", "Day 12"), a contrast word (vs, but, than, instead, except, unless) or an opposite pair '
+    '(before/after, right/wrong), a sentence opening with Guess, Spot, Find, Rate, Name, Which or Pick, a sentence '
+    'opening with Stop, Never, Don\'t or Quit, an identity call ("POV", "If you\'re", "CS majors", "new grads", '
+    '"juniors") or a negation (not, no, nobody, nothing, never, zero, or any n\'t word)'
+)
+_SPOKEN = (
+    f"at most {content_lint.HOOK_MAX_WORDS} words, {content_lint.HOOK_MAX_CHARS} characters and {_HOOK_SYLLABLES} "
+    "syllables"
 )
 _OPENERS = 'Never start a hook or first frame with "Apply to", "Make your", "Tip:", "Here are", "When they ask" or a date.'
-_FRAME = '"first_frame_text": the words on frame 0, at most 40 characters, fitting 2 lines of 20 characters'
+_FRAME = (
+    '"first_frame_text": the words on frame 0, at most 40 characters, that split at a space into two lines of '
+    'at most 20 characters each, spaces counted ("POV: the OA timer" + "just started")'
+)
 _PAYOFF = '"payoff": {"title": at most 40 characters, "lines": 1-4 lines of at most 40 characters}, the takeaway card'
 _ENGAGEMENT = (
     '"engagement": exactly one of {"type": "poll", "question": a real question of at most 60 characters ending in '
@@ -624,7 +664,8 @@ _ENGAGEMENT = (
 )
 _SEND = (
     '"send_line": starts "Send this to" and names one specific person by what they are going through, at most 14 '
-    'words and 70 characters ("Send this to the friend refreshing their inbox.")'
+    'words and 70 characters, with at least 4 words after "Send this to" and never "who\'s still looking" or "who '
+    'needs this" ("Send this to the friend refreshing their inbox.")'
 )
 _MOOD = '"audio_mood": one of hype, upbeat, chill, tense, emotional, neutral'
 
@@ -649,8 +690,10 @@ FORMAT_HELP.update(
             "string_methods, slicing, sorting, dict_order, set_ops, generators, unpacking, short_circuit, "
             'exceptions, bitwise, other; "code": at most 6 lines of at most 34 characters (\\n between lines), '
             "Python 3.11 standard library only, no input, files, network, randomness or time, printing exactly one "
-            'short line; "question": the spoken question, at most 8 words ("What does this print?"); "options": '
-            "2-4 different candidate outputs of at most 25 characters, written exactly as Python prints them; "
+            "short, non-empty line and never raising an error (an error may only be a wrong option); "
+            f'"question": the spoken question, {_SPOKEN}, ending in "?" ("What does this print?"); "options": '
+            "2-4 different candidate outputs of 1-25 characters, written exactly as they appear on screen, with no "
+            'quotes around strings (print("hi") shows hi); '
             '"answer_index": the index of the real output (it is checked by running the code); "explain": why, at '
             f'most 90 characters and 14 words; "difficulty": easy, medium or hard; {_SEND}; {_MOOD}.'
         ),
@@ -673,7 +716,7 @@ FORMAT_HELP.update(
         ),
         "answer_abc": (
             '"Which answer gets the offer?": an interviewer asks, a candidate answers A, B and C, 14-22 seconds. '
-            "Fields: \"question\": the interviewer's question, at most 8 words and 45 characters; \"answers\": "
+            f"Fields: \"question\": the interviewer's question, {_SPOKEN}; \"answers\": "
             '{"A": ..., "B": ..., "C": ...}, three different first-person answers of at most 90 characters and 14 '
             'words each, exactly one clearly best; "best": "A", "B" or "C"; "why": why the best one wins, at most '
             '90 characters and 14 words; "traps": a 1-3 word label for each of the two other answers, e.g. '
@@ -936,6 +979,9 @@ def _tidy(value, *, code: bool = False):
     return value
 
 
+DEFAULT_MOOD = "upbeat"
+
+
 def _clean_draft(kind: str, draft: dict) -> dict:
     """The library's fields from a draft, tidied, under a fresh id. Anything else the model added
     (an id, a source, "retired") is dropped."""
@@ -943,10 +989,14 @@ def _clean_draft(kind: str, draft: dict) -> dict:
     item = {
         key: _tidy(draft[key], code=kind == "code_puzzles" and key == "code")
         for key in content_lint.FIELDS[kind]
-        if key != "id" and key in draft
+        if key not in ("id", "audio_mood") and key in draft
     }
-    if "audio_mood" in draft:
-        item["audio_mood"] = _tidy(draft["audio_mood"])
+    mood = draft.get("audio_mood")
+    mood = _tidy(mood).lower() if isinstance(mood, str) else ""
+    if mood in content_lint.AUDIO_MOODS:
+        item["audio_mood"] = mood
+    elif kind == "pov_memes":  # required there: the mood segments/pov.py plays when an item has none
+        item["audio_mood"] = DEFAULT_MOOD
     return {"id": generated_id(kind, item), **item}
 
 
@@ -1085,17 +1135,22 @@ def _unstable(item: dict, runs: int = 4) -> str | None:
     return None
 
 
-def _problem(kind: str, item: dict, taken: _Taken) -> str | None:
+REPEAT = "repeat of an existing item"
+
+
+def _problems(kind: str, item: dict, taken: _Taken) -> list[str]:
     errors = check_generated(kind, item)
     if errors:
-        return "; ".join(errors[:3])
+        return errors
     if taken.repeats(kind, item):
-        return "repeat of an existing item"
-    return _unstable(item) if kind == "code_puzzles" else None
+        return [REPEAT]
+    unstable = _unstable(item) if kind == "code_puzzles" else None
+    return [unstable] if unstable else []
 
 
-def _vet(kind: str, drafts: list, taken: _Taken, stats: dict) -> list[dict]:
-    """Drafts that pass every check and repeat nothing, each other included."""
+def _vet(kind: str, drafts: list, taken: _Taken, stats: dict, rejects: list | None = None) -> list[dict]:
+    """Drafts that pass every check and repeat nothing, each other included. Drafts that fail a
+    check (a repeat aside) go into `rejects` with every error, for one repair pass."""
 
     seen = taken.including(kind, [])
     candidates: list[dict] = []
@@ -1104,9 +1159,12 @@ def _vet(kind: str, drafts: list, taken: _Taken, stats: dict) -> list[dict]:
             continue
         item = _clean_draft(kind, draft)
         stats["generated"] += 1
-        reason = _problem(kind, item, seen)
-        if reason:
-            stats["rejected"].append(f"{kind}: {reason} | {json.dumps(item)[:220]}")
+        errors = _problems(kind, item, seen)
+        if errors:
+            more = f" (+{len(errors) - 3} more)" if len(errors) > 3 else ""
+            stats["rejected"].append(f"{kind}: {'; '.join(errors[:3])}{more} | {json.dumps(item)[:220]}")
+            if rejects is not None and errors != [REPEAT]:
+                rejects.append((item, errors))
             continue
         seen.add(kind, item)
         candidates.append(item)
@@ -1148,6 +1206,7 @@ def _draft_content(
     prompt = "\n".join(
         [
             f"Write {count} NEW items. {FORMAT_HELP[kind]}",
+            _hard_rules(kind),
             "",
             "Examples of the quality bar (do not reuse their moments or wording):",
             _one_per_line(examples),
@@ -1171,6 +1230,7 @@ def _revise_content(settings: Settings, kind: str, near: list[tuple[dict, str]])
     prompt = "\n".join(
         [
             f"Rewrite each item, applying its editor note. Keep the same fields and limits. {FORMAT_HELP[kind]}",
+            _hard_rules(kind),
             QUALITY_NOTES[kind],
             "",
             _one_per_line([{"item": _shown(item), "editor_note": fix} for item, fix in near]),
@@ -1213,7 +1273,18 @@ def grow_kind(
     except Exception as exc:
         stats["rejected"].append(f"{kind}: call failed {str(exc)[:120]}")
         return 0
-    candidates = _vet(kind, drafts, taken, stats)
+    rejects: list[tuple[dict, list[str]]] = []
+    candidates = _vet(kind, drafts, taken, stats, rejects)
+    if rejects and _seconds_left() > REPAIR_MIN_SECONDS:
+        # One repair pass for the drafts a check threw out, with the checks' own words as the note:
+        # most miss by a few characters or a syllable.
+        notes = [(item, "Fix exactly this and keep the rest: " + "; ".join(errors)) for item, errors in rejects[:MAX_REPAIRS]]
+        try:
+            repaired = _vet(kind, _revise_content(settings, kind, notes), taken.including(kind, candidates), stats)
+            stats.setdefault("repaired", {})[kind] = len(repaired)
+            candidates += repaired
+        except Exception as exc:
+            stats["rejected"].append(f"{kind}: repair failed {str(exc)[:120]}")
     if not candidates:
         return 0
     try:

@@ -355,7 +355,7 @@ def test_a_draft_that_fails_lint_never_reaches_the_grader(kind, library, db, mon
     kept, stats = grow(db, kind, model, monkeypatch)
     assert kept == 0 and growth.generated_items(db, kind) == []
     assert any(reason.startswith(f"{kind}: send_line: missing") for reason in stats["rejected"]), stats["rejected"]
-    assert model.calls == [("draft", kind)]
+    assert model.calls == [("draft", kind), ("revise", kind)]  # sent back once to be fixed, never graded
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -633,3 +633,120 @@ def test_hand_written_ids_cannot_take_the_generated_prefix():
     report = content_lint.lint_library("playbooks", [item])
     assert ("g-ghosted", "id: 'g-' starts generated ids; pick another") in report["errors"]
     assert content_lint.lint_item("playbooks", item) == []  # one generated item, on its own, may use it
+
+
+# ---------------------------------------------------------------- drafts that miss a check
+
+
+class PromptLog(FakeModel):
+    """FakeModel that also keeps every prompt, and can fail its rewrites."""
+
+    def __init__(self, *args, revise_error=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.prompts: list[str] = []
+        self.revise_error = revise_error
+
+    def __call__(self, settings, messages, max_tokens=3000):
+        self.prompts.append(messages[-1]["content"])
+        if self.revise_error and messages[-1]["content"].startswith("Rewrite each item"):
+            raise self.revise_error
+        return super().__call__(settings, messages, max_tokens)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_draft_that_fails_a_check_goes_back_once_with_the_checks_words(kind, library, db, monkeypatch):
+    broken = {key: value for key, value in DRAFTS[kind].items() if key != "send_line"}
+    model = PromptLog(drafts={kind: [broken]}, revised={kind: [copy.deepcopy(DRAFTS[kind])]})
+    kept, stats = grow(db, kind, model, monkeypatch)
+    assert kept == 1, stats["rejected"]
+    assert model.calls == [("draft", kind), ("revise", kind), ("grade", kind)]
+    assert "send_line: missing" in model.prompts[1] and "Fix exactly this" in model.prompts[1]
+    assert stats["repaired"] == {kind: 1}
+    assert growth.generated_items(db, kind)[0][1] == generated(kind)
+
+
+def test_a_repeat_is_never_sent_back_to_be_fixed(library, db, monkeypatch):
+    store(db, "hot_takes", generated("hot_takes"))
+    model = FakeModel(drafts={"hot_takes": [copy.deepcopy(DRAFTS["hot_takes"])]})
+    kept, stats = grow(db, "hot_takes", model, monkeypatch)
+    assert kept == 0 and model.calls == [("draft", "hot_takes")]
+    assert any(growth.REPEAT in reason for reason in stats["rejected"])
+
+
+def test_a_failed_repair_still_keeps_the_drafts_that_passed(library, db, monkeypatch):
+    good = copy.deepcopy(DRAFTS["playbooks"])
+    broken = {key: value for key, value in DRAFTS["playbooks"].items() if key != "send_line"}
+    broken["headline"] = "A different headline entirely"
+    model = PromptLog(drafts={"playbooks": [good, broken]}, revise_error=RuntimeError("quota"))
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert kept == 1
+    assert any(reason.startswith("playbooks: repair failed quota") for reason in stats["rejected"])
+
+
+def test_the_repair_pass_needs_time_left(library, db, monkeypatch):
+    monkeypatch.setattr(growth, "_seconds_left", lambda: growth.REPAIR_MIN_SECONDS - 1)
+    broken = {key: value for key, value in DRAFTS["hot_takes"].items() if key != "send_line"}
+    model = FakeModel(drafts={"hot_takes": [broken]}, revised={"hot_takes": [copy.deepcopy(DRAFTS["hot_takes"])]})
+    kept, _stats = grow(db, "hot_takes", model, monkeypatch)
+    assert kept == 0 and model.calls == [("draft", "hot_takes")]
+
+
+def test_the_log_counts_errors_past_the_third(library, db, monkeypatch):
+    broken = {key: value for key, value in DRAFTS["pov_memes"].items()
+              if key not in ("send_line", "payoff", "engagement", "first_frame_text")}
+    _kept, stats = grow(db, "pov_memes", FakeModel(drafts={"pov_memes": [broken]}), monkeypatch)
+    assert any(re.search(r"\(\+\d+ more\)", reason) for reason in stats["rejected"]), stats["rejected"]
+
+
+# A pov draft without a mood used to fail every time (all 16 drafts on Dec 22 and 23).
+def test_a_pov_draft_without_audio_mood_is_kept_with_the_default(library, db, monkeypatch):
+    draft = {key: value for key, value in DRAFTS["pov_memes"].items() if key != "audio_mood"}
+    kept, stats = grow(db, "pov_memes", FakeModel(drafts={"pov_memes": [draft]}), monkeypatch)
+    assert kept == 1, stats["rejected"]
+    [(_key, item)] = growth.generated_items(db, "pov_memes")
+    assert item["audio_mood"] == growth.DEFAULT_MOOD and content_lint.lint_item("pov_memes", item) == []
+
+
+@pytest.mark.parametrize("given, stored", [(" Tense ", "tense"), ("HYPE", "hype"), ("sad", "upbeat"), (None, "upbeat"), (3, "upbeat")])
+def test_a_pov_mood_is_tidied_or_defaulted(given, stored):
+    draft = {**DRAFTS["pov_memes"], "audio_mood": given}
+    assert growth._clean_draft("pov_memes", draft)["audio_mood"] == stored
+
+
+def test_an_off_list_optional_mood_is_dropped_not_fatal(library, db, monkeypatch):
+    draft = {**DRAFTS["code_puzzles"], "audio_mood": "focused"}
+    kept, stats = grow(db, "code_puzzles", FakeModel(drafts={"code_puzzles": [draft]}), monkeypatch)
+    assert kept == 1, stats["rejected"]
+    assert "audio_mood" not in growth.generated_items(db, "code_puzzles")[0][1]
+
+
+def test_the_lint_still_requires_a_pov_mood():
+    item = {"id": "g-0000000000", **{key: value for key, value in DRAFTS["pov_memes"].items() if key != "audio_mood"}}
+    assert content_lint.lint_item("pov_memes", item)[0].startswith("audio_mood: missing")
+
+
+def test_the_draft_prompt_states_every_limit_the_way_the_checks_measure_it(library, db, monkeypatch):
+    model = PromptLog(drafts={"pov_memes": []})
+    grow(db, "pov_memes", model, monkeypatch)
+    prompt = model.prompts[0]
+    syllables = int(content_lint.HOOK_MAX_SECONDS * content_lint.SYLLABLES_PER_SECOND)
+    for needle in (f"{syllables} syllables", "two lines of at most 20 characters", "at least 4 words after",
+                   '"audio_mood" included', '"percentage"', "phone screens included", "no hell"):
+        assert needle in prompt, needle
+    for hook in ("Stop comparing timelines. Run yours.", "Need a referral? Don't send a novel."):
+        assert content_lint.check_hook(hook), hook  # what the old "8 words, 45 characters" let through
+
+
+def test_spoken_questions_state_the_syllable_limit():
+    syllables = int(content_lint.HOOK_MAX_SECONDS * content_lint.SYLLABLES_PER_SECOND)
+    for kind in ("answer_abc", "code_puzzles"):
+        assert f"{syllables} syllables" in growth.FORMAT_HELP[kind], kind
+    assert "no quotes around strings" in growth.FORMAT_HELP["code_puzzles"]
+    assert "never raising an error" in growth.FORMAT_HELP["code_puzzles"]
+
+
+def test_the_figure_rule_keeps_the_fields_where_a_figure_belongs():
+    assert 'in any field, even in a question' in growth._hard_rules("pov_memes")
+    assert '%, "percent" or "percentage" outside "bullets", "rewrite"' in growth._hard_rules("resume_spot")
+    assert '%, "percent" or "percentage" outside "answers"' in growth._hard_rules("answer_abc")
+    assert 'a year outside "code", "explain", "options"' in growth._hard_rules("code_puzzles")
