@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   inspect:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
       - name: Restore state database
@@ -65,8 +65,7 @@ jobs:
         if: inputs.probe
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
-          curl -fsSL -o cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-          sudo dpkg -i cloudflared.deb
+          ./scripts/install_cloudflared.sh
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Probe publishing features (creates test containers, never publishes)
