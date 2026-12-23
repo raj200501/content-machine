@@ -57,11 +57,15 @@ def _whole(value: float) -> bool:
     return abs(value - round(value)) < 0.005
 
 
+OFF_AUDIENCE = re.compile(r"\bMBA\b", re.IGNORECASE)  # business-school roles: not for a CS audience
+
+
 def _eligible(job) -> bool:
     pay = job.pay
     return bool(
         pay and job.usd and job.level == "intern" and pay.unit == "hour" and job.company and job.url
         and 10 <= pay.low <= pay.high <= 250 and _whole(pay.low) and _whole(pay.high)
+        and not OFF_AUDIENCE.search(job.title or "")
     )
 
 

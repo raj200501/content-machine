@@ -592,3 +592,10 @@ def test_show_templates_are_not_rejected_as_too_similar(tmp_path: Path) -> None:
     assert validate_render(Settings(), row, artifact, recent).passed
     classic = {**row, "metadata_json": json.dumps({"format": "chat"})}
     assert "too similar" in " ".join(validate_render(Settings(), classic, artifact, recent).issues)
+
+
+def test_higher_or_lower_skips_mba_roles() -> None:
+    mba = _job(9, "Rubrik", 60, 67)
+    mba.title = "Product Management Strategy Intern (MBA)"
+    assert not hl._eligible(mba)
+    assert hl._eligible(_job(10, "Rubrik", 60, 67))
