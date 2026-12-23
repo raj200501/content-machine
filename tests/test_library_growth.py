@@ -1495,3 +1495,72 @@ def test_a_429_note_keeps_only_plain_characters():
     odd = {"error": {"details": [{"@type": "x.QuotaFailure", "violations": [{"quotaId": "Per<b>Day</b> x", "quotaValue": "2e1; rm"}]},
                                  {"@type": "x.RetryInfo", "retryDelay": "17s\nERROR fake line"}]}}
     assert growth._quota_note(Unparsable(429, odd)) == "PerbDaybx limit 21, retry in 17sERRORfakeline"
+
+
+class ScriptedGoogle:
+    """The Gemini API answering with a FakeModel's replies. A limit can be set to start at a chosen
+    call: (answered calls so far, model) -> the seconds that model is then rate-limited for, or
+    "daily" for a daily quota. Until a limit ends, every request to that model gets a 429 with the
+    time left, as Google sends it ("17s" in RetryInfo, "retry in 17.37s" in the message). Each
+    request takes 0.5 s, and an answer the extra seconds `latency` gives for its call."""
+
+    def __init__(self, model, limits, clock, latency=None):
+        self.model, self.limits, self.clock, self.latency = model, dict(limits), clock, latency or {}
+        self.answered, self.asked, self.until = 0, [], {}
+
+    def post(self, url, json=None, timeout=None, **kwargs):
+        name = url.split("/models/")[1].split(":")[0]
+        self.clock.now += 0.5
+        if url.split("/")[2] != GEMINI:
+            return FakeResponse(401, {"error": {"code": 401, "message": "API keys are not supported by this API."}})
+        self.asked.append((self.answered, name))
+        limit = self.limits.pop((self.answered, name), None)
+        if limit is not None:
+            self.until[name] = float("inf") if limit == "daily" else self.clock.now + limit
+        left = self.until.get(name, 0.0) - self.clock.now
+        if left == float("inf"):
+            return FakeResponse(*_limited("40s", daily=True))
+        if left > 0:
+            return FakeResponse(*_limited(f"{int(left)}s", message=f"Please retry in {left:.3f}s."))
+        system = "\n".join(part["text"] for part in (json.get("systemInstruction") or {}).get("parts", []))
+        prompt = json["contents"][-1]["parts"][0]["text"]
+        text = self.model(None, ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}])
+        self.clock.now += self.latency.get(self.answered, 0.0)
+        self.answered += 1
+        return FakeResponse(*_reply(text))
+
+
+@pytest.mark.parametrize("first, second, sleeps", [
+    (20, 25, [20.5]),  # per-minute limits on both: the soonest rest is waited out
+    ("daily", 12, [13.0]),  # the preferred model is out for the day
+])
+def test_repaired_drafts_survive_a_grade_call_rate_limited_on_every_model(first, second, sleeps, library, db, monkeypatch):
+    # Dec 23: 6 of 8 repaired drafts passed the checks, then the grade call met a 429 on every
+    # model and the run lost all six. Through the HTTP layer, the grade call now waits for a model.
+    clock = FakeClock()
+    _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash")], {}, clock=clock, deadline=420)
+    broken = {key: value for key, value in DRAFTS["pov_memes"].items() if key != "send_line"}
+    model = FakeModel(drafts={"pov_memes": [broken]}, revised={"pov_memes": [copy.deepcopy(DRAFTS["pov_memes"])]})
+    api = ScriptedGoogle(model, {(2, "gemini-3.8-flash"): first, (2, "gemini-3.6-flash"): second}, clock)
+    monkeypatch.setattr(growth.requests, "post", api.post)
+    stats = new_stats()
+    assert growth.grow_kind(db, LIMITED, "pov_memes", stats=stats) == 1, stats["rejected"]
+    assert model.calls == [("draft", "pov_memes"), ("revise", "pov_memes"), ("grade", "pov_memes")]
+    assert clock.sleeps == sleeps and stats["repaired"] == {"pov_memes": 1}
+    assert growth.generated_items(db, "pov_memes")[0][1] == generated("pov_memes")
+
+
+def test_repaired_drafts_are_lost_only_when_no_rest_fits_the_budget(library, db, monkeypatch):
+    # A 30 s draft and a 40 s rewrite leave 79 s of 150: a 56 s rest and a request after it don't fit.
+    clock = FakeClock()
+    _google(monkeypatch, [_model("gemini-3.8-flash")], {}, clock=clock, deadline=150)
+    broken = {key: value for key, value in DRAFTS["pov_memes"].items() if key != "send_line"}
+    model = FakeModel(drafts={"pov_memes": [broken]}, revised={"pov_memes": [copy.deepcopy(DRAFTS["pov_memes"])]})
+    api = ScriptedGoogle(model, {(2, "gemini-3.8-flash"): 55}, clock, latency={0: 30.0, 1: 40.0})
+    monkeypatch.setattr(growth.requests, "post", api.post)
+    stats = new_stats()
+    assert growth.grow_kind(db, LIMITED, "pov_memes", stats=stats) == 0
+    assert model.calls == [("draft", "pov_memes"), ("revise", "pov_memes")] and clock.sleeps == []
+    assert clock.now < growth.DEADLINE[0] - 70 and stats["repaired"] == {"pov_memes": 1}
+    assert any(reason.startswith("pov_memes: revise failed Google model call failed (gemini-3.8-flash: HTTP 429")
+               for reason in stats["rejected"]), stats["rejected"]
