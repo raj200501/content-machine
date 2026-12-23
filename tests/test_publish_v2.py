@@ -494,7 +494,7 @@ def test_the_experiment_arm_is_the_music_the_reel_went_out_with(tmp_path: Path, 
     assert json.loads(db.script_by_id(script_id)["metadata_json"])["variant"] == {"music_source": source, "voice_speed": 1.0}
 
 
-def test_a_track_meta_cannot_process_costs_one_container_and_leaves_today_s_list(tmp_path: Path, monkeypatch, caplog) -> None:
+def test_a_track_meta_cannot_process_costs_the_post_nothing_and_leaves_today_s_list(tmp_path: Path, monkeypatch, caplog) -> None:
     from app.publishing.ig_audio import daily_tracks
 
     settings, db = _setup(tmp_path, monkeypatch, ig_audio_mode="always")
@@ -503,7 +503,8 @@ def test_a_track_meta_cannot_process_costs_one_container_and_leaves_today_s_list
         {"audio_id": "a2", "title": "Rainy Night Piano", "display_artist": "Cafe Beats", "duration_in_ms": 60000}])
     day = _now(settings).date()
     assert [track["audio_id"] for track in daily_tracks(settings, db, day)] == ["a1", "a2"]
-    fake = _meta(monkeypatch, statuses=["ERROR", "FINISHED"])  # Meta takes the track but cannot process it
+    # Meta takes the track but cannot process it, from the URL or as the file itself.
+    fake = _meta(monkeypatch, statuses=["ERROR", "ERROR", "FINISHED"])
     script_id = _job(db, tmp_path, 1, {"format": "chat", "variant": {"music_source": "ig_audio"}},
                      {"format": "chat", "thumb_offset_ms": 300, "music_plan": MUSIC, "music_source": "ig_audio"})
     caplog.set_level(logging.DEBUG)
@@ -511,8 +512,10 @@ def test_a_track_meta_cannot_process_costs_one_container_and_leaves_today_s_list
     stats = _publish(db, settings)
 
     assert stats["published"] == 1 and stats["failed"] == 0  # out in the same run, not hours later
-    first, second = fake.sent
-    assert "audio_configuration" in first and _optional(second) == {"thumb_offset", "is_ai_generated"}
+    first, second, third = fake.sent
+    assert "audio_configuration" in first and "video_url" in first
+    assert "audio_configuration" in second and second["upload_type"] == "resumable"
+    assert _optional(third) == {"thumb_offset", "is_ai_generated"} and len(fake.uploads) == 2
     job_meta, _caption, _post = _records(db, script_id)
     assert "publish_failures" not in job_meta
     assert job_meta["features"]["refused"] == ["audio"] and job_meta["features"]["music_source"] == "none"
@@ -732,3 +735,19 @@ def test_failed_reads_and_refusals_leak_no_token_or_text(tmp_path: Path, monkeyp
     with db.connect() as conn:
         stored = " ".join(str(value) for row in conn.execute("SELECT * FROM publish_jobs") for value in row)
     assert TOKEN not in stored
+
+
+def test_a_reel_meta_cannot_fetch_from_its_url_goes_out_in_the_same_run(tmp_path: Path, monkeypatch) -> None:
+    # The 2207077 case: the tunnel did not answer, so Meta's container failed. The file goes directly.
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, statuses=["ERROR", "FINISHED"])
+    script_id = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat", "thumb_offset_ms": 300})
+
+    stats = _publish(db, settings)
+
+    assert stats["published"] == 1 and stats["failed"] == 0
+    first, second = fake.sent
+    assert "video_url" in first and second["upload_type"] == "resumable" and len(fake.uploads) == 1
+    job_meta, _caption, _post = _records(db, script_id)
+    assert "publish_failures" not in job_meta
+    assert job_meta["features"]["refused"] == [] and job_meta["features"]["suspected"] == []

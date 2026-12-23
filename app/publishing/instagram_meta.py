@@ -72,6 +72,10 @@ TRANSIENT_PAUSE_SECONDS = 3
 # A container Meta took but could not finish (status ERROR) gets one more container
 # without the new features; that wait is shorter, to stay well inside the run's limit.
 RETRY_READY_SECONDS = 300
+# A reel file Meta can take as a direct (resumable) upload when it cannot fetch it from its URL,
+# and the features that only work on the URL path (a cover is fetched from the same host).
+DIRECT_SUFFIXES = {".mp4", ".mov"}
+URL_ONLY_FEATURES = ("cover", "trial")
 CHECK_TIMEOUT_SECONDS = 4  # each post-publish check; they never hold a post up for long
 # Container polling stops this long before the run's time limit (app/deadline.py), leaving
 # room to publish what is ready and to save the run's state before the job is killed.
@@ -320,7 +324,7 @@ class InstagramMetaPublisher:
         if not self.settings.public_media_base_url:
             if self.settings.dry_run:
                 return staged_path, f"https://example.invalid/{quote(object_key)}", object_key
-            if self.settings.direct_upload and staged_path.suffix.lower() in {".mp4", ".mov"}:
+            if self.settings.direct_upload and staged_path.suffix.lower() in DIRECT_SUFFIXES:
                 return staged_path, "", object_key  # uploaded straight to Instagram
             raise ValueError("PUBLIC_MEDIA_BASE_URL is required for live Meta publishing")
         media_url = self.settings.public_media_base_url.rstrip("/") + "/" + quote(object_key)
@@ -893,21 +897,32 @@ class InstagramMetaPublisher:
         try:
             container_status = self.poll_until_ready(creation_id)
         except ContainerFailed as exc:
-            extras = [name for name in NEW_FEATURES if name in accepted]
-            if not extras:
-                raise
-            # Meta took the container but could not finish it. One more without this
-            # package's features, so they never cost the post; they are blamed only if
-            # that container finishes.
-            LOG.warning("%s %s; trying once more without %s", label, exc, ", ".join(extras))
-            older = {name: fields for name, fields in accepted.items() if name not in extras}
-            data, accepted, retry_record = self._open_container(payload, older, label, pinned)
-            creation_id = self._send_video(data, staged_path, resumable)
-            container_status = self.poll_until_ready(creation_id, timeout_seconds=RETRY_READY_SECONDS)
-            record["dropped"] += extras
-            record["refused" if len(extras) == 1 else "suspected"] += extras
-            for key, names in retry_record.items():
-                record[key] += names
+            if resumable or staged_path.suffix.lower() not in DIRECT_SUFFIXES:
+                creation_id, container_status, accepted = self._retry_without_extras(
+                    exc, payload, accepted, record, label, pinned, staged_path, resumable
+                )
+            else:
+                # Meta could not get the video from its URL: a quick tunnel that does not
+                # answer fails as "Media upload has failed" (2207077). Send the file itself,
+                # with the same extras; the delivery failed, not a field, so none is blamed.
+                # The cover goes (Meta would fetch it from the same host; the thumb_offset
+                # frame stays the cover), and trial_params (not taken by direct uploads).
+                LOG.warning("%s %s; uploading the file directly instead", label, exc)
+                resumable, trial, media_url, label = True, False, "", "Resumable reel"
+                payload = {"media_type": "REELS", "upload_type": "resumable", "caption": caption}
+                moved = [name for name in URL_ONLY_FEATURES if name in accepted]
+                kept = {name: fields for name, fields in accepted.items() if name not in moved}
+                data, accepted, direct_record = self._open_container(payload, kept, label, pinned)
+                record["dropped"] += moved
+                for key, names in direct_record.items():
+                    record[key] += names
+                creation_id = self._send_video(data, staged_path, True)
+                try:
+                    container_status = self.poll_until_ready(creation_id, timeout_seconds=RETRY_READY_SECONDS)
+                except ContainerFailed as direct_exc:
+                    creation_id, container_status, accepted = self._retry_without_extras(
+                        direct_exc, payload, accepted, record, label, pinned, staged_path, True
+                    )
         reply = self.publish_container_response(creation_id)
         media_id = str(reply["id"])
         applied = self._applied(accepted, record, audio, addon)
@@ -945,6 +960,30 @@ class InstagramMetaPublisher:
             except Exception as exc:  # pragma: no cover - cleanup should not void successful publish.
                 result["cleanup_error"] = str(exc)
         return result
+
+    def _retry_without_extras(
+        self, exc: ContainerFailed, payload: dict, accepted: dict, record: dict[str, list[str]],
+        label: str, pinned, staged_path: Path, resumable: bool,
+    ) -> tuple[str, dict, dict]:
+        """Meta took the container but could not finish it. One more without this package's
+        features (NEW_FEATURES), so they never cost the post; they are blamed only if that
+        container finishes. Without any of them on it, ``exc`` is raised.
+
+        Returns (creation id, container status, the features the new container carries)."""
+
+        extras = [name for name in NEW_FEATURES if name in accepted]
+        if not extras:
+            raise exc
+        LOG.warning("%s %s; trying once more without %s", label, exc, ", ".join(extras))
+        older = {name: fields for name, fields in accepted.items() if name not in extras}
+        data, accepted, retry_record = self._open_container(payload, older, label, pinned)
+        creation_id = self._send_video(data, staged_path, resumable)
+        container_status = self.poll_until_ready(creation_id, timeout_seconds=RETRY_READY_SECONDS)
+        record["dropped"] += extras
+        record["refused" if len(extras) == 1 else "suspected"] += extras
+        for key, names in retry_record.items():
+            record[key] += names
+        return creation_id, container_status, accepted
 
     @staticmethod
     def _applied(accepted: dict, record: dict[str, list[str]], audio: dict | None, addon: dict | None) -> dict:

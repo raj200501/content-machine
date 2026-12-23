@@ -122,6 +122,16 @@ if [ -z "$public_url" ]; then
   exit 1
 fi
 
+# A lookup made before the hostname exists is cached as "no such host" for 60 s
+# (trycloudflare.com's negative TTL), so give cloudflared a moment to register with
+# Cloudflare's edge before the first one.
+for _ in $(seq 1 "${MEDIA_TUNNEL_REGISTER_WAIT:-15}"); do
+  if grep -q 'Registered tunnel connection' "$tunnel_log" 2>/dev/null; then
+    break
+  fi
+  sleep 1
+done
+
 # Quick tunnels need a few seconds before DNS and routing work. Wait until the
 # URL actually answers so Meta's first fetch of the video does not fail.
 ready=""
@@ -133,6 +143,19 @@ for _ in $(seq 1 "${MEDIA_TUNNEL_READY_TRIES:-45}"); do
   sleep 2
 done
 if [ -z "$ready" ]; then
+  # Meta cannot fetch a reel from a hostname that does not answer: its container then
+  # fails with "Media upload has failed" (2207077), and every one of those so far came
+  # from such a tunnel. Record what the tunnel said, then upload directly instead.
+  echo "$public_url did not answer. cloudflared said:" >&2
+  tail -n 15 "$tunnel_log" >&2 || true
+  echo "Public DNS for ${public_url#https://}: $(curl -s --max-time 5 -H 'accept: application/dns-json' \
+    "https://cloudflare-dns.com/dns-query?name=${public_url#https://}&type=A" 2>/dev/null | head -c 300 || true)" >&2
+  if [ "${MEDIA_TUNNEL_FALLBACK:-}" = "resumable" ]; then
+    echo "Uploading reels directly to Instagram instead (carousels wait for the next run)." >&2
+    export INSTAGRAM_UPLOAD_MODE=resumable
+    "$@"
+    exit $?
+  fi
   echo "Warning: $public_url did not answer yet; continuing anyway." >&2
 fi
 

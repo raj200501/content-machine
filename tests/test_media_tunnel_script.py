@@ -19,7 +19,7 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _fake_bin(tmp_path: Path, failures: int) -> Path:
+def _fake_bin(tmp_path: Path, failures: int, curl_exit: int = 0) -> Path:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     counter = tmp_path / "calls"
@@ -30,16 +30,16 @@ def _fake_bin(tmp_path: Path, failures: int) -> Path:
         'echo "INF |  https://fake-tunnel-abc.trycloudflare.com  |"\n'
         "sleep 30\n"
     )
-    (bin_dir / "curl").write_text("#!/usr/bin/env bash\nexit 0\n")
+    (bin_dir / "curl").write_text(f"#!/usr/bin/env bash\nexit {curl_exit}\n")  # 6: could not resolve host
     for tool in bin_dir.iterdir():
         tool.chmod(0o755)
     return bin_dir
 
 
-def _run(tmp_path: Path, failures: int, **env_overrides: str) -> subprocess.CompletedProcess:
+def _run(tmp_path: Path, failures: int, curl_exit: int = 0, **env_overrides: str) -> subprocess.CompletedProcess:
     if (ROOT / ".env").exists() and "PUBLIC_MEDIA_BASE_URL=" in (ROOT / ".env").read_text():
         pytest.skip("a local .env sets PUBLIC_MEDIA_BASE_URL, so the tunnel is bypassed")
-    bin_dir = _fake_bin(tmp_path, failures)
+    bin_dir = _fake_bin(tmp_path, failures, curl_exit)
     env = {k: v for k, v in os.environ.items() if k not in {"PUBLIC_MEDIA_BASE_URL", "INSTAGRAM_UPLOAD_MODE"}}
     env.update(
         PATH=f"{bin_dir}:{env['PATH']}",
@@ -47,6 +47,7 @@ def _run(tmp_path: Path, failures: int, **env_overrides: str) -> subprocess.Comp
         MEDIA_STAGING_DIR=str(tmp_path / "staged"),
         MEDIA_TUNNEL_RETRY_SECONDS="0",
         MEDIA_TUNNEL_READY_TRIES="1",
+        MEDIA_TUNNEL_REGISTER_WAIT="0",
     )
     env.update(env_overrides)
     probe = "import os; print('URL=' + os.environ.get('PUBLIC_MEDIA_BASE_URL', ''), 'MODE=' + os.environ.get('INSTAGRAM_UPLOAD_MODE', ''))"
@@ -76,3 +77,23 @@ def test_no_tunnel_without_fallback_still_fails(tmp_path: Path) -> None:
     result = _run(tmp_path, failures=5)
     assert result.returncode == 1
     assert "URL=" not in result.stdout
+
+
+def test_a_tunnel_that_never_answers_falls_back_to_direct_upload(tmp_path: Path) -> None:
+    # The cause of Meta's 2207077: a quick-tunnel hostname not yet in DNS. Reels go direct instead.
+    result = _run(tmp_path, failures=0, curl_exit=6, MEDIA_TUNNEL_FALLBACK="resumable")
+    assert result.returncode == 0, result.stderr
+    assert "URL= MODE=resumable" in result.stdout
+    assert "did not answer" in result.stderr and "directly to Instagram" in result.stderr
+
+
+def test_a_tunnel_that_never_answers_without_fallback_keeps_the_url(tmp_path: Path) -> None:
+    result = _run(tmp_path, failures=0, curl_exit=6)
+    assert result.returncode == 0, result.stderr
+    assert "URL=https://fake-tunnel-abc.trycloudflare.com MODE=" in result.stdout
+    assert "continuing anyway" in result.stderr
+
+
+def test_the_first_lookup_waits_for_cloudflared_to_register(tmp_path: Path) -> None:
+    script = SCRIPT.read_text()
+    assert "Registered tunnel connection" in script and "MEDIA_TUNNEL_REGISTER_WAIT" in script

@@ -431,21 +431,53 @@ def _waits(publisher: InstagramMetaPublisher, monkeypatch) -> list[int]:
     return waits
 
 
-def test_a_container_meta_cannot_finish_goes_once_more_without_the_track(tmp_path: Path, monkeypatch) -> None:
-    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[Reply({"id": "c1"}), Reply({"id": "c2"})],
+def test_a_url_container_meta_cannot_finish_goes_out_as_a_direct_upload(tmp_path: Path, monkeypatch) -> None:
+    # Meta's "Media upload has failed" (2207077) came from tunnels it could not reach: the
+    # file itself goes next, with every extra still on it, and nothing is blamed.
+    uri = "https://rupload.facebook.com/ig-api-upload/v24.0/"
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[Reply({"id": "c1"}), Reply({"id": "c2", "uri": uri + "c2"})],
                                  statuses={"c1": "ERROR", "c2": "FINISHED"})
+    uploads = []
+    monkeypatch.setattr(publisher.session, "post", lambda url, **k: uploads.append(url) or Reply({"success": True}))
+    waits = _waits(publisher, monkeypatch)
+    video, cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, audio=AUDIO, cover_path=cover)
+
+    first, second = fake.sent
+    assert "video_url" in first and _optional(first) == {"audio_configuration", "cover_url", "thumb_offset", "is_ai_generated"}
+    assert second["upload_type"] == "resumable" and "video_url" not in second and second["caption"] == "caption"
+    assert _optional(second) == {"audio_configuration", "thumb_offset", "is_ai_generated"}  # the cover needs the URL
+    assert uploads == [uri + "c2"]
+    assert result["upload"] == "resumable" and result["media_url"] == "" and result["creation_id"] == "c2"
+    features = result["features"]
+    assert features["audio_id"] == AUDIO["audio_id"] and features["cover"] is False  # the track stays on
+    assert (features["dropped"], features["refused"], features["suspected"]) == (["cover"], [], [])
+    assert waits == [600, 300]  # the second wait is shorter, to stay inside the run's time limit
+
+
+def test_a_track_meta_cannot_process_fails_both_deliveries_then_goes_without_it(tmp_path: Path, monkeypatch) -> None:
+    uri = "https://rupload.facebook.com/ig-api-upload/v24.0/"
+    publisher, fake = _publisher(tmp_path, monkeypatch,
+                                 containers=[Reply({"id": "c1"}), Reply({"id": "c2", "uri": uri + "c2"}),
+                                             Reply({"id": "c3", "uri": uri + "c3"})],
+                                 statuses={"c1": "ERROR", "c2": "ERROR", "c3": "FINISHED"})
+    uploads = []
+    monkeypatch.setattr(publisher.session, "post", lambda url, **k: uploads.append(url) or Reply({"success": True}))
     waits = _waits(publisher, monkeypatch)
     video, _cover = _files(tmp_path)
 
     result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, audio=AUDIO)
 
-    first, second = fake.sent
-    assert _optional(first) == {"audio_configuration", "thumb_offset", "is_ai_generated"}
-    assert _optional(second) == {"thumb_offset", "is_ai_generated"}  # voice and effects only, still labelled
-    assert result["creation_id"] == "c2" and result["instagram_media_id"] == "m1"
+    first, second, third = fake.sent
+    assert "video_url" in first and second["upload_type"] == third["upload_type"] == "resumable"
+    assert "audio_configuration" in second
+    assert _optional(third) == {"thumb_offset", "is_ai_generated"}  # voice and effects only, still labelled
+    assert uploads == [uri + "c2", uri + "c3"]
+    assert result["creation_id"] == "c3" and result["instagram_media_id"] == "m1"
     assert result["features"] == {"addon": None, "audio_id": None, "cover": False, "audio_name": False,
                                   "dropped": ["audio"], "refused": ["audio"], "suspected": []}
-    assert waits == [600, 300]  # the second wait is shorter, to stay inside the run's time limit
+    assert waits == [600, 300, 300]
     assert fake.reads_after_publish() == []
 
 
@@ -468,17 +500,32 @@ def test_a_direct_upload_sends_the_file_again_for_the_second_container(tmp_path:
     assert result["features"]["suspected"] == ["audio", "addon"]  # either one could have failed it
 
 
-@pytest.mark.parametrize(("extras", "containers"), [({"audio": AUDIO}, 2), ({}, 1)])
-def test_a_container_that_fails_without_new_features_fails_the_publish(tmp_path: Path, monkeypatch, extras, containers) -> None:
-    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[Reply({"id": "c1"}), Reply({"id": "c2"})],
-                                 statuses={"c1": "ERROR", "c2": "ERROR"})
+@pytest.mark.parametrize(("extras", "containers"), [({"audio": AUDIO}, 3), ({}, 2)])
+def test_a_reel_meta_cannot_finish_either_way_fails_the_publish(tmp_path: Path, monkeypatch, extras, containers) -> None:
+    uri = "https://rupload.facebook.com/ig-api-upload/v24.0/"
+    publisher, fake = _publisher(tmp_path, monkeypatch,
+                                 containers=[Reply({"id": "c1"}), Reply({"id": "c2", "uri": uri + "c2"}),
+                                             Reply({"id": "c3", "uri": uri + "c3"})],
+                                 statuses={"c1": "ERROR", "c2": "ERROR", "c3": "ERROR"})
     video, _cover = _files(tmp_path)
 
     with pytest.raises(ContainerFailed, match="Meta container failed"):
         publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, **extras)
 
-    assert len(fake.sent) == containers  # nothing new on it: failed as before, with no second container
+    # The URL, then the file itself; then, only with something new on it, the file without it.
+    assert len(fake.sent) == containers and fake.sent[1]["upload_type"] == "resumable"
     assert not any(path == "123/media_publish" for _method, path, _timeout, _kw in fake.calls)
+
+
+def test_a_direct_upload_meta_cannot_finish_never_goes_back_to_the_url(tmp_path: Path, monkeypatch) -> None:
+    publisher, fake = _publisher(tmp_path, monkeypatch, url_mode=False, containers=[Reply({"id": "c1"})],
+                                 statuses={"c1": "ERROR"})
+    video, _cover = _files(tmp_path)
+
+    with pytest.raises(ContainerFailed):
+        publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300)
+
+    assert len(fake.sent) == 1 and fake.sent[0]["upload_type"] == "resumable"
 
 
 @pytest.mark.parametrize(("name", "size"), [("cover.png", 10), ("cover.jpg", 0), ("gone.jpg", None),
