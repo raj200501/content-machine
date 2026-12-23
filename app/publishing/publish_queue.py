@@ -26,6 +26,11 @@ LOG = logging.getLogger(__name__)
 # Instagram music); after one, without the cover and the audio name. A requeue because
 # the rendered file is not on this runner is not a failed publish (``attempts`` counts it).
 FAILURES_WITHOUT_NEW_FEATURES = 2
+# A reel is failed for good after this many failed publishes, or this many attempts in all:
+# a requeue for a file missing on a fresh runner sends nothing to Meta, so it counts as an
+# attempt, not a failure (each retry run takes two attempts).
+MAX_PUBLISH_FAILURES = 5
+MAX_PUBLISH_ATTEMPTS = 10
 # A reel whose container Meta refuses this many times with nothing optional left on it
 # but the AI label is not tried again: it is never posted without the label.
 AI_LABEL_MAX_REFUSALS = 3
@@ -496,7 +501,8 @@ def publish_due_jobs(
             logging.getLogger(__name__).warning(
                 "Publish failed for job %s (attempt %s): %s", job["id"], current_attempts, exc
             )
-            status = "failed" if current_attempts >= 5 else "ready"
+            final = _failures(_job_meta(job)) + 1 >= MAX_PUBLISH_FAILURES or current_attempts >= MAX_PUBLISH_ATTEMPTS
+            status = "failed" if final else "ready"
             db.update_publish_job(
                 job["id"], status=status, last_error=str(exc), attempts=current_attempts, **_failure_fields(job)
             )

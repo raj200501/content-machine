@@ -597,7 +597,7 @@ def _planned(db: Database, slot: int, script_meta: dict) -> int:
 
 
 @pytest.mark.parametrize(("failed_ticks", "music", "poll", "cover"), [(0, True, True, True), (1, True, True, False),
-                                                                       (2, False, False, False)])
+                                                                       (2, False, False, False), (4, False, False, False)])
 def test_retries_on_fresh_runners_count_only_real_failures(
     tmp_path: Path, monkeypatch, failed_ticks, music, poll, cover
 ) -> None:
@@ -658,6 +658,23 @@ def test_retries_on_fresh_runners_count_only_real_failures(
     with db.connect() as conn:
         attempts = conn.execute("SELECT attempts FROM publish_jobs WHERE script_id = ?", (script_id,)).fetchone()[0]
     assert attempts > failed_ticks + 1  # requeues for missing media still count as attempts
+
+
+@pytest.mark.parametrize(("failures", "attempts", "status"),
+                         [(0, 0, "ready"), (3, 7, "ready"), (4, 4, "failed"), (1, 9, "failed")])
+def test_a_reel_is_failed_for_good_after_5_failed_publishes_or_10_attempts(
+    tmp_path: Path, monkeypatch, failures, attempts, status
+) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    _meta(monkeypatch, statuses=["ERROR"] * 3)
+    script_id = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=attempts, failures=failures)
+
+    assert _publish(db, settings)["failed"] == 1
+
+    with db.connect() as conn:
+        row = conn.execute("SELECT status, attempts, metadata_json FROM publish_jobs WHERE script_id = ?",
+                           (script_id,)).fetchone()
+    assert (row[0], row[1], json.loads(row[2])["publish_failures"]) == (status, attempts + 1, failures + 1)
 
 
 def test_dry_run_records_the_planned_features_without_any_network(tmp_path: Path, monkeypatch) -> None:
