@@ -136,7 +136,7 @@ def test_oa_script_matches_its_puzzle() -> None:
     scene = script.scenes[0]
     letter = "ABCD"[scene["answer"]]
     assert script.lines[2] == f"It's {letter}."
-    assert script.meta["addon"]["options"] == scene["options"]
+    assert script.meta["addon"]["options"] in (scene["options"], list("ABCD"[:len(scene["options"])]))
     assert all(len(option) <= 25 for option in scene["options"])
     assert oa._headline_ok(scene["headline"])
     assert script.scenes[1]["pause_after"] <= 1.5  # the voice engine's longest pause
@@ -497,3 +497,22 @@ def test_library_segments_never_outrun_their_library() -> None:
     assert sp.caps_for(scaling, RUN, 5, caps["pov"]) == (3, caps["pov"])  # scaling, but within the library
     assert sp.caps_for(sp.ArmStats("oa"), RUN, 5, 99) == (1, 4)  # the plan's cap still applies
     assert sp.caps_for(sp.ArmStats("x", status="retired", last_post=RUN), RUN, 5, 3) == (0, 0)
+
+
+@pytest.mark.parametrize("kind,module", [("code_puzzles", oa), ("pov_memes", pov)])
+def test_every_library_reel_gets_an_add_on_the_publisher_accepts(monkeypatch, kind, module) -> None:
+    from app.publishing.addons import MAX_CAPTION_CHARS, caption_for_addon, normalize_addon
+    from app.writing import content_library
+
+    built = 0
+    for item in content_library.items(kind):
+        monkeypatch.setattr(module, "candidates", lambda ctx, item=item: [item])
+        script = module.build(_ctx())
+        if script is None:
+            continue
+        built += 1
+        addon = script.meta.get("addon")
+        normalized, why = normalize_addon(addon)
+        assert addon is None or normalized, (item["id"], why)
+        assert len(caption_for_addon(script.caption, normalized)) <= MAX_CAPTION_CHARS
+    assert built >= 40

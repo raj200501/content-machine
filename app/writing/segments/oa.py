@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from app.publishing.addons import normalize_addon
 from app.writing import content_library
 from app.writing.formats import FormatScript
 from app.writing.segments import SegmentContext, SegmentSpec, register
@@ -123,12 +124,15 @@ def build(ctx: SegmentContext) -> FormatScript | None:
         jobs=[],
     )
     poll_question = question if len(question) <= 120 else DEFAULT_QUESTION
+    poll = {"type": "poll", "question": poll_question, "options": options}
+    if normalize_addon(poll)[0] is None:  # e.g. "[]" or "HELLO" vs "hello": vote by the pills' letters
+        poll["options"] = ["ABCD"[index] for index in range(len(options))]
     script.meta = {
         "series": SERIES,
         "loop": True,
         "segment": NAME,
         "intern": bool(ctx.intern),
-        "addon": {"type": "poll", "question": poll_question, "options": options},
+        "addon": poll,
         "answer": f"{letter}: {options[answer]}",
         "audio_mood": "tense",
         "first_comment": f"Answer: {letter}) {options[answer]}. {item['explain']}" + (f" Source: {source}" if source else ""),
