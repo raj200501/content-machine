@@ -225,6 +225,11 @@ jobs:
             git pull -q --rebase origin main && git push -q origin HEAD:main || echo "Report push failed; will retry next run."
           fi
 
+      # Only the .db file is saved below: fold SQLite's write-ahead log into it first.
+      - name: Checkpoint state database
+        if: always() && env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true' && env.USE_TURSO != 'true'
+        run: python -m app.cli checkpoint-db || echo "::warning::Database checkpoint skipped."
+
       - name: Save state database
         if: always() && env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true' && env.USE_TURSO != 'true'
         uses: actions/cache/save@v4
