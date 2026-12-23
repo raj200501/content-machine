@@ -209,10 +209,37 @@ def test_show_reels_build_and_frame0_keeps_its_rules(tmp_path: Path, build) -> N
         assert frame.size == (1080, 1920)
 
 
-def test_one_show_reel_renders_end_to_end(tmp_path: Path) -> None:
+def test_one_show_reel_renders_end_to_end_on_the_production_path(tmp_path: Path) -> None:
+    from app.media.video_provider import render_with_fallback
+
     script = oa.build(_ctx())
-    artifact = studio.render_studio(_settings(tmp_path), _row(script), tmp_path / "out")
+    row = {**_row(script), "hook": script.lines[0], "category": "interview_prep"}
+    artifact = render_with_fallback(_settings(tmp_path), row, tmp_path / "out")
     assert artifact.video_path.exists() and artifact.duration_seconds > 5
+    assert "frame0_check" in artifact.metadata  # the studio drew it, not the old caption renderer
+
+
+@pytest.mark.parametrize("name", ["higher_lower", "oa", "pov"])
+def test_production_router_sends_every_show_segment_to_the_studio(tmp_path: Path, monkeypatch, name) -> None:
+    from app.media import video_provider
+    from app.writing.formats import is_studio_format
+
+    seen = []
+    monkeypatch.setattr("app.media.studio.render_studio", lambda settings, row, out: seen.append(row) or "studio")
+    row = {"id": 1, "hook": "h", "full_script": "a\nb", "category": "interview_prep", "metadata_json": json.dumps({"format": name})}
+    assert video_provider.render_with_fallback(_settings(tmp_path), row, tmp_path / "out") == "studio" and seen
+    assert is_studio_format(name) and is_studio_format("redline") and not is_studio_format("carousel") and not is_studio_format(None)
+
+
+def test_pov_cover_text_never_cuts_mid_phrase() -> None:
+    from app.writing import content_library
+
+    assert pov.cover_text("POV: 'so impressed!' Still rejected.") == "POV: 'so impressed!'"
+    assert pov.cover_text("POV: 12/15 tests passed. 3 hidden.") == "POV: 12/15 tests passed."
+    assert pov.cover_text("POV: the OA timer just started") == "POV"
+    for item in content_library.items("pov_memes"):
+        cover = pov.cover_text(item["first_frame_text"])
+        assert len(cover.split()) <= 4 and item["first_frame_text"].startswith(cover.rstrip(".!?'\""))
 
 
 # ------------------------------------------------------------- planner --

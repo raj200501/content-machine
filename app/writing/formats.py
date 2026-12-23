@@ -28,6 +28,22 @@ from app.writing.libraries import CHATS, HACKS, REDLINES, ROLE_TIPS, role_family
 
 STUDIO_FORMATS = {"job_alert", "countdown", "pay_tiers", "redline", "chat", "hack", "spotlight"}
 
+
+def is_studio_format(fmt: str | None) -> bool:
+    """True for formats the studio renders: the classic ones above and every show segment
+    (app/writing/segments). Everything else goes to the older reel renderer."""
+
+    if not fmt:
+        return False
+    if fmt in STUDIO_FORMATS:
+        return True
+    try:
+        from app.writing import segments
+
+        return any(spec.name == fmt for spec in segments.segments(include_bench=True))
+    except Exception:  # a broken segment module must not take the classic formats down with it
+        return False
+
 HASHTAGS = {
     "job": ["#swe", "#internships", "#csmajor", "#techjobs", "#newgrad"],
     "resume": ["#resumetips", "#csmajor", "#internships", "#techcareers"],

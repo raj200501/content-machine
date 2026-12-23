@@ -20,6 +20,24 @@ NAME = "pov"
 LIBRARY = "pov_memes"
 REPEAT_DAYS = 60  # an item can come back after this many days (library growth adds new ones)
 SERIES = "POV"
+COVER_WORDS = 4  # the studio's cover limit
+
+
+def cover_text(first: str) -> str:
+    """At most four words that read as a whole: the frame-0 line itself, else its first
+    sentence ("POV: 12/15 tests passed."), else just "POV:" plus its first three words
+    cut at a clause end, never mid-phrase like "POV: 'so impressed!' Still"."""
+
+    words = first.split()
+    if len(words) <= COVER_WORDS:
+        return first
+    sentences = re.findall(r".+?[.!?]['\u2019\"]?(?=\s|$)", first)
+    if sentences and len(sentences[0].split()) <= COVER_WORDS:
+        return sentences[0].strip()
+    clause = re.split(r"[,:;]\s+", " ".join(words[1:]), maxsplit=1)[0] if words[0].endswith(":") else ""
+    if clause and len(clause.split()) <= COVER_WORDS - 1:
+        return f"{words[0]} {clause}"
+    return SERIES
 TOPIC_TAGS = {
     "oa": "#codinginterview", "leetcode": "#leetcode", "interview": "#techinterview", "recruiter": "#internship",
     "internship": "#internship", "resume": "#resume", "job_search": "#jobsearch", "offer": "#newgrad",
@@ -90,7 +108,7 @@ def build(ctx: SegmentContext) -> FormatScript | None:
             **base, "stage": "beat", "beat": index, "speaker": str(beat.get("speaker") or "narrator"),
             "expression": str(beat.get("expression") or "neutral"), "screen": str(beat.get("screen") or ""),
             "role": "hook" if index == 0 else "context", "hold": beat_hold(str(beat["text"])),
-            **({"starter": "react", "cover_text": " ".join(first.split()[:4])} if index == 0 else {}),
+            **({"starter": "react", "cover_text": cover_text(first)} if index == 0 else {}),
         })
     lines.append(" ".join(str(payoff["title"]).split()))
     scenes.append({**base, "stage": "payoff", "role": "reveal", "hold": payoff_hold(payoff), "expression": "happy",

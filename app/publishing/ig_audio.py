@@ -246,9 +246,9 @@ def _has_switchable_bed(settings: Settings, script_row: dict, meta: dict) -> boo
 
     if (script_row.get("category") or "") == "jobs_roundup" or meta.get("format") == "carousel":
         return False  # carousels have no sound
-    from app.writing.formats import STUDIO_FORMATS
+    from app.writing.formats import is_studio_format
 
-    if meta.get("format") in STUDIO_FORMATS:
+    if is_studio_format(meta.get("format")):
         return True
     # The card renderer and the video provider use music files of their own.
     return settings.renderer != "cards" and not (settings.enable_video_provider and settings.hf_token)
