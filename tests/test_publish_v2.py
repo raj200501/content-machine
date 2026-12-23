@@ -21,6 +21,7 @@ from app.publishing.feature_health import feature_enabled, record_result
 from app.publishing.instagram_meta import InstagramMetaPublisher
 
 TOKEN = "tok-SECRET-456"
+DELIVERY_ERROR = "Error: Media upload has failed with error code 2207077"  # Meta's text on a failed tunnel delivery
 WORDS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"]
 POLL = {"type": "poll", "question": "Would you take this offer?", "options": ["Yes", "No way"]}
 PROMPT = {"type": "comment_prompt", "prompt": "Which one would you pick?"}
@@ -84,7 +85,8 @@ class FakeMeta:
             refusal = self.refuse(kwargs["data"]) if self.refuse else None
             return refusal or Reply({"id": "c1", "uri": "https://rupload.facebook.com/ig-api-upload/v24.0/c1"})
         if path == "c1":
-            return Reply({"status_code": self.statuses.pop(0) if self.statuses else self.status})
+            status_code = self.statuses.pop(0) if self.statuses else self.status
+            return Reply({"status_code": status_code, **({"status": DELIVERY_ERROR} if status_code == "ERROR" else {})})
         if path == "123/media_publish":
             return Reply(self.publish_reply)
         if path == "123":

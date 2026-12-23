@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import signal
 import socket
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -97,3 +99,31 @@ def test_a_tunnel_that_never_answers_without_fallback_keeps_the_url(tmp_path: Pa
 def test_the_first_lookup_waits_for_cloudflared_to_register(tmp_path: Path) -> None:
     script = SCRIPT.read_text()
     assert "Registered tunnel connection" in script and "MEDIA_TUNNEL_REGISTER_WAIT" in script
+
+
+def test_an_interrupt_during_the_readiness_check_stops_the_run(tmp_path: Path) -> None:
+    # Before, the INT/TERM trap only cleaned up and the script went on to publish with the
+    # tunnel it had just killed (or in direct mode).
+    if (ROOT / ".env").exists() and "PUBLIC_MEDIA_BASE_URL=" in (ROOT / ".env").read_text():
+        pytest.skip("a local .env sets PUBLIC_MEDIA_BASE_URL, so the tunnel is bypassed")
+    bin_dir = _fake_bin(tmp_path, 0)
+    started = tmp_path / "curl-started"
+    (bin_dir / "curl").write_text(f'#!/usr/bin/env bash\ntouch "{started}"\nsleep 20\nexit 6\n')
+    env = {k: v for k, v in os.environ.items() if k not in {"PUBLIC_MEDIA_BASE_URL", "INSTAGRAM_UPLOAD_MODE"}}
+    env.update(PATH=f"{bin_dir}:{env['PATH']}", MEDIA_PUBLIC_PORT=str(_free_port()), MEDIA_STAGING_DIR=str(tmp_path / "staged"),
+               MEDIA_TUNNEL_RETRY_SECONDS="0", MEDIA_TUNNEL_READY_TRIES="3", MEDIA_TUNNEL_REGISTER_WAIT="0",
+               MEDIA_TUNNEL_FALLBACK="resumable")
+    process = subprocess.Popen(["bash", str(SCRIPT), "python3", "-c", "print('PUBLISHED')"], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not started.exists():
+            time.sleep(0.05)
+        assert started.exists(), "the readiness check never started"
+        os.killpg(process.pid, signal.SIGINT)
+        out, err = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+    assert process.returncode == 130, err
+    assert "PUBLISHED" not in out and "directly to Instagram" not in err

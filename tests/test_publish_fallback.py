@@ -23,6 +23,10 @@ TOKEN = "tok-SECRET-123"
 POLL, _ = normalize_addon({"type": "poll", "question": "Would you take this offer?", "options": ["Yes", "No"]})
 PROMPT, _ = normalize_addon({"type": "comment_prompt", "prompt": "What would you ask the recruiter?"})
 AUDIO = {"audio_id": "a1", "audio_volume": 15, "video_volume": 100}
+# What Meta reported on every failed tunnel delivery; a processing failure reads the same
+# but for its code.
+DELIVERY_ERROR = "Error: Media upload has failed with error code 2207077"
+PROCESSING_ERROR = "Error: Media upload has failed with error code 2207085"
 OPTIONAL = ("poll_attachment", "is_comment_prompt_used", "audio_configuration", "audio_name", "cover_url",
             "thumb_offset", "is_ai_generated")
 
@@ -58,6 +62,7 @@ class FakeGraph:
         self.publish_reply = publish_reply or {"id": "m1"}
         self.reads = reads or {}
         self.statuses = statuses or {"c1": "FINISHED"}  # each container's processing status
+        self.error_status = DELIVERY_ERROR  # Meta's status text on a container that ends in ERROR
         # The AI label read-back after publishing (kept apart from the feature checks in calls).
         self.label_reply = label_reply if label_reply is not None else Reply({"id": "m1"})
         self.label_reads: list[str] = []
@@ -76,7 +81,10 @@ class FakeGraph:
             self.sent.append(dict(kwargs["data"]))
             return self.container_replies.pop(0) if self.container_replies else Reply({"id": "c1"})
         if path in self.statuses:
-            return Reply({"status_code": self.statuses[path], "id": path})
+            reply = {"status_code": self.statuses[path], "id": path}
+            if reply["status_code"] == "ERROR":
+                reply["status"] = self.error_status
+            return Reply(reply)
         if path == "123/media_publish":
             return Reply(self.publish_reply)
         if path in self.reads:
@@ -454,6 +462,42 @@ def test_a_url_container_meta_cannot_finish_goes_out_as_a_direct_upload(tmp_path
     assert features["audio_id"] == AUDIO["audio_id"] and features["cover"] is False  # the track stays on
     assert (features["dropped"], features["refused"], features["suspected"]) == (["cover"], [], [])
     assert waits == [600, 300]  # the second wait is shorter, to stay inside the run's time limit
+
+
+def test_a_url_container_meta_could_not_process_leaves_the_cover_suspected(tmp_path: Path, monkeypatch) -> None:
+    # 2207085 (a processing failure on a tunnel that answered) also reads "Media upload has failed":
+    # the direct upload still goes, but the cover it left off is suspected, so a cover Meta keeps
+    # failing on is still paused after its misses.
+    uri = "https://rupload.facebook.com/ig-api-upload/v24.0/"
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[Reply({"id": "c1"}), Reply({"id": "c2", "uri": uri + "c2"})],
+                                 statuses={"c1": "ERROR", "c2": "FINISHED"})
+    fake.error_status = PROCESSING_ERROR
+    monkeypatch.setattr(publisher.session, "post", lambda url, **k: Reply({"success": True}))
+    _waits(publisher, monkeypatch)
+    video, cover = _files(tmp_path)
+
+    result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, audio=AUDIO, cover_path=cover)
+
+    assert result["upload"] == "resumable" and result["features"]["audio_id"] == AUDIO["audio_id"]
+    features = result["features"]
+    assert (features["dropped"], features["refused"], features["suspected"]) == (["cover"], [], ["cover"])
+
+
+@pytest.mark.parametrize("status", ["Error: Media upload has failed with error code 2207077",
+                                    "Error: The media could not be fetched from this uri (2207052)",
+                                    "Error: Video download failed with: HTTP error code 503"])
+def test_a_failed_delivery_blames_nothing(status: str, tmp_path: Path, monkeypatch) -> None:
+    uri = "https://rupload.facebook.com/ig-api-upload/v24.0/"
+    publisher, fake = _publisher(tmp_path, monkeypatch, containers=[Reply({"id": "c1"}), Reply({"id": "c2", "uri": uri + "c2"})],
+                                 statuses={"c1": "ERROR", "c2": "FINISHED"})
+    fake.error_status = status
+    monkeypatch.setattr(publisher.session, "post", lambda url, **k: Reply({"success": True}))
+    _waits(publisher, monkeypatch)
+    video, cover = _files(tmp_path)
+
+    features = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, cover_path=cover)["features"]
+
+    assert (features["dropped"], features["refused"], features["suspected"]) == (["cover"], [], [])
 
 
 def test_a_track_meta_cannot_process_fails_both_deliveries_then_goes_without_it(tmp_path: Path, monkeypatch) -> None:

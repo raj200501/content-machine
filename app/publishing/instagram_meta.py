@@ -69,9 +69,16 @@ NO_RETRY_SUBCODES = {2207042, 2207050, 2207051}
 TRANSIENT_CODES = {1, 2}
 TRANSIENT_SUBCODES = {2207001, 2207003, 2207008, 2207020, 2207032, 2207053}
 TRANSIENT_PAUSE_SECONDS = 3
-# A container Meta took but could not finish (status ERROR) gets one more container
-# without the new features; that wait is shorter, to stay well inside the run's limit.
+# Every container after one Meta took but could not finish (status ERROR): the reel's file as a
+# direct upload, then one without the new features. Their wait is shorter, to stay well inside
+# the run's time limit.
 RETRY_READY_SECONDS = 300
+# A container failure that means Meta could not get the file from its URL, not that it could not
+# take the reel. 2207077 is undocumented: every one here came from a quick tunnel that never
+# answered. 2207052 "could not be fetched", 2207076 "media download has failed", 2207003 "took too
+# long to download". A processing failure (2207085, 2207082) also reads "Media upload has failed",
+# so the code decides, not the wording.
+DELIVERY_FAILURE = re.compile(r"\b(?:2207077|2207052|2207076|2207003)\b|download (?:has )?failed|could not be fetched", re.I)
 # A reel file Meta can take as a direct (resumable) upload when it cannot fetch it from its URL,
 # and the features that only work on the URL path (a cover is fetched from the same host).
 DIRECT_SUFFIXES = {".mp4", ".mov"}
@@ -849,9 +856,12 @@ class InstagramMetaPublisher:
         Optional extras: a normalized caption add-on (app/publishing/addons.py), an
         Instagram track (``audio``: audio_id, audio_volume, video_volume), a cover
         image and a name for the reel's original audio. Each is dropped on its own if
-        Meta refuses it, and all of them if Meta takes the container but cannot finish
-        it (then one more container goes without them; the reel goes out with its own
-        sound). ``result["features"]`` records what was applied and verified.
+        Meta refuses it. If Meta takes a URL container but cannot finish it, the file
+        goes next as a direct upload with the same extras, except the cover and
+        trial_params, which need the URL; the cover is suspected only when Meta's status
+        names no download failure. If a container still cannot finish, one more goes
+        without the new extras (the reel goes out with its own sound).
+        ``result["features"]`` records what was applied and verified.
 
         ``ai_label_required`` (a synthetic voice; pass False only for a voice-free reel)
         pins the AI label: it is never dropped, and if Meta refuses the container with
@@ -902,12 +912,13 @@ class InstagramMetaPublisher:
                     exc, payload, accepted, record, label, pinned, staged_path, resumable
                 )
             else:
-                # Meta could not get the video from its URL: a quick tunnel that does not
-                # answer fails as "Media upload has failed" (2207077). Send the file itself,
-                # with the same extras; the delivery failed, not a field, so none is blamed.
-                # The cover goes (Meta would fetch it from the same host; the thumb_offset
-                # frame stays the cover), and trial_params (not taken by direct uploads).
+                # A quick tunnel that does not answer fails as "Media upload has failed"
+                # (2207077): send the file itself, with the same extras. The cover goes (Meta
+                # would fetch it from the same host; the thumb_offset frame stays the cover),
+                # and trial_params (not taken by direct uploads). A failed delivery blames no
+                # field; any other failure leaves the cover suspected if the upload finishes.
                 LOG.warning("%s %s; uploading the file directly instead", label, exc)
+                delivery = bool(DELIVERY_FAILURE.search(str(exc)))
                 resumable, trial, media_url, label = True, False, "", "Resumable reel"
                 payload = {"media_type": "REELS", "upload_type": "resumable", "caption": caption}
                 moved = [name for name in URL_ONLY_FEATURES if name in accepted]
@@ -919,6 +930,8 @@ class InstagramMetaPublisher:
                 creation_id = self._send_video(data, staged_path, True)
                 try:
                     container_status = self.poll_until_ready(creation_id, timeout_seconds=RETRY_READY_SECONDS)
+                    if not delivery and "cover" in moved:
+                        record["suspected"].append("cover")
                 except ContainerFailed as direct_exc:
                     creation_id, container_status, accepted = self._retry_without_extras(
                         direct_exc, payload, accepted, record, label, pinned, staged_path, True

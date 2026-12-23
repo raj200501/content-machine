@@ -62,7 +62,10 @@ cleanup() {
   fi
   rm -f "$server_log" "$tunnel_log"
 }
-trap cleanup EXIT INT TERM
+# An interrupt ends the run (the EXIT trap cleans up); it never falls through to the publish.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 python3 -m http.server "$PORT" --bind "$HOST" --directory "$ROOT" >"$server_log" 2>&1 &
 server_pid=$!
