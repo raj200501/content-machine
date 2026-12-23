@@ -44,6 +44,13 @@ def publish_summary(stats: dict) -> tuple[int, int, list[str]]:
 
 def advice(errors: list[str], crashed: bool) -> str:
     text = " ".join(errors).lower()
+    if "is_ai_generated" in text or "ai label" in text:
+        return (
+            "Meta refused the reel even with nothing optional on it but the AI label (is_ai_generated). "
+            "Voiced reels are never posted without the label, so this reel was held back: it is retried on "
+            "the next runs and stops after 3 refusals. Run the probe (Actions > inspect) to see whether Meta "
+            "still takes the field."
+        )
     if "190" in text or "token" in text or "session" in text:
         return (
             "Instagram rejected the access token. Make a new long-lived token (steps in FINISH_REPO.md) "

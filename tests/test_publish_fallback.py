@@ -11,7 +11,13 @@ import requests
 
 from app.config import Settings
 from app.publishing.addons import normalize_addon
-from app.publishing.instagram_meta import MAX_COVER_BYTES, ContainerFailed, InstagramMetaPublisher, MetaAPIError
+from app.publishing.instagram_meta import (
+    MAX_COVER_BYTES,
+    ContainerFailed,
+    InstagramMetaPublisher,
+    MetaAPIError,
+    PinnedFieldRefused,
+)
 
 TOKEN = "tok-SECRET-123"
 POLL, _ = normalize_addon({"type": "poll", "question": "Would you take this offer?", "options": ["Yes", "No"]})
@@ -45,17 +51,26 @@ def meta_error(code: int, message: str, subcode: int | None = None, user_msg: st
 class FakeGraph:
     """Meta's Graph API as far as reel publishing needs it. Records what was sent."""
 
-    def __init__(self, base_url: str, containers=(), publish_reply=None, reads=None, statuses=None) -> None:
+    def __init__(self, base_url: str, containers=(), publish_reply=None, reads=None, statuses=None,
+                 label_reply=None) -> None:
         self.base = base_url + "/"
         self.container_replies = list(containers)
         self.publish_reply = publish_reply or {"id": "m1"}
         self.reads = reads or {}
         self.statuses = statuses or {"c1": "FINISHED"}  # each container's processing status
+        # The AI label read-back after publishing (kept apart from the feature checks in calls).
+        self.label_reply = label_reply if label_reply is not None else Reply({"id": "m1"})
+        self.label_reads: list[str] = []
         self.sent: list[dict] = []  # container fields, one dict per POST
         self.calls: list[tuple] = []
 
     def __call__(self, method, url, timeout, **kwargs):
         path = url[len(self.base):]
+        if method == "GET" and (kwargs.get("params") or {}).get("fields") == "is_ai_generated":
+            self.label_reads.append(path)
+            if isinstance(self.label_reply, Exception):
+                raise self.label_reply
+            return self.label_reply
         self.calls.append((method, path, timeout, kwargs))
         if method == "POST" and path == "123/media":
             self.sent.append(dict(kwargs["data"]))
@@ -164,19 +179,26 @@ def test_token_limit_and_account_errors_are_never_retried(tmp_path: Path, monkey
     assert len(fake.sent) == 1
 
 
-def test_unnamed_errors_drop_the_new_features_then_everything_and_stop_after_two_retries(tmp_path: Path, monkeypatch) -> None:
+def test_unnamed_errors_drop_the_new_features_then_everything_but_the_ai_label_and_stop_after_two_retries(
+    tmp_path: Path, monkeypatch
+) -> None:
     unnamed = meta_error(100, "Invalid parameter")
     publisher, fake = _publisher(tmp_path, monkeypatch, containers=[unnamed, unnamed, unnamed])
     video, cover = _files(tmp_path)
 
-    with pytest.raises(MetaAPIError):
+    with pytest.raises(PinnedFieldRefused) as caught:
         publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=PROMPT,
                                cover_path=cover, audio_name="careerstacked")
 
     assert len(fake.sent) == 3
     assert _optional(fake.sent[0]) == {"is_comment_prompt_used", "audio_name", "cover_url", "thumb_offset", "is_ai_generated"}
     assert _optional(fake.sent[1]) == {"thumb_offset", "is_ai_generated"}  # the cover frame and AI label stay
-    assert _optional(fake.sent[2]) == set()  # the last resort, as before: no optional field at all
+    assert _optional(fake.sent[2]) == {"is_ai_generated"}  # the last resort keeps the pinned AI label
+    assert fake.sent[2]["is_ai_generated"] == "true"
+    # Refused even then: nothing is published without the label.
+    assert "123/media_publish" not in [path for _m, path, _t, _k in fake.calls]
+    assert caught.value.pinned == ("ai_label",) and "is_ai_generated" in str(caught.value)
+    assert TOKEN not in str(caught.value)
 
 
 @pytest.mark.parametrize("url_mode", [True, False])
@@ -219,11 +241,12 @@ def test_a_last_resort_drop_blames_no_single_field(tmp_path: Path, monkeypatch) 
     result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, addon=POLL,
                                     cover_path=cover, audio_name="careerstacked")
 
-    assert len(fake.sent) == 3 and _optional(fake.sent[2]) == set()
+    assert len(fake.sent) == 3 and _optional(fake.sent[2]) == {"is_ai_generated"}  # the pinned label stays
     # Leaving out the new features did not help: the same error came back without them.
     assert result["features"] == {"addon": None, "audio_id": None, "cover": False, "audio_name": False,
-                                  "dropped": ["audio_name", "cover", "addon", "thumb_offset", "ai_label"],
+                                  "dropped": ["audio_name", "cover", "addon", "thumb_offset"],
                                   "refused": [], "suspected": []}
+    assert result["ai_label_sent"] is True
 
 
 def test_an_unnamed_refusal_of_the_track_counts_when_the_retry_without_it_goes_through(tmp_path: Path, monkeypatch) -> None:
@@ -333,7 +356,9 @@ def test_a_named_field_is_not_blamed_when_the_same_error_comes_back_without_it(t
     result = publisher.publish_reel(video, "caption", "1-hook", thumb_offset_ms=300, audio=AUDIO)
 
     assert len(fake.sent) == 3 and "audio_configuration" not in fake.sent[1]
-    assert result["features"]["dropped"] == ["audio", "thumb_offset", "ai_label"] and result["features"]["refused"] == []
+    assert _optional(fake.sent[2]) == {"is_ai_generated"}  # the pinned label is never dropped
+    assert result["features"]["dropped"] == ["audio", "thumb_offset"] and result["features"]["refused"] == []
+    assert result["ai_label_sent"] is True
 
 
 @pytest.mark.parametrize(

@@ -12,7 +12,7 @@ from app.db import Database
 from app.publishing.addons import caption_for_addon, normalize_addon
 from app.publishing.feature_health import feature_enabled, record_result
 from app.publishing.ig_audio import forget_track, set_music_source
-from app.publishing.instagram_meta import InstagramMetaPublisher
+from app.publishing.instagram_meta import InstagramMetaPublisher, PinnedFieldRefused
 from app.utils import json_dumps, json_loads
 from app.publishing.post_history import script_hash, too_similar
 
@@ -22,6 +22,21 @@ LOG = logging.getLogger(__name__)
 # Instagram music); after one, without the cover and the audio name. A requeue because
 # the rendered file is not on this runner is not a failed publish (``attempts`` counts it).
 FAILURES_WITHOUT_NEW_FEATURES = 2
+# A reel whose container Meta refuses this many times with nothing optional left on it
+# but the AI label is not tried again: it is never posted without the label.
+AI_LABEL_MAX_REFUSALS = 3
+
+
+def ai_label_required(render_meta: dict) -> bool:
+    """True when the reel has a synthetic voice, which pins the AI label on its container.
+
+    Voiced unless the render says otherwise: only voice_mode "none" with no TTS engine
+    (or engine "none") counts as voice-free; a render that records neither is voiced.
+    """
+
+    engine = str(render_meta.get("tts_engine") or "").strip().lower()
+    mode = str(render_meta.get("voice_mode") or "").strip().lower()
+    return engine not in {"", "none"} or mode != "none"
 
 
 def _render_meta(job: dict) -> dict:
@@ -52,15 +67,48 @@ def publish_failures(db: Database, script_id: int) -> int:
     return _failures(_job_meta({"metadata_json": row[0]})) if row else 0
 
 
-def _failure_fields(job: dict) -> dict:
-    """publish_jobs fields that count one more failed publish. Never raises."""
+def _failure_fields(job: dict, **extra) -> dict:
+    """publish_jobs fields that count one more failed publish (plus ``extra`` metadata). Never raises."""
 
     try:
         job_meta = _job_meta(job)
-        return {"metadata_json": json_dumps({**job_meta, "publish_failures": _failures(job_meta) + 1})}
+        return {"metadata_json": json_dumps({**job_meta, "publish_failures": _failures(job_meta) + 1, **extra})}
     except Exception as exc:
         LOG.warning("Failed publish not counted for job %s (%s)", job.get("id"), type(exc).__name__)
         return {}
+
+
+def _label_refusals(job_meta: dict) -> int:
+    try:
+        return max(0, int(job_meta.get("ai_label_refusals") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _hold_for_label(db: Database, job: dict, exc: PinnedFieldRefused, attempts: int, stats: dict) -> None:
+    """Meta refused the reel even with nothing optional on it but the AI label: nothing went out.
+
+    The job goes back to ``ready`` for the next run, with the refusal counted in its
+    metadata; after AI_LABEL_MAX_REFUSALS (or the usual 5 attempts) it is failed for good,
+    never posted without the label. The run's error list carries the reason, so the
+    health check opens its issue.
+    """
+
+    refusals = _label_refusals(_job_meta(job)) + 1
+    final = refusals >= AI_LABEL_MAX_REFUSALS or attempts >= 5
+    if final:
+        reason = (f"AI label refused {refusals} time(s): not published and not tried again, "
+                  f"since a voiced reel never goes out without its AI label. Last refusal: {exc}")
+    else:
+        reason = f"{exc} (AI label refusal {refusals} of {AI_LABEL_MAX_REFUSALS}; the next run tries again)"
+    LOG.warning("Publish held for job %s: %s", job["id"], reason)
+    db.update_publish_job(
+        job["id"], status="failed" if final else "ready", last_error=reason, attempts=attempts,
+        **_failure_fields(job, ai_label_refusals=refusals),
+    )
+    stats["failed"] += 1
+    stats["ai_label_refused"] = stats.get("ai_label_refused", 0) + 1
+    stats.setdefault("errors", []).append(reason[:300])
 
 
 def _reel_extras(db: Database, settings: Settings, job: dict, render_meta: dict, now: datetime) -> tuple[dict, dict]:
@@ -247,6 +295,7 @@ def publish_due_jobs(
                     f"{job['script_id']}-{job['hook']}",
                     thumb_offset_ms=int(thumb_offset) if thumb_offset else None,
                     category=job.get("category"),
+                    ai_label_required=ai_label_required(render_meta),
                     **extras,
                 )
             posted_caption, published_fields = _features_record(job, result, extras, notes)
@@ -278,6 +327,8 @@ def publish_due_jobs(
                     set_music_source(db, job["script_id"], result["features"].get("music_source"))
                 except Exception as exc:
                     LOG.warning("Feature health not recorded for job %s (%s)", job["id"], type(exc).__name__)
+        except PinnedFieldRefused as exc:
+            _hold_for_label(db, job, exc, current_attempts, stats)
         except Exception as exc:
             # Meta error messages never include the access token (see MetaAPIError).
             logging.getLogger(__name__).warning(

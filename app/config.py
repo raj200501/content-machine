@@ -120,7 +120,9 @@ class Settings(BaseSettings):
     posting_end: str = "23:30"
     min_publish_gap_minutes: int = 100
     stale_after_hours: int = 12
-    # Disclose the synthetic voice (Meta's AI-content labeling policy).
+    # Disclose the synthetic voice (Meta's AI-content labeling policy). A reel with a
+    # synthetic voice always carries the label, pinned, whatever this says; this only
+    # decides whether voice-free reels carry it too (as an optional, droppable field).
     label_ai_generated: bool = True
     # Trial Reels (non-followers first) unlock around 200 followers on professional accounts.
     trial_reels: str = "auto"  # auto | off
