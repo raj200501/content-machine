@@ -353,6 +353,7 @@ def grow_preview(
                 library_growth.DEADLINE[0] = time.monotonic() + library_growth.GROWTH_BUDGET_SECONDS
                 library_growth.BENCHED.clear()
                 library_growth.RESTING.clear()
+                library_growth.STRIKES.clear()
                 try:
                     library_growth.grow_kind(scratch, settings, kind, stats=stats)
                 except Exception as exc:  # one library failing doesn't stop the others
@@ -361,6 +362,7 @@ def grow_preview(
                     library_growth.DEADLINE[0] = None
                     library_growth.BENCHED.clear()
                     library_growth.RESTING.clear()
+                    library_growth.STRIKES.clear()
         else:
             stats = grow_libraries(scratch, settings)
         console.print(f"generated={stats.get('generated')} kept={stats.get('kept')} skipped={stats.get('skipped', '')}")
