@@ -64,6 +64,7 @@ class SegmentContext:
     settings: Any = None
     day_number: int | None = None  # show day (DAY 12); None before day 1 or with the show off
     intern: bool = True  # False for the control arm: render this reel without the intern
+    hook_dates: dict = field(default_factory=dict)  # hook id -> date it last ran (for cooldowns in days)
 
     def available(self) -> list:
         """Postings not used by an earlier reel today."""
@@ -76,12 +77,23 @@ class SegmentContext:
         prefix = f"fmt:{segment}:"
         return [hook_id[len(prefix):] for hook_id in self.recent_hook_ids if hook_id.startswith(prefix)]
 
-    def fresh_items(self, segment: str, items: list[dict]) -> list[dict]:
-        """Library items (each with a stable ``id``) this segment has not used in the recent
-        window, in a day-stable shuffled order. Empty when every item ran recently: the
-        segment sits out rather than repeat itself."""
+    def used_within(self, segment: str, days: int) -> set[str]:
+        """Material keys this segment used in the last ``days`` days. A key with no known
+        date counts as used (the cautious reading)."""
 
-        used = set(self.used_keys(segment))
+        keys = set()
+        for key in self.used_keys(segment):
+            when = self.hook_dates.get(f"fmt:{segment}:{key}")
+            if when is None or (self.run_date - when).days < days:
+                keys.add(key)
+        return keys
+
+    def fresh_items(self, segment: str, items: list[dict], days: int | None = None) -> list[dict]:
+        """Library items (each with a stable ``id``) this segment has not used in the recent
+        window (or in the last ``days`` days), in a day-stable shuffled order. Empty when
+        every item ran recently: the segment sits out rather than repeat itself."""
+
+        used = self.used_within(segment, days) if days else set(self.used_keys(segment))
         fresh = [item for item in items if str(item.get("id", "")) and str(item["id"]) not in used]
         self.rng.shuffle(fresh)
         return fresh

@@ -50,6 +50,24 @@ def _wanted(title: str, filters: list[str]) -> bool:
     return bool(TECH_ROLE_PATTERN.search(title))
 
 
+
+US_STATES = ("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND "
+             "OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC").split()
+US_PATTERN = re.compile(
+    r"\b(united states|usa|u\.s\.|us remote|remote[ ,-]+us|san francisco|new york|nyc|seattle|austin|boston|chicago|"
+    r"los angeles|mountain view|palo alto|menlo park|san mateo|sunnyvale|san jose|redmond|bellevue|denver|atlanta|"
+    r"washington|costa mesa|hawthorne|pittsburgh|philadelphia|miami|dallas|houston)\b|,\s*(" + "|".join(US_STATES) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def _us_first(jobs: list[dict], location_of) -> list[dict]:
+    """Wanted roles with US locations first, so a board's cap keeps the roles with posted
+    pay (US pay-transparency laws) instead of filling up with roles abroad."""
+
+    return sorted(jobs, key=lambda job: 0 if US_PATTERN.search(str(location_of(job) or "")) else 1)
+
+
 def _company_name(source: SourceDefinition) -> str:
     company = str(source.metadata.get("company", "")).strip()
     if company:
@@ -139,10 +157,9 @@ def _greenhouse(source: SourceDefinition, settings: Settings) -> list[SourceItem
     limit = min(source.max_items, settings.max_source_items_per_ingest)
     # Filter first, then cap: large boards list hundreds of roles and the
     # early-career ones are rarely in the first page.
-    for job in payload.get("jobs", []):
+    wanted = [job for job in payload.get("jobs", []) if _wanted((job.get("title") or "").strip(), source.filters)]
+    for job in _us_first(wanted, lambda job: (job.get("location") or {}).get("name", "")):
         title = (job.get("title") or "").strip()
-        if not _wanted(title, source.filters):
-            continue
         url = job.get("absolute_url") or source.url
         location = (job.get("location") or {}).get("name", "")
         text = f"{title}. {_company_name(source)}. {location}. Public Greenhouse listing."
@@ -168,10 +185,9 @@ def _lever(source: SourceDefinition, settings: Settings) -> list[SourceItemCandi
     response.raise_for_status()
     items: list[SourceItemCandidate] = []
     limit = min(source.max_items, settings.max_source_items_per_ingest)
-    for job in response.json():
+    wanted = [job for job in response.json() if _wanted((job.get("text") or "").strip(), source.filters)]
+    for job in _us_first(wanted, lambda job: (job.get("categories") or {}).get("location", "")):
         title = (job.get("text") or "").strip()
-        if not _wanted(title, source.filters):
-            continue
         location = (job.get("categories") or {}).get("location", "")
         url = job.get("hostedUrl") or source.url
         text = f"{title}. {_company_name(source)}. {location}. Public Lever listing."
@@ -224,12 +240,10 @@ def _ashby(source: SourceDefinition, settings: Settings) -> list[SourceItemCandi
     response.raise_for_status()
     items: list[SourceItemCandidate] = []
     limit = min(source.max_items, settings.max_source_items_per_ingest)
-    for job in response.json().get("jobs", []):
-        if job.get("isListed") is False:
-            continue
+    wanted = [job for job in response.json().get("jobs", [])
+              if job.get("isListed") is not False and _wanted((job.get("title") or "").strip(), source.filters)]
+    for job in _us_first(wanted, lambda job: job.get("location") or ""):
         title = (job.get("title") or "").strip()
-        if not _wanted(title, source.filters):
-            continue
         location = job.get("location") or ""
         if job.get("isRemote") and "remote" not in location.lower():
             location = f"{location} (Remote)".strip()

@@ -34,6 +34,7 @@ FONT_FILES = {
     "anton": "Anton-Regular.ttf",
     "inter": "Inter-Variable.ttf",
     "newsreader": "Newsreader-Variable.ttf",
+    "jetbrains": "JetBrainsMono-Bold.ttf",  # code in the show's OA segment
 }
 WORLD_NAMES = ("classic", "alert", "paper", "phone")
 

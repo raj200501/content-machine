@@ -161,6 +161,9 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           TIMEZONE: America/New_York
           POSTS_PER_DAY: "5"
+          # The show planner (segments judged on escapes). Set the repository variable
+          # SHOW_MODE to "off" to go back to the classic formats without a code change.
+          SHOW_MODE: ${{ vars.SHOW_MODE || 'on' }}
           PUBLISH_NOW_COUNT: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_now || '0' }}
           BATCH_RENDER_SIZE: "5"
           DRY_RUN: "false"

@@ -124,32 +124,73 @@ class DayPlanner:
         self.formats_today.append(script.format)
         return script
 
-    def job_format(self) -> FormatScript | None:
-        available = self._available()
-        slot, self.job_slot = self.job_slot, self.job_slot + 1
-        paid = [job for job in available if formats.rankable(job)]
-        if slot % 2 == 1:
-            if self.run_date.weekday() == 5:
-                tiers = formats.pay_tiers(available, self.rng)
-                if tiers:
-                    return self._claim(tiers)
-            for candidate in self._ranked(["countdown", "spotlight"]):
-                built = (
-                    formats.countdown(available, self.market, self.rng)
-                    if candidate == "countdown"
-                    else formats.spotlight(available, self.companies_today, self.rng)
-                )
-                if built:
-                    return self._claim(built)
-        if paid:
-            # Freshest high-paying role first: score pay rank and freshness together.
-            def score(job: JobRecord) -> float:
-                age = job.days_old if job.days_old is not None else 30
-                return job.top_pay / (max(self.market.intern_median or 40, 1) if job.level == "intern" else max(self.market.new_grad_median or 120000, 1)) - age / 30
+    def _job_list(self) -> FormatScript | None:
+        """A list reel: the pay tier list on Saturdays, else a countdown or a spotlight."""
 
-            best = max(paid, key=score)
-            return self._claim(formats.job_alert(best, self.market, self.rng))
+        available = self._available()
+        if self.run_date.weekday() == 5:
+            tiers = formats.pay_tiers(available, self.rng)
+            if tiers:
+                return self._claim(tiers)
+        for candidate in self._ranked(["countdown", "spotlight"]):
+            built = (
+                formats.countdown(available, self.market, self.rng)
+                if candidate == "countdown"
+                else formats.spotlight(available, self.companies_today, self.rng)
+            )
+            if built:
+                return self._claim(built)
         return None
+
+    def _job_alert(self) -> FormatScript | None:
+        paid = [job for job in self._available() if formats.rankable(job)]
+        if not paid:
+            return None
+
+        # Freshest high-paying role first: score pay rank and freshness together.
+        def score(job: JobRecord) -> float:
+            age = job.days_old if job.days_old is not None else 30
+            return job.top_pay / (max(self.market.intern_median or 40, 1) if job.level == "intern" else max(self.market.new_grad_median or 120000, 1)) - age / 30
+
+        best = max(paid, key=score)
+        return self._claim(formats.job_alert(best, self.market, self.rng))
+
+    def job_format(self) -> FormatScript | None:
+        slot, self.job_slot = self.job_slot, self.job_slot + 1
+        if slot % 2 == 1:
+            built = self._job_list()
+            if built:
+                return built
+        return self._job_alert()
+
+    def build_format(self, fmt: str) -> FormatScript | None:
+        """One reel of one classic format ("job_alert", "job_list", "redline", "chat" or
+        "hack") for the show planner, or None when it has nothing fresh today. Library
+        formats run at most once a day and never repeat a recent item."""
+
+        from app.planning.experiments import choose_variant
+
+        self.variant = choose_variant(self.db, self.rng)
+        script = None
+        if fmt == "job_alert":
+            script = self._job_alert()
+        elif fmt == "job_list":
+            script = self._job_list()
+        elif fmt in LIBRARY_SIZE and fmt not in self.formats_today:
+            key, fresh = pick_item(fmt, self.recent_hook_ids, self.rng, self.performance, self._keys(fmt))
+            if fresh:
+                script = self._claim(self._build_library(fmt, key))
+        if script is not None:
+            self._apply_variant(script)
+        return script
+
+    def _apply_variant(self, script: FormatScript) -> None:
+        if script.format == "job_alert" and not self.variant.get("job_tip", True):
+            # Variant without the tip line (shorter reel).
+            keep = [i for i, scene in enumerate(script.scenes) if scene.get("kind") != "tip"]
+            script.lines = [script.lines[i] for i in keep]
+            script.scenes = [script.scenes[i] for i in keep]
+        script.variant_settings = dict(self.variant)
 
     def tip_format(self, category: str) -> FormatScript | None:
         fmt = TIP_FORMAT.get(category)
@@ -184,12 +225,7 @@ class DayPlanner:
         self.variant = choose_variant(self.db, self.rng)
         script = self.job_format() if topic.category == "openings_job_alert" else self.tip_format(topic.category)
         if script is not None:
-            if script.format == "job_alert" and not self.variant.get("job_tip", True):
-                # Variant without the tip line (shorter reel).
-                keep = [i for i, scene in enumerate(script.scenes) if scene.get("kind") != "tip"]
-                script.lines = [script.lines[i] for i in keep]
-                script.scenes = [script.scenes[i] for i in keep]
-            script.variant_settings = dict(self.variant)
+            self._apply_variant(script)
         return script
 
 

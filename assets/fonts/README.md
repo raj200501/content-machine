@@ -4,7 +4,7 @@ If this folder is empty, the renderer falls back to common system fonts.
 
 ## Bundled fonts
 
-All bundled fonts are licensed under the SIL Open Font License 1.1. Each font's
+All bundled fonts are open licensed (SIL Open Font License 1.1, except JetBrains Mono: Apache-2.0). Each font's
 license file sits next to it. They were downloaded as raw files from the
 [google/fonts](https://github.com/google/fonts) repository (`main` branch).
 
@@ -13,6 +13,7 @@ license file sits next to it. They were downloaded as raw files from the
 | `Montserrat-Variable.ttf` | Montserrat (variable weight) | "classic" world, general text | `ofl/montserrat` | `Montserrat-OFL.txt` |
 | `kit/Anton-Regular.ttf` | Anton | "alert" world headlines and big numbers | `ofl/anton/Anton-Regular.ttf` | `kit/Anton-OFL.txt` |
 | `kit/Inter-Variable.ttf` | Inter (variable optical size and weight) | "phone" world UI text and headlines | `ofl/inter/Inter[opsz,wght].ttf` | `kit/Inter-OFL.txt` |
+| `kit/JetBrainsMono-Bold.ttf` | JetBrains Mono Bold | code cards in the show's OA segment | Debian `fonts-jetbrains-mono` (upstream github.com/JetBrains/JetBrainsMono) | `kit/JetBrainsMono-LICENSE.txt` (Apache-2.0) |
 | `kit/Newsreader-Variable.ttf` | Newsreader (variable weight and optical size) | "paper" world headlines and resume text | `ofl/newsreader/Newsreader[opsz,wght].ttf` | `kit/Newsreader-OFL.txt` |
 
 The studio fonts (Anton, Inter, Newsreader) live in `kit/` with their licenses.

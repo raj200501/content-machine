@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     # (scripts/install_idea_model.sh), or any OpenAI-compatible endpoint.
     idea_engine: bool = False  # the free 4B model wrote off-topic tips; formats + libraries replace it
     studio_formats: bool = True
+    # The show (GROWTH_PLAN.md section 4): "on" lets the show planner give each slot to a show
+    # segment or a classic format by Thompson sampling on escapes; "off" keeps the classic plan.
+    show_mode: str = "off"
     llm_dir: Path = Path("assets/llm")
     llm_base_url: str = ""
     llm_api_key: str = ""

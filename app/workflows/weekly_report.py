@@ -210,9 +210,26 @@ def build_weekly_report(db: Database, settings: Settings, followers: int | None)
     lines += _post_table("By retention (lowest skip rate):", by_retention, "no skip rates yet")
 
     lines += _format_section(db, reels)
+    lines += _show_section(db, settings, today)
     lines += _learning_section(db)
     lines += ["", "<!-- " + json.dumps({"generated_at": now.isoformat()}) + " -->", ""]
     return "\n".join(lines)
+
+
+def _show_section(db: Database, settings: Settings, today: date) -> list[str]:
+    """The show planner's arms: escapes, the posterior it plans from, and each arm's status."""
+
+    lines = ["", "## The show: segments judged on escapes", ""]
+    if str(getattr(settings, "show_mode", "off") or "off").strip().lower() not in {"on", "true", "1", "yes"}:
+        lines.append("The show planner is off (SHOW_MODE). The table shows how each format would be judged.")
+        lines.append("")
+    try:
+        from app.planning.show_planner import report_lines
+
+        lines += report_lines(db, today, max(1, int(settings.posts_per_day or 5)))
+    except Exception as exc:  # the report must never fail on one section
+        lines.append(f"(Show summary unavailable: {type(exc).__name__}.)")
+    return lines
 
 
 def _format_section(db: Database, reels: list[Reel]) -> list[str]:

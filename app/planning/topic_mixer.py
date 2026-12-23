@@ -176,13 +176,14 @@ def build_daily_topics(
     return _build_topics(run_date, schedule_slots, source_items, grouped_jobs, company_counts, hook_counts, recent_topics, category_multipliers)
 
 
-def open_postings(source_items: list[dict], recent_scripts: list[dict], run_date: date) -> list[dict]:
-    """Drop postings featured in the last two weeks, and ones no longer on their board."""
+def open_postings(source_items: list[dict], recent_scripts: list[dict], run_date: date, days: int = 14) -> list[dict]:
+    """Drop postings featured in the last ``days`` days (two weeks for the classic formats,
+    one week for the show), and ones no longer on their board."""
 
     recent_urls = {
         str(item.get("source_url") or "")
         for script in recent_scripts
-        if str(script.get("created_at", ""))[:10] >= (run_date - timedelta(days=14)).isoformat()
+        if str(script.get("created_at", ""))[:10] >= (run_date - timedelta(days=days)).isoformat()
         for item in (json_loads(script.get("evidence_json"), default=[]) or [])
         if item.get("source_url")
     }
@@ -190,7 +191,7 @@ def open_postings(source_items: list[dict], recent_scripts: list[dict], run_date
     recent_roles = {
         _role_key(str(item.get("company") or ""), str(item.get("title") or ""))
         for script in recent_scripts
-        if str(script.get("created_at", ""))[:10] >= (run_date - timedelta(days=14)).isoformat()
+        if str(script.get("created_at", ""))[:10] >= (run_date - timedelta(days=days)).isoformat()
         for item in (json_loads(script.get("evidence_json"), default=[]) or [])
         if item.get("company") and item.get("title")
     }

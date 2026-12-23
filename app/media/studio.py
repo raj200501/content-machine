@@ -2117,8 +2117,8 @@ def background(seed: int, t: float, world: World | str = "classic") -> Image.Ima
 
 def draw_handle(frame: Image.Image, shot: Shot, t: float) -> None:
     reel = reel_of(shot)
-    if not reel.handle or reel.cover_mode or t < LABEL_AT:
-        return
+    if not reel.handle or reel.cover_mode or t < LABEL_AT or shot.spec.get("show"):
+        return  # show segments carry their own DAY badge; Instagram shows the handle anyway
     world = shot.world
     alpha = ease_out(progress(t, LABEL_AT, 0.3))
     tile = text_tile(reel.handle, world.font("text", 30, 700), world.sub)
@@ -2132,10 +2132,10 @@ def draw_shot(shot: Shot, t: float, seed: int, captions: bool = True) -> Image.I
     u = t - shot.line.start
     frame_owner.append(shot)
     try:
-        if shot.index > 0 and str(shot.spec.get("headline") or "").strip():
-            draw_headline(frame, shot, u)
+        if shot.index > 0 and str(shot.spec.get("headline") or "").strip() and not shot.spec.get("show"):
+            draw_headline(frame, shot, u)  # show segments draw their own tension line
         DRAWERS.get(shot.kind, scene_tip)(frame, shot, u)
-        if reel_of(shot).cover_mode:
+        if reel_of(shot).cover_mode and not shot.spec.get("show"):
             draw_series_badge(frame, world)
         elif captions and wants_captions(shot):
             draw_captions(frame, shot, t)

@@ -497,13 +497,21 @@ def _gemini_voiceover(
     return TimedVoiceover(path=output_path, duration=duration, engine=engine, lines=lines, stats=stats)
 
 
-def _voice_free(texts: list[str], output_path: Path) -> TimedVoiceover:
-    """No speech: each line stays on screen for its reading time; the audio is silence."""
+VOICE_FREE_HOLD = (0.8, 6.0)  # bounds for a scene's own "hold" (seconds)
+
+
+def _voice_free(texts: list[str], output_path: Path, scenes: list[dict] | None = None) -> TimedVoiceover:
+    """No speech: each line stays on screen for its reading time; the audio is silence.
+    A scene's ``hold`` (seconds) replaces the reading time, for a card that shows more
+    than its line's text."""
 
     lines: list[TimedLine] = []
     cursor = 0.0
-    for text in texts:
+    for index, text in enumerate(texts):
         length = max(VOICE_FREE_MIN_LINE, VOICE_FREE_BASE + len(text.split()) / VOICE_FREE_WPS)
+        hold = _scene(scenes or [], index).get("hold")
+        if isinstance(hold, (int, float)) and not isinstance(hold, bool):
+            length = min(max(float(hold), VOICE_FREE_HOLD[0]), VOICE_FREE_HOLD[1])
         words = _time_words(text, cursor + 0.1, max(length - 0.35, 0.2), None)
         lines.append(TimedLine(text=text, start=cursor, end=cursor + length, speech_end=cursor + length, words=words))
         cursor += length
@@ -540,7 +548,7 @@ def synthesize_timed_lines(
     voices = voices if isinstance(voices, dict) else {}
 
     if str(voice_mode or "").strip().lower() == "none":
-        return _voice_free(texts, output_path)
+        return _voice_free(texts, output_path, scenes)
 
     if settings.tts_engine == "silent":
         from app.media.audio_tts import _silent_fallback

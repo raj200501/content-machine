@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import random
 from datetime import date, datetime
 
@@ -15,13 +16,32 @@ from app.writing.idea_engine import CATEGORY_BRIEFS, draft_tip_packs
 from app.writing.fact_guard import guard_script
 from app.writing.script_writer import build_script
 
+LOG = logging.getLogger(__name__)
+PLANNED_METRIC = "day_planned"
+
+
+def _show_on(settings: Settings) -> bool:
+    return str(getattr(settings, "show_mode", "off") or "off").strip().lower() in {"on", "true", "1", "yes"}
+
+
+def _already_planned(db: Database, day: str) -> bool:
+    try:
+        return any(row.get("metric_name") == PLANNED_METRIC for row in db.metrics_for_day(day))
+    except Exception:
+        return False
+
 
 def run_plan_day(db: Database, settings: Settings, run_date: date | None = None) -> dict[str, int]:
     target_date = run_date or datetime.now(settings.tzinfo).date()
     if db.count_scripts_for_day(target_date.isoformat()) >= settings.posts_per_day:
         return {"scripts_generated": 0, "already_planned": settings.posts_per_day}
+    if _already_planned(db, target_date.isoformat()):
+        # The show leaves a slot empty rather than fill it; the day is still planned.
+        return {"scripts_generated": 0, "already_planned": db.count_scripts_for_day(target_date.isoformat())}
+    # A run that stopped part-way planned some slots already: never plan them twice.
+    taken_slots = {str(row.get("scheduled_at") or "") for row in db.scripts_for_day(target_date.isoformat())}
 
-    source_items = db.recent_source_items(days=30, limit=600)
+    source_items = db.recent_source_items(days=30, limit=1500)  # 77 job boards x 10 roles, plus news
     recent_scripts = db.recent_scripts(days=30)
     slots = day_schedule(target_date, settings)
     multipliers = category_weights(db)
@@ -83,10 +103,41 @@ def run_plan_day(db: Database, settings: Settings, run_date: date | None = None)
         from app.publishing.insights import tilt_generated
 
         tilt_generated(planner.performance, planner.extra, share)
+    show = None
+    if planner is not None and _show_on(settings):
+        try:
+            from app.planning.show_planner import ShowPlanner
+
+            show = ShowPlanner(db, settings, target_date, planner, source_items=source_items)
+        except Exception:  # the classic plan still runs
+            LOG.exception("show planner failed to start; planning the classic formats")
+            show = None
     chooser = random.Random(target_date.toordinal())
     created = 0
     unsupported = 0
+    left_empty = 0
     for topic in topics:
+        if topic.scheduled_at in taken_slots:
+            continue
+        studio = None
+        if show is not None:
+            try:
+                studio, topic = show.next(topic)
+            except Exception:
+                LOG.exception("show planner failed on slot %s", topic.slot_index)
+                studio = None
+            if studio is None:
+                from app.planning.show_planner import MIN_DAILY
+
+                if created + len(taken_slots) < MIN_DAILY:  # the day's floor: past the caps, never generic
+                    try:
+                        studio, topic = show.next(topic, relax=True)
+                    except Exception:
+                        LOG.exception("show planner failed on slot %s", topic.slot_index)
+                        studio = None
+                if studio is None:
+                    left_empty += 1  # never filler: no arm had fresh material for this slot
+                    continue
         evidence_items = db.source_items_by_ids(topic.source_item_ids)
         topic_id = db.insert_content_topic(
             {
@@ -104,7 +155,8 @@ def run_plan_day(db: Database, settings: Settings, run_date: date | None = None)
             }
         )
         draft = drafts.pop(topic.category, None) if chooser.random() < share else None
-        studio = planner.build(topic) if planner is not None else None
+        if studio is None:
+            studio = planner.build(topic) if planner is not None else None
         if studio is not None:
             from app.planning.format_planner import to_package
 
@@ -151,4 +203,11 @@ def run_plan_day(db: Database, settings: Settings, run_date: date | None = None)
 
     db.set_metric(target_date.isoformat(), "scripts_generated", created)
     db.set_metric(target_date.isoformat(), "fact_guard_softened", unsupported)
-    return {"scripts_generated": created, "fact_guard_softened": unsupported}
+    result = {"scripts_generated": created, "fact_guard_softened": unsupported}
+    if show is not None:
+        db.set_metric(target_date.isoformat(), "show_slots_left_empty", left_empty)
+        db.set_metric(target_date.isoformat(), PLANNED_METRIC, created + len(taken_slots),
+                      " ".join(arm for arm in show.today))
+        result["show_arms"] = list(show.today)
+        result["slots_left_empty"] = left_empty
+    return result
