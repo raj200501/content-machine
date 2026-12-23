@@ -278,9 +278,15 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
             if response.status_code >= 400:
                 last_error = f"{host_name} HTTP {response.status_code}: {response.text[:300]}"
                 break  # key not valid for this host: try the next host
-            candidate = (response.json().get("candidates") or [{}])[0]
+            payload = response.json()
+            candidate = (payload.get("candidates") or [{}])[0]
             parts = (candidate.get("content") or {}).get("parts") or []
             text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+            usage = payload.get("usageMetadata") or {}
+            # Thinking counts against maxOutputTokens: a reply cut off at the limit loses its last items.
+            LOG.info("Model reply %s: finish=%s, tokens: prompt %s, thinking %s, answer %s, reply %d chars", model,
+                     candidate.get("finishReason"), usage.get("promptTokenCount"), usage.get("thoughtsTokenCount"),
+                     usage.get("candidatesTokenCount"), len(text))
             if text.strip():
                 LAST_MODEL[0] = f"{model} via {host_name}"
                 return text
