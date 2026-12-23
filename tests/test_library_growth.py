@@ -782,7 +782,7 @@ def test_rewritten_drafts_are_in_the_notes_and_the_log(library, db, monkeypatch,
         kept, stats = grow(db, "playbooks", model, monkeypatch)
     assert kept == 1
     assert stats["notes"] == [f"playbooks 9 (rewritten): {OTHER_PLAYBOOK['first_frame_text']} | fix: sharper hook"]
-    assert "0 drafts passed the checks, 1 rewrites passed them (1 of them repairs), 1 kept" in caplog.text
+    assert "drafts that passed the checks: 0; rewrites that passed: 1 (repairs: 1); kept: 1." in caplog.text
 
 
 def test_a_code_puzzle_whose_code_never_ran_is_not_sent_back(library, db, monkeypatch):
@@ -864,7 +864,7 @@ def test_an_unnumbered_rewrite_reply_of_the_wrong_length_is_not_guessed_at(libra
                       numbered=False, revised={"playbooks": [copy.deepcopy(OTHER_PLAYBOOK)]})
     kept, stats = grow(db, "playbooks", model, monkeypatch)
     assert kept == 0 and ("grade", "playbooks") not in model.calls[2:]
-    assert any("rewrite without its entry's n" in reason for reason in stats["rejected"]), stats["rejected"]
+    assert "playbooks: rewrite reply dropped, 1 rewrites without numbers for 2 entries" in stats["rejected"]
 
 
 def test_an_unnumbered_reply_with_one_rewrite_per_entry_is_taken_in_order(library, db, monkeypatch):
@@ -874,25 +874,51 @@ def test_an_unnumbered_reply_with_one_rewrite_per_entry_is_taken_in_order(librar
     assert kept == 1 and stats["repaired"] == {"playbooks": 1}
 
 
-def test_a_rewrite_with_an_unknown_or_repeated_number_is_dropped(library, db, monkeypatch):
+@pytest.mark.parametrize("numbers", [
+    [1, 1],  # a second rewrite for entry 1
+    [1, 4],  # no entry 4 was sent
+    [1, True],  # not a number
+    [1, None],  # one rewrite without a number
+])
+def test_a_reply_whose_numbering_cant_be_trusted_is_dropped_whole(numbers, library, db, monkeypatch):
     broken = {key: value for key, value in OTHER_PLAYBOOK.items() if key != "send_line"}
-    model = PromptLog(drafts={"playbooks": [broken]}, revised={"playbooks": [
-        {"n": 1, "item": copy.deepcopy(OTHER_PLAYBOOK)},
-        {"n": 1, "item": copy.deepcopy(DRAFTS["playbooks"])},  # a second rewrite for entry 1
-        {"n": 4, "item": copy.deepcopy(DRAFTS["playbooks"])},  # no entry 4 was sent
-        {"n": True, "item": copy.deepcopy(DRAFTS["playbooks"])},  # not a number
-    ]})
+    reply = [{"n": number, "item": copy.deepcopy(item)} if number is not None else copy.deepcopy(item)
+             for number, item in zip(numbers, [OTHER_PLAYBOOK, DRAFTS["playbooks"]])]
+    model = PromptLog(drafts={"playbooks": [broken]}, revised={"playbooks": reply})
     kept, stats = grow(db, "playbooks", model, monkeypatch)
-    assert kept == 1 and [item["first_frame_text"] for _key, item in growth.generated_items(db, "playbooks")] == [
-        OTHER_PLAYBOOK["first_frame_text"]]
-    dropped = [reason.split(" | ")[0] for reason in stats["rejected"] if "rewrite" in reason.split(" | ")[0]]
-    assert dropped == ["playbooks: rewrite with an unknown or repeated n (1)", "playbooks: rewrite with an unknown or repeated n (4)",
-                       "playbooks: rewrite without its entry's n"]
+    assert kept == 0 and growth.generated_items(db, "playbooks") == []
+    assert any(reason.startswith("playbooks: rewrite reply dropped, numbered ") for reason in stats["rejected"]), stats["rejected"]
+    assert stats["generated"] == 3  # the draft and both rewrites
+
+
+def test_a_reply_counted_from_zero_never_stores_a_repair_as_a_near_miss_rewrite(library, db, monkeypatch):
+    # Counted from 0, entry 2's recoded repair would be taken for entry 1's rewrite, which may
+    # change code, and stored with an explanation for the old code.
+    broken = {key: value for key, value in ALIAS_PUZZLE.items() if key != "send_line"}
+    recoded = {**copy.deepcopy(ALIAS_PUZZLE), "code": "x = [1, 2]\ny = x + [4]\nprint(len(x))", "answer_index": 0}
+    near_rewrite = {**copy.deepcopy(DRAFTS["code_puzzles"]), "send_line": "Send this to the friend who still slices by hand."}
+    for reply in ([{"n": 0, "item": near_rewrite}, {"n": 1, "item": recoded}],
+                  [{"n": 3, "item": near_rewrite}, copy.deepcopy(recoded), copy.deepcopy(near_rewrite)]):
+        model = PromptLog(drafts={"code_puzzles": [copy.deepcopy(DRAFTS["code_puzzles"]), copy.deepcopy(broken)]},
+                          grade=7, regrade=9, revised={"code_puzzles": reply})
+        kept, stats = grow(db, "code_puzzles", model, monkeypatch)
+        assert kept == 0 and growth.generated_items(db, "code_puzzles") == [], reply
+        assert model.calls == [("draft", "code_puzzles"), ("grade", "code_puzzles"), ("revise", "code_puzzles")]
+
+
+def test_a_rewrite_sent_as_a_json_string_is_unwrapped_and_junk_entries_are_skipped(library, db, monkeypatch):
+    broken = {key: value for key, value in OTHER_PLAYBOOK.items() if key != "send_line"}
+    model = PromptLog(drafts={"playbooks": [broken]}, numbered=False,  # the reply exactly as written
+                      revised={"playbooks": ["not an item", 7, {"n": 1, "item": json.dumps(OTHER_PLAYBOOK)}]})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert kept == 1 and stats["repaired"] == {"playbooks": 1}
+    assert stats["generated"] == 2  # the draft and its rewrite; the junk isn't counted
 
 
 @pytest.mark.parametrize("number, expected", [
     (2, 2), ("2", 2), (" 2 ", 2), ("01", 1), (2.0, 2), (0, 0), (-1, -1),
     ("²", None), ("③", None), ("two", None), (2.5, None), (True, None), (None, None), ([2], None),
+    ("2" * 4301, None), ("1234567", None), (float("inf"), None), (float("nan"), None),
 ])
 def test_an_entry_number_is_read_without_ever_raising(number, expected):
     assert growth._entry_number({"n": number, "item": {}}) == expected

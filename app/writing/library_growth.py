@@ -1431,21 +1431,38 @@ def _draft_content(
 
 
 def _entry_number(entry: object) -> int | None:
-    """A rewrite's entry number: an int, a whole float (2.0) or a decimal string (" 2 "); else None."""
+    """A rewrite's entry number: an int, a whole float (2.0) or a short decimal string (" 2 "); else None."""
 
     number = entry.get("n") if isinstance(entry, dict) else None
-    if isinstance(number, str) and number.strip().isdecimal():  # not isdigit: int() refuses "²"
-        number = int(number)
-    elif isinstance(number, float) and number.is_integer():
-        number = int(number)
+    if isinstance(number, str):
+        text = number.strip()
+        # isdecimal, not isdigit: int() refuses "²". Short: int() refuses over 4,300 digits.
+        number = int(text) if text.isdecimal() and len(text) <= 6 else None
+    elif isinstance(number, float):
+        number = int(number) if number.is_integer() else None
     return number if isinstance(number, int) and not isinstance(number, bool) else None
+
+
+def _unwrap(entry: dict) -> object:
+    """The rewritten item in a reply entry: the {"n": ..., "item": ...} wrapper asked for (its item
+    even when sent as a JSON string), or a bare item (its "n", if any, is dropped with the rest)."""
+
+    item = entry.get("item")
+    if isinstance(item, str):
+        try:
+            item = json.loads(item)
+        except ValueError:
+            pass
+    return item if isinstance(item, dict) else entry
 
 
 def _revise_content(settings: Settings, kind: str, entries: list[tuple[dict, str]], stats: dict) -> dict[int, object]:
     """Rewrites by entry: position in `entries` -> the rewritten draft. Entries go out numbered and
-    each rewrite must come back with its number, so a dropped or reordered rewrite is never taken
-    for another entry's (a repair is checked more strictly than a near miss's rewrite). A reply
-    with no numbers at all counts by position only if it has exactly one rewrite per entry."""
+    each rewrite must come back with its number, so a rewrite is only ever matched to the entry it
+    names. A reply whose numbering can't be trusted (a number missing, repeated, or naming no entry
+    sent, as when a reply counts from 0) is dropped whole: one misnumbered rewrite means any may
+    be, and a repair taken for a near miss's rewrite skips the stricter repair checks. A reply with
+    no numbers at all counts by position only if it has exactly one rewrite per entry."""
 
     prompt = "\n".join(
         [
@@ -1461,25 +1478,21 @@ def _revise_content(settings: Settings, kind: str, entries: list[tuple[dict, str
         ]
     )
     messages = [{"role": "system", "content": CONTENT_SYSTEM}, {"role": "user", "content": prompt}]
-    numbered: dict[int, object] = {}
-    loose: list[object] = []
-    for entry in _json_items(_chat(settings, messages, max_tokens=CONTENT_TOKENS)):
-        number = _entry_number(entry)
-        # The {"n": ..., "item": ...} wrapper asked for; a bare item (with or without its n) counts too.
-        draft = entry["item"] if isinstance(entry, dict) and isinstance(entry.get("item"), dict) else entry
-        if number is None:
-            loose.append(draft)
-        elif 1 <= number <= len(entries) and number - 1 not in numbered:
-            numbered[number - 1] = draft
-        else:
-            stats["generated"] += 1
-            stats["rejected"].append(f"{kind}: rewrite with an unknown or repeated n ({number}) | {json.dumps(draft)[:220]}")
-    if loose and not numbered and len(loose) == len(entries):
-        return dict(enumerate(loose))  # no numbers, but one rewrite per entry: taken in the order sent
-    for draft in loose:
-        stats["generated"] += 1
-        stats["rejected"].append(f"{kind}: rewrite without its entry's n | {json.dumps(draft)[:220]}")
-    return numbered
+    reply = [entry for entry in _json_items(_chat(settings, messages, max_tokens=CONTENT_TOKENS)) if isinstance(entry, dict)]
+    numbers = [_entry_number(entry) for entry in reply]
+    if not any("n" in entry for entry in reply):
+        if len(reply) == len(entries):
+            return {index: _unwrap(entry) for index, entry in enumerate(reply)}  # in the order sent
+        problem = f"{len(reply)} rewrites without numbers for {len(entries)} entries"
+    elif all(number is not None and 1 <= number <= len(entries) for number in numbers) and len(set(numbers)) == len(numbers):
+        return {number - 1: _unwrap(entry) for number, entry in zip(numbers, reply)}
+    else:
+        shown = ", ".join(repr(entry.get("n"))[:12] for entry in reply[:12])
+        problem = f"numbered {shown} for entries 1 to {len(entries)}"
+    if reply:
+        stats["generated"] += len(reply)
+        stats["rejected"].append(f"{kind}: rewrite reply dropped, {problem}")
+    return {}
 
 
 def grow_kind(
@@ -1552,12 +1565,14 @@ def grow_kind(
             for index, (item, _note) in enumerate(repairs, len(near)):
                 if index not in rewritten:
                     continue
-                if _kept_puzzle(kind, rewritten[index], item):
-                    fixes.append(rewritten[index])
+                fix = rewritten[index]
+                if _kept_puzzle(kind, fix, item):
+                    fixes.append(fix)
                 else:
+                    coded = isinstance(fix, dict) and isinstance(fix.get("code"), str)
+                    reason = "changed the puzzle's code or marked answer" if coded else "came back without the puzzle"
                     stats["generated"] += 1
-                    stats["rejected"].append(f"{kind}: the repair changed the puzzle's code or marked answer | "
-                                             f"{json.dumps(rewritten[index])[:220]}")
+                    stats["rejected"].append(f"{kind}: the repair {reason} | {json.dumps(fix)[:220]}")
             repaired = _vet(kind, fixes, taken.including(kind, candidates + revised), stats)
             if repairs:
                 stats.setdefault("repaired", {})[kind] = len(repaired)
@@ -1580,7 +1595,7 @@ def grow_kind(
                 (kind, json.dumps(item), grade, now),
             )
     stats["kept"] += len(kept)
-    LOG.info("Library growth %s: %d drafts passed the checks, %d rewrites passed them (%d of them repairs), %d kept.",
+    LOG.info("Library growth %s: drafts that passed the checks: %d; rewrites that passed: %d (repairs: %d); kept: %d.",
              kind, len(candidates), len(revised) + len(repaired), len(repaired), len(kept))
     return len(kept)
 
