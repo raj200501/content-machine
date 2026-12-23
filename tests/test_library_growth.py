@@ -1055,20 +1055,29 @@ def test_the_preview_grows_the_libraries_named_each_with_a_full_budget(library, 
 
     budgets = []
 
+    strikes = []
+
     class Timed(FakeModel):
         def __call__(self, settings, messages, max_tokens=3000):
             budgets.append(growth._seconds_left())
-            return super().__call__(settings, messages, max_tokens)
+            before = dict(growth.STRIKES)
+            reply = super().__call__(settings, messages, max_tokens)
+            if self.calls[-1][0] == "draft":
+                strikes.append(before)  # each library starts with no 429s counted
+            growth.STRIKES[(GEMINI, "gemini-3.8-flash")] = 2  # this library's 429s
+            return reply
 
     model = Timed()
     monkeypatch.setattr(growth, "_chat", model)
     monkeypatch.setattr(cli, "_ctx", lambda: (None, SETTINGS))
     monkeypatch.setattr(growth, "RESTING", {("generativelanguage.googleapis.com", "gemini-3.8-flash"): 1e12})
+    monkeypatch.setattr(growth, "STRIKES", {("generativelanguage.googleapis.com", "gemini-3.8-flash"): 3})
     result = CliRunner().invoke(cli.app, ["grow-preview", "--kinds", "pov_memes, code_puzzles"])
     assert result.exit_code == 0, result.output
     assert [call for call in model.calls if call[0] == "draft"] == [("draft", "pov_memes"), ("draft", "code_puzzles")]
     assert "kept=2" in result.output and all(left > growth.GROWTH_BUDGET_SECONDS - 60 for left in budgets)
-    assert growth.DEADLINE[0] is None and not growth.BENCHED and not growth.RESTING
+    assert growth.DEADLINE[0] is None and not growth.BENCHED and not growth.RESTING and not growth.STRIKES
+    assert strikes == [{}, {}]
     assert CliRunner().invoke(cli.app, ["grow-preview", "--kinds", "hacks_v2"]).exit_code != 0
 
 
@@ -1103,7 +1112,8 @@ def test_the_preview_reports_zeros_without_a_key_and_survives_a_failing_library(
 class FakeGoogle:
     """The Gemini API: a model list, and generateContent replies queued per model. Vertex AI refuses
     the key (as it does an AI Studio key) unless a test queues replies for it. With a clock, each
-    reply takes `latency` seconds (or its own third element), and "timeout" takes the whole timeout."""
+    reply takes `latency` seconds (or its own third element), and "timeout" takes the whole timeout;
+    "reset" is a dropped connection."""
 
     def __init__(self, models, replies, vertex=None, clock=None, latency=0.5):
         self.models, self.replies, self.vertex = models, replies, vertex if vertex is not None else {}
@@ -1127,6 +1137,10 @@ class FakeGoogle:
             if self.clock:
                 self.clock.now += timeout
             raise growth.requests.Timeout("read timed out")
+        if reply == "reset":
+            if self.clock:
+                self.clock.now += self.latency
+            raise growth.requests.ConnectionError("connection reset by peer")
         if self.clock:
             self.clock.now += reply[2] if len(reply) > 2 else self.latency
         return FakeResponse(reply[0], reply[1])
@@ -1478,12 +1492,19 @@ def test_a_429_rest_is_read_without_ever_raising(response, expected):
     assert rest == (pytest.approx(expected) if expected is not None else None)
 
 
-def test_growth_runs_start_and_end_with_no_model_resting(library, db, monkeypatch):
+def test_growth_runs_start_and_end_with_no_model_resting_or_rate_limited(library, db, monkeypatch):
     monkeypatch.setattr(growth, "RESTING", {(GEMINI, "gemini-3.8-flash"): time.monotonic() + 600})
+    monkeypatch.setattr(growth, "STRIKES", {(GEMINI, "gemini-3.8-flash"): growth.MAX_STRIKES})
     seen = []
-    monkeypatch.setattr(growth, "_grow", lambda *args, **kwargs: seen.append(dict(growth.RESTING)) or {})
+
+    def run(*args, **kwargs):
+        seen.append((dict(growth.RESTING), dict(growth.STRIKES)))
+        growth.STRIKES[(GEMINI, "gemini-3.6-flash")] = 2  # this run's 429s
+        return {}
+
+    monkeypatch.setattr(growth, "_grow", run)
     growth.grow_libraries(db, SETTINGS)
-    assert seen == [{}] and growth.RESTING == {}
+    assert seen == [({}, {})] and growth.RESTING == {} and growth.STRIKES == {}
 
 
 def test_a_429_logs_which_limit_it_hit_without_its_message(monkeypatch, caplog):
@@ -1514,6 +1535,13 @@ def test_a_429_note_keeps_only_plain_characters():
     odd = {"error": {"details": [{"@type": "x.QuotaFailure", "violations": [{"quotaId": "Per<b>Day</b> x", "quotaValue": "2e1; rm"}]},
                                  {"@type": "x.RetryInfo", "retryDelay": "17s\nERROR fake line"}]}}
     assert growth._quota_note(Unparsable(429, odd)) == "PerbDaybx limit 21, retry in 17sERRORfakeline"
+
+
+def test_a_429_note_keeps_ascii_only_and_leaves_out_empty_pieces():
+    odd = {"error": {"details": [{"@type": "x.QuotaFailure", "violations": [
+        {"quotaId": "::", "quotaValue": "20"}, {"quotaId": None}, {"quotaId": "Per\u06f3Day\u01c5", "quotaValue": "1\u06631"}]},
+        {"@type": "x.RetryInfo", "retryDelay": "\n"}, {"@type": "x.RetryInfo", "retryDelay": None}]}}
+    assert growth._quota_note(Unparsable(429, odd)) == "PerDay limit 11"
 
 
 class ScriptedGoogle:
@@ -1719,6 +1747,80 @@ def test_the_last_round_never_ends_with_a_wait(monkeypatch):
     assert clock.sleeps == []  # no round after it, so a wait would only spend the budget
 
 
+@pytest.mark.parametrize("other", [(503, {}), _reply(""), "reset"])
+def test_any_reply_but_a_429_ends_a_models_429s_in_a_row(other, monkeypatch):
+    # An overloaded model answering 429 and 503 by turns. Each 503, empty reply or dropped
+    # connection ends its 429s in a row, so its third 429 in three calls still gets the patient
+    # retry, and it answers: counting every 429 since its last answer would have benched it.
+    clock = FakeClock()
+    _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash")],
+            {"gemini-3.8-flash": [BUSY, other, BUSY, other, BUSY, _reply("[three]")],
+             "gemini-3.6-flash": [_reply("[one]"), _reply("[two]"), _reply("[spare]")]}, clock=clock, deadline=1000)
+    assert [growth._chat(LIMITED, HI) for _call in range(3)] == ["[one]", "[two]", "[three]"]
+    assert clock.sleeps == [growth.PATIENT_SECONDS] * 3 and not growth.BENCHED and not growth.STRIKES
+
+
+def test_each_host_gives_a_model_its_own_patient_retry_and_count_of_429s(monkeypatch):
+    # A key both hosts take. On the Gemini API, 3.8's 5 s limit outlasted its patient retry, and its
+    # 41 s rest can't be waited out in the budget left. Vertex AI's limits are its own: a brief 429
+    # there gets a patient retry of its own (a 6 s wait would not fit: 30 s more than 32.5 s left).
+    clock = FakeClock()
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash")], {"gemini-3.8-flash": [_limited("5s"), _limited("40s")]},
+                   vertex={"gemini-3.8-flash": [_limited("5s"), _reply("[ok]")]}, clock=clock, deadline=40)
+    assert growth._chat(LIMITED, HI) == "[ok]"
+    assert clock.sleeps == [6.0, 6.0]
+    assert [entry[:2] for entry in fake.times] == [(GEMINI, "gemini-3.8-flash")] * 2 + [(VERTEX, "gemini-3.8-flash")] * 2
+
+
+def test_without_a_deadline_each_host_gets_one_round(monkeypatch):
+    # llm-check: a quick yes or no on the key. 3.8's rest ends while 3.6 is overloaded, but there
+    # is no second round to ask it in.
+    clock = FakeClock()
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash")],
+                   {"gemini-3.8-flash": [_limited("20s"), _reply("[ok]")], "gemini-3.6-flash": [(503, {}, 25.0), (503, {}, 25.0)]},
+                   clock=clock)
+    with pytest.raises(RuntimeError, match=r"failed \(gemini-3.6-flash: HTTP 503\)"):
+        growth._chat(LIMITED, HI)
+    assert [model for model, _body in fake.bodies] == ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.6-flash"]
+
+
+def test_a_wait_after_the_third_round_leads_to_a_fourth(monkeypatch):
+    # Round 1 ends with 3.8's rest over (3.9 was overloaded), so round 2 is free. The two waits
+    # follow rounds 2 and 3, and 3.8 answers in round 4.
+    clock = FakeClock()
+    _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.9-flash"), _model("gemini-3.6-flash")],
+            {"gemini-3.8-flash": [_limited("10s"), _limited("40s"), _reply("[ok]")],
+             "gemini-3.9-flash": [(503, {}, 12.0), (503, {})],
+             "gemini-3.6-flash": [_limited("20s"), _limited("40s")]}, clock=clock, deadline=420)
+    assert growth._chat(LIMITED, HI) == "[ok]"
+    assert clock.sleeps == [growth.PATIENT_SECONDS, 20.5, 20.0]
+
+
+def test_free_rounds_end_one_round_after_the_last(monkeypatch):
+    # Round 1 is the last. 3.9's rest ends during it (3.6 is overloaded), so round 2 is free. 3.8's
+    # rest ends during round 2, while 3.9 is slow to answer: there is no round 3 to ask it in.
+    clock = FakeClock()
+    monkeypatch.setattr(growth, "MODEL_ROUNDS", 1)
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.9-flash"), _model("gemini-3.6-flash")],
+                   {"gemini-3.8-flash": [_limited("40s"), _reply("[ok]")],
+                    "gemini-3.9-flash": [_limited("10s"), (*_limited("10s"), 10.0)],
+                    "gemini-3.6-flash": [(503, {}, 12.0), (503, {}, 12.0)]}, clock=clock, deadline=420)
+    with pytest.raises(RuntimeError, match="HTTP 429"):
+        growth._chat(LIMITED, HI)
+    assert [model for model, _body in fake.bodies] == [
+        "gemini-3.8-flash", "gemini-3.9-flash", "gemini-3.6-flash", "gemini-3.6-flash", "gemini-3.9-flash"]
+
+
+def test_a_request_starts_only_with_25_s_left(monkeypatch):
+    clock = FakeClock()
+    monkeypatch.setattr(growth, "time", clock)
+    monkeypatch.setattr(growth, "DEADLINE", [clock.now + 25.0])
+    assert growth._time_left() == 20.0  # its timeout ends 5 s before the deadline
+    clock.now += 0.01
+    with pytest.raises(RuntimeError, match="time budget used up"):
+        growth._time_left()
+
+
 def test_a_call_with_every_model_benched_says_so(monkeypatch):
     _google(monkeypatch, [_model("gemini-3.8-flash")], {})
     growth.BENCHED.add("gemini-3.8-flash")
@@ -1729,7 +1831,9 @@ def test_a_call_with_every_model_benched_says_so(monkeypatch):
 # ---------------------------------------------------------------- rewrite replies: what can't be trusted
 
 
-@pytest.mark.parametrize("extra", [{"note": "Sharpened the hook."}, {"summary": "1 rewrite", "count": 1}])
+@pytest.mark.parametrize("extra", [{"note": "Sharpened the hook."}, {"summary": "1 rewrite", "count": 1},
+                                   {"item": None, "note": "done"}, {"id": "summary", "note": "All set."},
+                                   {"source": "editor notes"}])
 def test_an_object_in_a_rewrite_reply_that_cant_be_a_rewrite_is_ignored(extra, library, db, monkeypatch):
     rewrite = changed("playbooks", {"send_line": OTHER_SEND_LINE})
     model = FakeModel(grade=7, regrade=9, numbered=False, revised={"playbooks": [{"n": 1, "item": rewrite}, extra]})
@@ -1747,8 +1851,30 @@ def test_an_unnumbered_reply_for_code_puzzles_sent_with_repairs_is_dropped(libra
                       numbered=False, revised={"code_puzzles": [recoded, near_rewrite]})
     kept, stats = grow(db, "code_puzzles", model, monkeypatch)
     assert kept == 0 and growth.generated_items(db, "code_puzzles") == []
-    assert ("code_puzzles: rewrite reply dropped, 2 rewrites without numbers for 2 entries, 1 of them repairs "
-            "of code puzzles") in stats["rejected"]
+    assert ("code_puzzles: rewrite reply dropped, 2 rewrites without numbers for 2 entries, near misses and "
+            "repairs of code puzzles together") in stats["rejected"]
+
+
+@pytest.mark.parametrize("order", ["as sent", "swapped"])
+def test_an_unnumbered_reply_of_code_puzzle_repairs_alone_counts_by_position(order, library, db, monkeypatch):
+    # No near miss for a repair to take the place of, and each repair must keep its own entry's code
+    # and marked answer: a swapped pair fails that check instead of storing anything wrong.
+    puzzles = [copy.deepcopy(DRAFTS["code_puzzles"]), copy.deepcopy(ALIAS_PUZZLE)]
+    broken = [{key: value for key, value in puzzle.items() if key != "send_line"} for puzzle in puzzles]
+    model = PromptLog(drafts={"code_puzzles": broken}, numbered=False,
+                      revised={"code_puzzles": puzzles if order == "as sent" else puzzles[::-1]})
+    kept, stats = grow(db, "code_puzzles", model, monkeypatch)
+    if order == "as sent":
+        assert kept == 2 and stats["repaired"] == {"code_puzzles": 2}, stats["rejected"]
+    else:
+        assert kept == 0 and growth.generated_items(db, "code_puzzles") == [], stats["rejected"]
+
+
+def test_a_rewrite_reply_with_nothing_that_can_be_a_rewrite_says_so(library, db, monkeypatch):
+    wrapped = {"entry": 1, "rewritten": changed("playbooks", {"send_line": OTHER_SEND_LINE})}
+    model = FakeModel(grade=7, regrade=9, numbered=False, revised={"playbooks": [wrapped]})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert kept == 0 and "playbooks: rewrite reply had no rewrites in it (1 object(s) ignored)" in stats["rejected"]
 
 
 def test_an_unnumbered_reply_still_counts_by_position_outside_code_puzzles(library, db, monkeypatch):

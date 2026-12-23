@@ -172,7 +172,7 @@ BENCHED: set[str] = set()
 # over a minute, a 429 that names no delay and outlasts its patient retry, or MAX_STRIKES 429s in
 # a row: a delay that keeps turning out wrong says nothing about when it frees.
 RESTING: dict[tuple[str, str], float] = {}  # (host, model) -> time.monotonic() when it may be asked again
-STRIKES: dict[tuple[str, str], int] = {}  # (host, model) -> 429s in a row this run
+STRIKES: dict[tuple[str, str], int] = {}  # (host, model) -> 429s in a row this run (any other reply ends them)
 MAX_STRIKES = 3
 PATIENT_SECONDS = 8.0  # the patient retry's wait: an overloaded model, or a 429 that names no delay
 MAX_REST_SECONDS = 60.0  # a longer delay (or a daily quota) benches the model for the run
@@ -320,12 +320,14 @@ def _quota_note(response) -> str:
         kind = str(detail.get("@type", ""))
         if kind.endswith("QuotaFailure") and isinstance(detail.get("violations"), list):
             for violation in detail["violations"]:
-                if isinstance(violation, dict) and violation.get("quotaId"):
-                    quota = re.sub(r"[^\w.-]", "", str(violation["quotaId"]))[:80]
-                    limit = re.sub(r"\D", "", str(violation.get("quotaValue", "")))[:12]
+                quota = re.sub(r"[^A-Za-z0-9_.-]", "", str(violation.get("quotaId") or ""))[:80] if isinstance(violation, dict) else ""
+                limit = re.sub(r"[^0-9]", "", str(violation.get("quotaValue") or ""))[:12] if quota else ""
+                if quota:
                     notes.append(f"{quota} limit {limit}" if limit else quota)
-        elif kind.endswith("RetryInfo") and detail.get("retryDelay"):
-            notes.append("retry in " + re.sub(r"[^\w.]", "", str(detail["retryDelay"]))[:20])
+        elif kind.endswith("RetryInfo"):
+            delay = re.sub(r"[^A-Za-z0-9.]", "", str(detail.get("retryDelay") or ""))[:20]
+            if delay:
+                notes.append("retry in " + delay)
     return ", ".join(notes[:4]) or "no details"
 
 
@@ -366,7 +368,7 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
         "https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent",
     ]
     errors: list[str] = []  # each host's last error, for the message if no model answers
-    waits_left = MAX_WAITS if DEADLINE[0] is not None else 0  # llm-check: a quick yes or no on the key
+    waits_left = MAX_WAITS
     for host in hosts:
         host_name = host.split("/")[2]
         last_error = ""
@@ -391,6 +393,7 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                     try:
                         response = requests.post(host.format(model=model), headers={"x-goog-api-key": settings.llm_api_key}, json=body, timeout=_time_left())
                     except requests.RequestException as exc:
+                        STRIKES.pop((host_name, model), None)
                         last_error = f"{model}: {type(exc).__name__}"
                         LOG.info("Model call %s on %s failed: %s", model, host_name, type(exc).__name__)
                         if isinstance(exc, requests.Timeout):
@@ -399,6 +402,8 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                         response = None
                         break
                     LOG.info("Model call %s on %s -> HTTP %s", model, host_name, response.status_code)
+                    if response.status_code != 429:
+                        STRIKES.pop((host_name, model), None)  # an overload, a refusal or an answer: not 429s in a row
                     if (response.status_code == 400 and "thinkingConfig" in body["generationConfig"]
                             and "thinking" in response.text.lower()):
                         _NO_THINKING_LEVEL.add(model)  # this model takes no thinking level: ask again without one
@@ -463,15 +468,14 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                 LOG.info("Model reply %s: finish=%s, tokens: prompt %s, thinking %s, answer %s, reply %d chars", model,
                          candidate.get("finishReason"), usage.get("promptTokenCount"), usage.get("thoughtsTokenCount"),
                          usage.get("candidatesTokenCount"), len(text))
-                STRIKES.pop((host_name, model), None)  # it answered: its 429s in a row are over
                 if text.strip():
                     LAST_MODEL[0] = f"{model} via {host_name}"
                     return text
                 accepted = True
                 failed.add(model)
                 last_error = f"{model}: empty reply ({candidate.get('finishReason')})"
-            if refused or not resting:
-                break
+            if refused or not resting or DEADLINE[0] is None:
+                break  # without a deadline (llm-check), one round per host: a quick yes or no on the key
             # No answer this round, and some models are resting. A rest that ended mid-round costs
             # nothing to retry, even after the last round; a rest still running is waited out only
             # with a round left after it, a wait left for this call, and budget for a request after it.
@@ -1540,6 +1544,16 @@ def _unwrap(entry: dict) -> object:
     return item if isinstance(item, dict) else entry
 
 
+def _could_be_rewrite(kind: str, entry: dict) -> bool:
+    """A reply object that may be a rewrite: it has an entry number, an item, or one of the
+    library's own fields ("id" and the optional fields any item may carry don't count)."""
+
+    item = entry.get("item")
+    if "n" in entry or isinstance(item, dict) or (isinstance(item, str) and item.lstrip().startswith("{")):
+        return True
+    return bool((set(content_lint.FIELDS[kind]) - {"id"}) & set(entry))
+
+
 def _revise_content(settings: Settings, kind: str, entries: list[tuple[dict, str]], stats: dict,
                     repairs: int = 0) -> dict[int, object]:
     """Rewrites by entry: position in `entries` -> the rewritten draft. Entries go out numbered and
@@ -1548,9 +1562,10 @@ def _revise_content(settings: Settings, kind: str, entries: list[tuple[dict, str
     sent, as when a reply counts from 0) is dropped whole: one misnumbered rewrite means any may
     be, and a repair taken for a near miss's rewrite skips the stricter repair checks. A reply with
     no numbers at all counts by position only if it has exactly one rewrite per entry, and not for
-    code puzzles when the last `repairs` entries are repairs: a recoded repair in a near miss's
-    place would keep an explanation written for other code. Objects in the reply that can't be
-    rewrites (no number, no item, none of the library's fields, like a closing note) are ignored."""
+    code puzzles sent as near misses and repairs together (the last `repairs` entries): a recoded
+    repair in a near miss's place would keep an explanation written for other code. (Repairs alone
+    are safe by position: each must keep its own entry's code and marked answer.) Objects in the
+    reply that can't be rewrites (like a closing note) are ignored."""
 
     prompt = "\n".join(
         [
@@ -1567,17 +1582,20 @@ def _revise_content(settings: Settings, kind: str, entries: list[tuple[dict, str
     )
     messages = [{"role": "system", "content": CONTENT_SYSTEM}, {"role": "user", "content": prompt}]
     sent = [entry for entry in _json_items(_chat(settings, messages, max_tokens=CONTENT_TOKENS)) if isinstance(entry, dict)]
-    fields = set(content_lint.FIELDS[kind]) | set(content_lint.OPTIONAL)
-    reply = [entry for entry in sent if "n" in entry or "item" in entry or fields & set(entry)]
+    reply = [entry for entry in sent if _could_be_rewrite(kind, entry)]
     if len(reply) < len(sent):
         LOG.info("Library growth %s: ignored %d object(s) in the rewrite reply that aren't rewrites", kind, len(sent) - len(reply))
+        if not reply:
+            stats["rejected"].append(f"{kind}: rewrite reply had no rewrites in it ({len(sent)} object(s) ignored)")
+            return {}
     numbers = [_entry_number(entry) for entry in reply]
+    mixed = kind == "code_puzzles" and 0 < repairs < len(entries)
     if not any("n" in entry for entry in reply):
-        if len(reply) == len(entries) and not (kind == "code_puzzles" and repairs):
+        if len(reply) == len(entries) and not mixed:
             return {index: _unwrap(entry) for index, entry in enumerate(reply)}  # in the order sent
         problem = f"{len(reply)} rewrites without numbers for {len(entries)} entries"
         if len(reply) == len(entries):
-            problem += f", {repairs} of them repairs of code puzzles"
+            problem += ", near misses and repairs of code puzzles together"
     elif all(number is not None and 1 <= number <= len(entries) for number in numbers) and len(set(numbers)) == len(numbers):
         return {number - 1: _unwrap(entry) for number, entry in zip(numbers, reply)}
     else:
