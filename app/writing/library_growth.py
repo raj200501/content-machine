@@ -194,6 +194,9 @@ MIN_OUTPUT_TOKENS = 32768
 THINKING_LEVEL = "low"
 _MODEL_INFO: dict[str, dict] = {}  # model -> {"output": outputTokenLimit, "thinking": bool}, from the model list
 _NO_THINKING_LEVEL: set[str] = set()  # models that refused a thinking level (HTTP 400): asked without one
+# Output limits for fallback models, used only when the model list (which has every model's own
+# limit) couldn't be read. Gemini 2.0 Flash allows 8,192; a request above a model's limit is refused.
+_KNOWN_OUTPUT_LIMITS = {"gemini-2.0-flash": 8192, "gemini-2.0-flash-lite": 8192}
 GEMINI_HOST = "https://generativelanguage.googleapis.com/v1beta"
 SKIP_MODEL_WORDS = ("image", "tts", "audio", "live", "embedding", "vision", "robotics", "computer-use", "native", "learnlm", "gemma", "aqa")
 
@@ -245,8 +248,9 @@ def _generation_config(model: str, max_tokens: int) -> dict:
 
     info = _MODEL_INFO.get(model, {})
     tokens = max(max_tokens, MIN_OUTPUT_TOKENS)
-    if info.get("output"):
-        tokens = min(tokens, info["output"])
+    limit = info.get("output") or _KNOWN_OUTPUT_LIMITS.get(model)
+    if limit:
+        tokens = min(tokens, limit)
     config: dict = {"temperature": 0.8, "maxOutputTokens": tokens}
     version = re.search(r"gemini-(\d+)", model)
     if version and int(version.group(1)) >= 3 and info.get("thinking") is not False and model not in _NO_THINKING_LEVEL:
@@ -280,7 +284,8 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
         for model in models:
             if model in BENCHED:
                 continue
-            for attempt in range(2):
+            busy_retried = False
+            while True:  # at most 3 requests: one without a refused thinking level, one patient retry
                 body["generationConfig"] = _generation_config(model, max_tokens)
                 try:
                     response = requests.post(host.format(model=model), headers={"x-goog-api-key": settings.llm_api_key}, json=body, timeout=_time_left())
@@ -292,11 +297,12 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                     response = None
                     break
                 LOG.info("Model call %s on %s -> HTTP %s", model, host_name, response.status_code)
-                if (response.status_code == 400 and attempt == 0 and "thinkingConfig" in body["generationConfig"]
+                if (response.status_code == 400 and "thinkingConfig" in body["generationConfig"]
                         and "thinking" in response.text.lower()):
                     _NO_THINKING_LEVEL.add(model)  # this model takes no thinking level: ask again without one
                     continue
-                if response.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                if response.status_code in (429, 500, 502, 503, 504) and not busy_retried:
+                    busy_retried = True
                     _time_left()
                     time.sleep(8)  # overloaded or rate-limited: one patient retry
                     continue
@@ -1342,22 +1348,52 @@ def _draft_content(
     return _json_items(_chat(settings, messages, max_tokens=CONTENT_TOKENS))
 
 
-def _revise_content(settings: Settings, kind: str, near: list[tuple[dict, str]]) -> list:
+def _entry_number(entry: object) -> int | None:
+    number = entry.get("n") if isinstance(entry, dict) else None
+    if isinstance(number, str) and number.strip().isdigit():
+        number = int(number)
+    return number if isinstance(number, int) and not isinstance(number, bool) else None
+
+
+def _revise_content(settings: Settings, kind: str, entries: list[tuple[dict, str]], stats: dict) -> dict[int, object]:
+    """Rewrites by entry: position in `entries` -> the rewritten draft. Entries go out numbered and
+    each rewrite must come back with its number, so a dropped or reordered rewrite is never taken
+    for another entry's (a repair is checked more strictly than a near miss's rewrite). A reply
+    with no numbers at all counts by position only if it has exactly one rewrite per entry."""
+
     prompt = "\n".join(
         [
             f"Rewrite each item, applying its editor note. Keep the same fields and limits. {FORMAT_HELP[kind]}",
             _hard_rules(kind),
             QUALITY_NOTES[kind],
             "",
-            _one_per_line([{"item": _shown(item), "editor_note": fix} for item, fix in near]),
+            _one_per_line([{"n": number, "item": _shown(item), "editor_note": fix}
+                           for number, (item, fix) in enumerate(entries, 1)]),
             "",
-            'Reply with a JSON array of the rewritten items only, same order: no markdown, no "id" field.',
+            'Reply with a JSON array with one {"n": <the entry\'s n>, "item": <the rewritten item>} per entry: '
+            'no markdown, no "id" field.',
         ]
     )
     messages = [{"role": "system", "content": CONTENT_SYSTEM}, {"role": "user", "content": prompt}]
-    revised = _json_items(_chat(settings, messages, max_tokens=CONTENT_TOKENS))
-    # A reply that echoes the {"item": ..., "editor_note": ...} wrapper still counts.
-    return [entry["item"] if isinstance(entry, dict) and isinstance(entry.get("item"), dict) else entry for entry in revised]
+    numbered: dict[int, object] = {}
+    loose: list[object] = []
+    for entry in _json_items(_chat(settings, messages, max_tokens=CONTENT_TOKENS)):
+        number = _entry_number(entry)
+        # The {"n": ..., "item": ...} wrapper asked for; a bare item (with or without its n) counts too.
+        draft = entry["item"] if isinstance(entry, dict) and isinstance(entry.get("item"), dict) else entry
+        if number is None:
+            loose.append(draft)
+        elif 1 <= number <= len(entries) and number - 1 not in numbered:
+            numbered[number - 1] = draft
+        else:
+            stats["generated"] += 1
+            stats["rejected"].append(f"{kind}: rewrite with an unknown or repeated n ({number}) | {json.dumps(draft)[:220]}")
+    if loose and not numbered and len(loose) == len(entries):
+        return dict(enumerate(loose))  # no numbers, but one rewrite per entry: taken in the order sent
+    for draft in loose:
+        stats["generated"] += 1
+        stats["rejected"].append(f"{kind}: rewrite without its entry's n | {json.dumps(draft)[:220]}")
+    return numbered
 
 
 def grow_kind(
@@ -1420,14 +1456,22 @@ def grow_kind(
     repaired: list[dict] = []
     if near or repairs:
         try:
-            # The reply is split by position (asked for "same order"); a dropped or reordered item
-            # can only miscount, or cost a rewrite: both slices are vetted, the second against the first.
-            rewritten = _revise_content(settings, kind, near + repairs)
+            rewritten = _revise_content(settings, kind, near + repairs, stats)  # by entry number
             # A near miss's rewrite is checked against the items kept, not against its own original.
-            revised = _vet(kind, rewritten[: len(near)], taken.including(kind, [item for item, _grade in kept]), stats)
+            revised = _vet(kind, [rewritten[index] for index in range(len(near)) if index in rewritten],
+                           taken.including(kind, [item for item, _grade in kept]), stats)
             # A repair is checked against every first-pass draft that passed, kept or not: a broken
             # near-copy of a passing draft gets past the first repeat check (the checks failed first).
-            fixes = [fix for fix, (item, _note) in zip(rewritten[len(near):], repairs) if _kept_puzzle(kind, fix, item)]
+            fixes = []
+            for index, (item, _note) in enumerate(repairs, len(near)):
+                if index not in rewritten:
+                    continue
+                if _kept_puzzle(kind, rewritten[index], item):
+                    fixes.append(rewritten[index])
+                else:
+                    stats["generated"] += 1
+                    stats["rejected"].append(f"{kind}: the repair changed the puzzle's code or marked answer | "
+                                             f"{json.dumps(rewritten[index])[:220]}")
             repaired = _vet(kind, fixes, taken.including(kind, candidates + revised), stats)
             if repairs:
                 stats.setdefault("repaired", {})[kind] = len(repaired)
@@ -1450,7 +1494,7 @@ def grow_kind(
                 (kind, json.dumps(item), grade, now),
             )
     stats["kept"] += len(kept)
-    LOG.info("Library growth %s: %d drafts passed the checks, %d more after a rewrite (%d of them repaired), %d kept.",
+    LOG.info("Library growth %s: %d drafts passed the checks, %d rewrites passed them (%d of them repairs), %d kept.",
              kind, len(candidates), len(revised) + len(repaired), len(repaired), len(kept))
     return len(kept)
 

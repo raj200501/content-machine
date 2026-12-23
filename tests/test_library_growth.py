@@ -246,9 +246,10 @@ class FakeModel:
     """Stands in for the model. Drafts what a test queues per library; grades every item with
     `grade` the first time and `regrade` after a rewrite; rewrites return `revised`."""
 
-    def __init__(self, drafts=None, grade=9, regrade=9, revised=None):
+    def __init__(self, drafts=None, grade=9, regrade=9, revised=None, numbered=True):
         self.drafts = drafts if drafts is not None else {kind: [copy.deepcopy(DRAFTS[kind])] for kind in KINDS}
         self.grade, self.regrade, self.revised = grade, regrade, revised or {}
+        self.numbered = numbered  # rewrites come back as asked, {"n": <entry>, "item": ...}, in order
         self.calls: list[tuple[str, str | None]] = []
 
     def __call__(self, settings, messages, max_tokens=3000):
@@ -262,7 +263,11 @@ class FakeModel:
         kind = next((k for k in KINDS if growth.FORMAT_HELP[k] in prompt), None)
         if prompt.startswith("Rewrite each item"):
             self.calls.append(("revise", kind))
-            return json.dumps(self.revised.get(kind, []))
+            reply = self.revised.get(kind, [])
+            if self.numbered:  # a test that writes its own wrappers gets them as written
+                reply = [entry if isinstance(entry, dict) and ("n" in entry or "item" in entry) else {"n": number, "item": entry}
+                         for number, entry in enumerate(reply, 1)]
+            return json.dumps(reply)
         self.calls.append(("draft", kind))  # kind None: a tip library (redlines, chats)
         reply = self.drafts.get(kind, [])
         return reply if isinstance(reply, str) else json.dumps(reply)
@@ -777,7 +782,7 @@ def test_rewritten_drafts_are_in_the_notes_and_the_log(library, db, monkeypatch,
         kept, stats = grow(db, "playbooks", model, monkeypatch)
     assert kept == 1
     assert stats["notes"] == [f"playbooks 9 (rewritten): {OTHER_PLAYBOOK['first_frame_text']} | fix: sharper hook"]
-    assert "0 drafts passed the checks, 1 more after a rewrite (1 of them repaired), 1 kept" in caplog.text
+    assert "0 drafts passed the checks, 1 rewrites passed them (1 of them repairs), 1 kept" in caplog.text
 
 
 def test_a_code_puzzle_whose_code_never_ran_is_not_sent_back(library, db, monkeypatch):
@@ -803,6 +808,86 @@ def test_a_repaired_code_puzzle_must_keep_its_code_and_marked_answer(change, lib
     kept, stats = grow(db, "code_puzzles", model, monkeypatch)
     moved_only = change.get("options") == ["desserts", "stressed", "Error"]
     assert kept == (1 if moved_only else 0), stats["rejected"]  # the marked text is what must not change
+
+
+ALIAS_PUZZLE = {**copy.deepcopy(DRAFTS["code_puzzles"]), "concept": "aliasing",
+                "code": "x = [1, 2]\ny = x\ny += [4]\nprint(len(x))", "options": ["2", "3", "Error"], "answer_index": 1,
+                "explain": "y += [4] grows the list x points to, so x has 3 items.",
+                "send_line": "Send this to the friend who thinks y = x makes a copy."}
+
+
+def _twin_playbooks():
+    near = copy.deepcopy(DRAFTS["playbooks"])  # graded 7: a near miss
+    return near, {key: value for key, value in near.items() if key != "send_line"}  # its broken copy: a repair
+
+
+def test_a_dropped_rewrite_does_not_shift_a_repair_into_the_near_miss_slot(library, db, monkeypatch):
+    # Only the repair's rewrite comes back (a copy of the near miss). By position it would pass as
+    # the near miss's rewrite; by its number it is a repair, and a repeat of a passing draft.
+    near, twin = _twin_playbooks()
+    model = PromptLog(drafts={"playbooks": [near, twin]}, grade=7, regrade=9,
+                      revised={"playbooks": [{"n": 2, "item": copy.deepcopy(near)}]})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert kept == 0 and growth.generated_items(db, "playbooks") == []
+    assert any(growth.REPEAT in reason for reason in stats["rejected"]), stats["rejected"]
+    rewrite_prompt = next(prompt for prompt in model.prompts if prompt.startswith("Rewrite each item"))
+    assert '{"n": 1, "item": ' in rewrite_prompt and '{"n": 2, "item": ' in rewrite_prompt
+
+
+def test_a_reordered_rewrite_reply_is_matched_by_number(library, db, monkeypatch):
+    near, twin = _twin_playbooks()
+    rewrite = {**copy.deepcopy(near), "first_frame_text": "Two offers, one deadline?", "hook": "Two offers. One weekend."}
+    model = PromptLog(drafts={"playbooks": [near, twin]}, grade=7, regrade=9,
+                      revised={"playbooks": [{"n": 2, "item": copy.deepcopy(near)}, {"n": "1", "item": rewrite}]})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    # By position both would be kept: the same reel body twice, under two hooks.
+    assert kept == 1 and stats["repaired"] == {"playbooks": 0}
+    assert [item["first_frame_text"] for _key, item in growth.generated_items(db, "playbooks")] == [rewrite["first_frame_text"]]
+
+
+def test_a_recoded_repair_is_caught_when_the_near_miss_rewrite_is_dropped(library, db, monkeypatch):
+    # The repair comes back with new code (it now prints 2) and the old explanation. By position
+    # it would be the near miss's rewrite, which may change code; by number it is a repair.
+    broken = {key: value for key, value in ALIAS_PUZZLE.items() if key != "send_line"}
+    recoded = {**copy.deepcopy(ALIAS_PUZZLE), "code": "x = [1, 2]\ny = x + [4]\nprint(len(x))", "answer_index": 0}
+    model = PromptLog(drafts={"code_puzzles": [copy.deepcopy(DRAFTS["code_puzzles"]), broken]}, grade=7, regrade=9,
+                      revised={"code_puzzles": [{"n": 2, "item": recoded}]})
+    kept, stats = grow(db, "code_puzzles", model, monkeypatch)
+    assert kept == 0 and growth.generated_items(db, "code_puzzles") == []
+    assert any("the repair changed the puzzle's code or marked answer" in reason for reason in stats["rejected"])
+    assert model.calls == [("draft", "code_puzzles"), ("grade", "code_puzzles"), ("revise", "code_puzzles")]
+
+
+def test_an_unnumbered_rewrite_reply_of_the_wrong_length_is_not_guessed_at(library, db, monkeypatch):
+    broken = {key: value for key, value in OTHER_PLAYBOOK.items() if key != "send_line"}
+    model = PromptLog(drafts={"playbooks": [copy.deepcopy(DRAFTS["playbooks"]), broken]}, grade=7, regrade=9,
+                      numbered=False, revised={"playbooks": [copy.deepcopy(OTHER_PLAYBOOK)]})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert kept == 0 and ("grade", "playbooks") not in model.calls[2:]
+    assert any("rewrite without its entry's n" in reason for reason in stats["rejected"]), stats["rejected"]
+
+
+def test_an_unnumbered_reply_with_one_rewrite_per_entry_is_taken_in_order(library, db, monkeypatch):
+    broken = {key: value for key, value in OTHER_PLAYBOOK.items() if key != "send_line"}
+    model = PromptLog(drafts={"playbooks": [broken]}, numbered=False, revised={"playbooks": [copy.deepcopy(OTHER_PLAYBOOK)]})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert kept == 1 and stats["repaired"] == {"playbooks": 1}
+
+
+def test_a_rewrite_with_an_unknown_or_repeated_number_is_dropped(library, db, monkeypatch):
+    broken = {key: value for key, value in OTHER_PLAYBOOK.items() if key != "send_line"}
+    model = PromptLog(drafts={"playbooks": [broken]}, revised={"playbooks": [
+        {"n": 1, "item": copy.deepcopy(OTHER_PLAYBOOK)},
+        {"n": 1, "item": copy.deepcopy(DRAFTS["playbooks"])},  # a second rewrite for entry 1
+        {"n": 4, "item": copy.deepcopy(DRAFTS["playbooks"])},  # no entry 4 was sent
+        {"n": True, "item": copy.deepcopy(DRAFTS["playbooks"])},  # not a number
+    ]})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert kept == 1 and [item["first_frame_text"] for _key, item in growth.generated_items(db, "playbooks")] == [
+        OTHER_PLAYBOOK["first_frame_text"]]
+    dropped = [reason.split(" | ")[0] for reason in stats["rejected"] if "rewrite" in reason.split(" | ")[0]]
+    assert dropped == ["playbooks: rewrite with an unknown or repeated n (1)", "playbooks: rewrite with an unknown or repeated n (4)",
+                       "playbooks: rewrite without its entry's n"]
 
 
 def test_a_slow_hook_goes_back_with_its_syllables_and_breaks():
@@ -1048,10 +1133,12 @@ def test_an_older_model_gets_no_thinking_level_and_the_limit_stays_within_the_mo
     assert fake.bodies[0][1]["generationConfig"] == {"temperature": 0.8, "maxOutputTokens": 8192}
 
 
+REFUSAL = (400, {"error": {"code": 400, "message": "Thinking level is not supported for this model.",
+                           "status": "INVALID_ARGUMENT"}})
+
+
 def test_a_model_that_refuses_the_thinking_level_is_asked_again_without_it(monkeypatch):
-    refusal = (400, {"error": {"code": 400, "message": "Thinking level is not supported for this model.",
-                               "status": "INVALID_ARGUMENT"}})
-    fake = _google(monkeypatch, [_model("gemini-3.7-flash")], {"gemini-3.7-flash": [refusal, _reply("[1]"), _reply("[2]")]})
+    fake = _google(monkeypatch, [_model("gemini-3.7-flash")], {"gemini-3.7-flash": [REFUSAL, _reply("[1]"), _reply("[2]")]})
     settings = Settings(llm_api_key="AIza-test", llm_base_url="x", llm_model="gemini-3.7-flash")
     assert growth._chat(settings, [{"role": "user", "content": "hi"}]) == "[1]"
     assert [("thinkingConfig" in body["generationConfig"]) for _model_name, body in fake.bodies] == [True, False]
@@ -1065,3 +1152,43 @@ def test_a_reply_cut_off_at_the_limit_is_logged(monkeypatch, caplog):
         growth._chat(Settings(llm_api_key="AIza-test", llm_base_url="x", llm_model="gemini-3.6-flash"),
                      [{"role": "user", "content": "hi"}])
     assert "Model reply gemini-3.6-flash: finish=MAX_TOKENS, tokens: prompt 10, thinking 5, answer 3" in caplog.text
+
+
+def test_a_refused_thinking_level_after_a_busy_retry_is_still_caught(monkeypatch):
+    fake = _google(monkeypatch, [_model("gemini-3.7-flash"), _model("gemini-3.6-flash")],
+                   {"gemini-3.7-flash": [(429, {"error": {"code": 429}}), REFUSAL, _reply("[1]")]})
+    sleeps = []
+    monkeypatch.setattr(growth.time, "sleep", sleeps.append)
+    settings = Settings(llm_api_key="AIza-test", llm_base_url="x", llm_model="gemini-3.7-flash")
+    assert growth._chat(settings, [{"role": "user", "content": "hi"}]) == "[1]"
+    assert [(model, "thinkingConfig" in body["generationConfig"]) for model, body in fake.bodies] == [
+        ("gemini-3.7-flash", True), ("gemini-3.7-flash", True), ("gemini-3.7-flash", False)]
+    assert sleeps == [8] and growth._NO_THINKING_LEVEL == {"gemini-3.7-flash"}
+
+
+def test_the_level_free_retry_leaves_the_patient_retry_for_a_busy_model(monkeypatch):
+    fake = _google(monkeypatch, [_model("gemini-3.7-flash")],
+                   {"gemini-3.7-flash": [REFUSAL, (503, {"error": {"code": 503}}), _reply("[2]")]})
+    sleeps = []
+    monkeypatch.setattr(growth.time, "sleep", sleeps.append)
+    settings = Settings(llm_api_key="AIza-test", llm_base_url="x", llm_model="gemini-3.7-flash")
+    assert growth._chat(settings, [{"role": "user", "content": "hi"}]) == "[2]"
+    assert [("thinkingConfig" in body["generationConfig"]) for _model_name, body in fake.bodies] == [True, False, False]
+    assert sleeps == [8]
+
+
+def test_without_the_model_list_fallback_models_stay_within_their_known_limits(monkeypatch):
+    fake = _google(monkeypatch, [], {"gemini-2.5-flash": [(429, {}), (429, {})], "gemini-flash-latest": [(404, {})],
+                                     "gemini-2.0-flash": [_reply("[3]")]})
+
+    def offline(url, **kwargs):
+        raise growth.requests.ConnectionError("offline")
+
+    monkeypatch.setattr(growth.requests, "get", offline)
+    monkeypatch.setattr(growth.time, "sleep", lambda seconds: None)
+    settings = Settings(llm_api_key="AIza-test", llm_base_url="x", llm_model="gemini-2.5-flash")
+    assert growth._chat(settings, [{"role": "user", "content": "hi"}]) == "[3]"
+    assert [(model, body["generationConfig"]) for model, body in fake.bodies] == [
+        ("gemini-2.5-flash", {"temperature": 0.8, "maxOutputTokens": growth.MIN_OUTPUT_TOKENS})] * 2 + [
+        ("gemini-flash-latest", {"temperature": 0.8, "maxOutputTokens": growth.MIN_OUTPUT_TOKENS}),
+        ("gemini-2.0-flash", {"temperature": 0.8, "maxOutputTokens": 8192})]
