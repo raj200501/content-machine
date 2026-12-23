@@ -366,12 +366,22 @@ def _syllables(word: str) -> int:
     return max(1, count)
 
 
+def spoken_syllables(text: str) -> int:
+    """Syllables the voice says for a line, numbers and symbols said as words ("47" is 4)."""
+
+    return sum(_syllables(word) for word in re.findall(r"[A-Za-z']+", _spoken(text)))
+
+
+def sentence_breaks(text: str) -> int:
+    """Pauses inside a line: a . ! ? : ; or \u2026 before more words, or a spaced dash."""
+
+    return len(re.findall(r"[.!?:;\u2026]+(?=\s+\S)|\s[\u2013\u2014]\s", text.strip()))
+
+
 def estimate_seconds(text: str) -> float:
     """About how long the voice takes to say a line (a heuristic, see SYLLABLES_PER_SECOND)."""
 
-    syllables = sum(_syllables(word) for word in re.findall(r"[A-Za-z']+", _spoken(text)))
-    beats = len(re.findall(r"[.!?:;\u2026]+(?=\s+\S)|\s[\u2013\u2014]\s", text.strip()))
-    return syllables / SYLLABLES_PER_SECOND + BEAT_SECONDS * beats
+    return spoken_syllables(text) / SYLLABLES_PER_SECOND + BEAT_SECONDS * sentence_breaks(text)
 
 
 def check_hook(text: str, *, need_device: bool = True) -> list[str]:

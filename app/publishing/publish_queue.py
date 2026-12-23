@@ -103,13 +103,15 @@ def _hold_for_label(db: Database, job: dict, exc: PinnedFieldRefused, attempts: 
     """Meta refused the reel even with nothing optional on it but the AI label: nothing went out.
 
     The job goes back to ``ready`` for the next run, with the refusal counted in its
-    metadata; after AI_LABEL_MAX_REFUSALS (or the usual 5 attempts) it is failed for good,
+    metadata; after AI_LABEL_MAX_REFUSALS refusals (or the budget every failed publish has:
+    MAX_PUBLISH_FAILURES failures, MAX_PUBLISH_ATTEMPTS attempts) it is failed for good,
     never posted without the label. The run's error list carries the reason, so the
     health check opens its issue.
     """
 
     refusals = _label_refusals(_job_meta(job)) + 1
-    final = refusals >= AI_LABEL_MAX_REFUSALS or attempts >= 5
+    failures = _failures(_job_meta(job)) + 1
+    final = refusals >= AI_LABEL_MAX_REFUSALS or failures >= MAX_PUBLISH_FAILURES or attempts >= MAX_PUBLISH_ATTEMPTS
     if final:
         reason = (f"AI label refused {refusals} time(s): not published and not tried again, "
                   f"since a voiced reel never goes out without its AI label. Last refusal: {exc}")

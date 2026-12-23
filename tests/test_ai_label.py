@@ -90,6 +90,25 @@ def test_a_refused_label_holds_the_reel_and_three_refusals_fail_it_for_good(tmp_
     assert _publish(db, settings)["published"] == 0 and fake.sent == []  # failed jobs are not retried
 
 
+@pytest.mark.parametrize(("attempts", "failures", "status"), [(4, 2, "ready"), (9, 1, "failed"), (6, 4, "failed")])
+def test_a_label_refusal_counts_against_the_same_budget_as_any_failed_publish(
+    tmp_path: Path, monkeypatch, attempts: int, failures: int, status: str
+) -> None:
+    # A retry on a fresh runner spends an attempt on a requeue for the missing file first, so
+    # attempts run ahead of real tries: the hold fails a reel on 5 failed publishes (or 10
+    # attempts), like the generic path, not on 5 attempts.
+    settings, db = _setup(tmp_path, monkeypatch)
+    _meta(monkeypatch, refuse=_refuse_label)
+    script_id = _job(db, tmp_path, 1, {"format": "chat"}, {**VOICED, "thumb_offset_ms": 300},
+                     attempts=attempts, failures=failures)
+
+    assert _publish(db, settings)["ai_label_refused"] == 1
+
+    row = _job_row(db, script_id)
+    assert (row["status"], row["attempts"], row["meta"]["publish_failures"], row["meta"]["ai_label_refusals"]) == (
+        status, attempts + 1, failures + 1, 1)
+
+
 def test_a_voice_free_reel_may_go_out_without_the_label(tmp_path: Path, monkeypatch) -> None:
     settings, db = _setup(tmp_path, monkeypatch, label_ai_generated=True)  # the optional label, when switched on
     fake = _meta(monkeypatch, refuse=_refuse_label)

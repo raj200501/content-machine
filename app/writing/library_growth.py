@@ -611,8 +611,10 @@ def _hard_rules(kind: str) -> str:
 
 
 CONTENT_DRAFTS_EXTRA = 2  # drafts asked per run: per_kind + this (long items: fewer, better drafts)
-MAX_REPAIRS = 8  # drafts a check threw out that go back once with the check's words
-REPAIR_MIN_SECONDS = 90  # the repair pass runs only with this much of the budget left (grading still needs time)
+MAX_REPAIRS = 8  # drafts a check threw out that go back once, in the rewrite pass, with the check's words
+# They join the rewrite pass only with this much of the budget left after the first grades: the
+# rewrite and its regrade both have to fit.
+REPAIR_MIN_SECONDS = 90
 CONTENT_TOKENS = 6000
 AVOID_LINES = 120  # how many used hooks and headlines the draft prompt lists
 ATTEMPT_METRIC = "library_growth:"  # daily_metrics name prefix: items kept per content library per try
@@ -636,21 +638,32 @@ Rules:
 - One send line that names a specific person. Never ask for likes, follows, tags, a part 2, a DM,
   a link, or "comment YES"."""
 
-# What check_hook() measures: 1.6 s at 5.5 syllables a second, plus 0.1 s per sentence break.
-_HOOK_SYLLABLES = int(content_lint.HOOK_MAX_SECONDS * content_lint.SYLLABLES_PER_SECOND)
+def _max_hook_syllables(breaks: int) -> int:
+    """The most syllables check_hook() lets a hook with this many sentence breaks have: it allows
+    HOOK_MAX_SECONDS at SYLLABLES_PER_SECOND, plus BEAT_SECONDS per break."""
+
+    rate, beat, limit = content_lint.SYLLABLES_PER_SECOND, content_lint.BEAT_SECONDS, content_lint.HOOK_MAX_SECONDS
+    return max((count for count in range(64) if count / rate + beat * breaks <= limit), default=0)
+
+
+_HOOK_SYLLABLES = _max_hook_syllables(0)
+# Said the way content_lint counts (spoken_syllables, sentence_breaks), with its own numbers.
+_SYLLABLES = (
+    f"{_HOOK_SYLLABLES} syllables ({_max_hook_syllables(2)} with two or three sentence breaks: a period, colon, "
+    "semicolon, question mark, exclamation mark or ellipsis before more words is a break, and so is a spaced dash, "
+    f'so "POV: X. Y." has two; numbers are said as words, "42" is {content_lint.spoken_syllables("42")} syllables '
+    f'and "47" is {content_lint.spoken_syllables("47")}; acronyms letter by letter, "OA" is '
+    f'{content_lint.spoken_syllables("OA")})'
+)
 _HOOK = (
-    f"at most {content_lint.HOOK_MAX_WORDS} words, {content_lint.HOOK_MAX_CHARS} characters and {_HOOK_SYLLABLES} "
-    f"syllables ({_HOOK_SYLLABLES - 1} with three sentences; digits are said as words, \"47\" is 3 syllables; "
-    'acronyms letter by letter, "OA" is 2), with at least one tension device: a number with a unit ("Ninety '
+    f"at most {content_lint.HOOK_MAX_WORDS} words, {content_lint.HOOK_MAX_CHARS} characters and {_SYLLABLES}, "
+    'with at least one tension device: a number with a unit ("Ninety '
     'minutes", "Day 12"), a contrast word (vs, but, than, instead, except, unless) or an opposite pair '
     '(before/after, right/wrong), a sentence opening with Guess, Spot, Find, Rate, Name, Which or Pick, a sentence '
     'opening with Stop, Never, Don\'t or Quit, an identity call ("POV", "If you\'re", "CS majors", "new grads", '
     '"juniors") or a negation (not, no, nobody, nothing, never, zero, or any n\'t word)'
 )
-_SPOKEN = (
-    f"at most {content_lint.HOOK_MAX_WORDS} words, {content_lint.HOOK_MAX_CHARS} characters and {_HOOK_SYLLABLES} "
-    "syllables"
-)
+_SPOKEN = f"at most {content_lint.HOOK_MAX_WORDS} words, {content_lint.HOOK_MAX_CHARS} characters and {_SYLLABLES}"
 _OPENERS = 'Never start a hook or first frame with "Apply to", "Make your", "Tip:", "Here are", "When they ask" or a date.'
 _FRAME = (
     '"first_frame_text": the words on frame 0, at most 40 characters, that split at a space into two lines of '
@@ -1148,9 +1161,40 @@ def _problems(kind: str, item: dict, taken: _Taken) -> list[str]:
     return [unstable] if unstable else []
 
 
+# Errors a draft is not sent back for, per library. A code puzzle whose code raised, printed
+# something other than the marked answer, or printed something different on each run means the
+# model misread its own code: a fix that only moves the marked answer would keep an explanation
+# written for the wrong output (no check compares "explain" with the real output). Changing the
+# code at all, even to shorten a line, has the same risk.
+_NOT_REPAIRED = {"code_puzzles": ("code:", "answer_index:")}
+_SLOW_HOOK = re.compile(r"(?P<path>[^:]+): " + re.escape(content_lint.REASON_SLOW.split("{")[0]))
+
+
+def _repairable(kind: str, errors: list[str]) -> bool:
+    return errors != [REPEAT] and not any(error.startswith(_NOT_REPAIRED.get(kind, ())) for error in errors)
+
+
+def _repair_note(item: dict, errors: list[str]) -> str:
+    """The note a draft goes back with: the checks' own words, and for a line too slow to say, its
+    syllables and sentence breaks against the limit (the check itself only reports seconds)."""
+
+    texts = dict(_texts(item))
+    said = []
+    for error in errors:
+        slow = _SLOW_HOOK.match(error)
+        text = texts.get(slow.group("path")) if slow else None
+        if text:
+            breaks = content_lint.sentence_breaks(text)
+            error += (f": {content_lint.spoken_syllables(text)} syllables with {breaks} sentence "
+                      f"break{'' if breaks == 1 else 's'}, at most {_max_hook_syllables(breaks)}")
+        said.append(error)
+    return "Fix exactly this and keep the rest: " + "; ".join(said)
+
+
 def _vet(kind: str, drafts: list, taken: _Taken, stats: dict, rejects: list | None = None) -> list[dict]:
     """Drafts that pass every check and repeat nothing, each other included. Drafts that fail a
-    check (a repeat aside) go into `rejects` with every error, for one repair pass."""
+    check go into `rejects` with every error, to go back once in the rewrite pass, unless a fix
+    can't be trusted (a repeat; see _NOT_REPAIRED)."""
 
     seen = taken.including(kind, [])
     candidates: list[dict] = []
@@ -1163,7 +1207,7 @@ def _vet(kind: str, drafts: list, taken: _Taken, stats: dict, rejects: list | No
         if errors:
             more = f" (+{len(errors) - 3} more)" if len(errors) > 3 else ""
             stats["rejected"].append(f"{kind}: {'; '.join(errors[:3])}{more} | {json.dumps(item)[:220]}")
-            if rejects is not None and errors != [REPEAT]:
+            if rejects is not None and _repairable(kind, errors):
                 rejects.append((item, errors))
             continue
         seen.add(kind, item)
@@ -1266,7 +1310,12 @@ def grow_kind(
         stats["rejected"].append(f"{kind}: needs at least 2 hand-written items to learn from")
         return 0
     _ensure_table(db)
-    examples = [_shown(item) for item in rng.sample(pool, min(6, len(pool)))]
+    # Examples come from the hand-written items that also keep the rules for model-written text: a
+    # hand-written meme may say "Zero percent", and an example that breaks a rule stated right
+    # above it gets copied and thrown out.
+    fair = [item for item in pool if not _rule_errors(kind, {**_shown(item), "id": generated_id(kind, _shown(item))})]
+    shown = fair if len(fair) >= 2 else pool
+    examples = [_shown(item) for item in rng.sample(shown, min(6, len(shown)))]
     taken = _taken(db, kind)
     try:
         drafts = _draft_content(settings, kind, examples, list(trending or []), taken.avoid, per_kind + CONTENT_DRAFTS_EXTRA)
@@ -1275,37 +1324,38 @@ def grow_kind(
         return 0
     rejects: list[tuple[dict, list[str]]] = []
     candidates = _vet(kind, drafts, taken, stats, rejects)
-    if rejects and _seconds_left() > REPAIR_MIN_SECONDS:
-        # One repair pass for the drafts a check threw out, with the checks' own words as the note:
-        # most miss by a few characters or a syllable.
-        notes = [(item, "Fix exactly this and keep the rest: " + "; ".join(errors)) for item, errors in rejects[:MAX_REPAIRS]]
+    kept: list[tuple[dict, float]] = []
+    near: list[tuple[dict, str]] = []
+    if candidates:
         try:
-            repaired = _vet(kind, _revise_content(settings, kind, notes), taken.including(kind, candidates), stats)
-            stats.setdefault("repaired", {})[kind] = len(repaired)
-            candidates += repaired
+            graded = _grade(settings, kind, examples, [_shown(item) for item in candidates])
         except Exception as exc:
-            stats["rejected"].append(f"{kind}: repair failed {str(exc)[:120]}")
-    if not candidates:
-        return 0
-    try:
-        graded = _grade(settings, kind, examples, [_shown(item) for item in candidates])
-    except Exception as exc:
-        stats["rejected"].append(f"{kind}: grading failed {str(exc)[:120]}")
-        return 0
-    stats.setdefault("grades", {})[kind] = [grade for grade, _fix in graded]
-    stats.setdefault("notes", []).extend(
-        f"{kind} {grade:.0f}: {_headline(kind, item)} | fix: {fix}" for item, (grade, fix) in zip(candidates, graded)
-    )
-    kept = [(item, grade) for item, (grade, _fix) in zip(candidates, graded) if grade >= 8]
-    # One rewrite pass for the near misses, using the editor's own notes.
-    near = [(item, fix) for item, (grade, fix) in zip(candidates, graded) if 6 <= grade < 8 and fix]
-    if near:
+            stats["rejected"].append(f"{kind}: grading failed {str(exc)[:120]}")
+            return 0
+        stats.setdefault("grades", {})[kind] = [grade for grade, _fix in graded]
+        stats.setdefault("notes", []).extend(
+            f"{kind} {grade:.0f}: {_headline(kind, item)} | fix: {fix}" for item, (grade, fix) in zip(candidates, graded)
+        )
+        kept = [(item, grade) for item, (grade, _fix) in zip(candidates, graded) if grade >= 8]
+        near = [(item, fix) for item, (grade, fix) in zip(candidates, graded) if 6 <= grade < 8 and fix]
+    # One rewrite pass, once the first grades are in (a slow rewrite costs only the rewrites): the
+    # near misses with the editor's own notes, and the drafts a check threw out with the checks'
+    # own words, since most miss by a few characters or a syllable.
+    repairs: list[tuple[dict, str]] = []
+    if rejects and _seconds_left() > REPAIR_MIN_SECONDS:
+        repairs = [(item, _repair_note(item, errors)) for item, errors in rejects[:MAX_REPAIRS]]
+    if near or repairs:
         try:
-            revised = _vet(kind, _revise_content(settings, kind, near), taken.including(kind, [i for i, _g in kept]), stats)
-            if revised:
-                regraded = _grade(settings, kind, examples, [_shown(item) for item in revised])
-                stats["grades"][kind + "_revised"] = [grade for grade, _fix in regraded]
-                kept += [(item, grade) for item, (grade, _fix) in zip(revised, regraded) if grade >= 8]
+            rewritten = _revise_content(settings, kind, near + repairs)
+            seen = taken.including(kind, [item for item, _grade in kept])
+            revised = _vet(kind, rewritten[: len(near)], seen, stats)
+            repaired = _vet(kind, rewritten[len(near):], seen.including(kind, revised), stats)
+            if repairs:
+                stats.setdefault("repaired", {})[kind] = len(repaired)
+            if revised + repaired:
+                regraded = _grade(settings, kind, examples, [_shown(item) for item in revised + repaired])
+                stats.setdefault("grades", {})[kind + "_revised"] = [grade for grade, _fix in regraded]
+                kept += [(item, grade) for item, (grade, _fix) in zip(revised + repaired, regraded) if grade >= 8]
         except Exception as exc:
             stats["rejected"].append(f"{kind}: revise failed {str(exc)[:120]}")
     kept = sorted(kept, key=lambda pair: -pair[1])[:per_kind]

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+import time
 import re
 from datetime import datetime, timezone
 
@@ -680,7 +681,87 @@ def test_a_failed_repair_still_keeps_the_drafts_that_passed(library, db, monkeyp
     model = PromptLog(drafts={"playbooks": [good, broken]}, revise_error=RuntimeError("quota"))
     kept, stats = grow(db, "playbooks", model, monkeypatch)
     assert kept == 1
-    assert any(reason.startswith("playbooks: repair failed quota") for reason in stats["rejected"])
+    assert model.calls == [("draft", "playbooks"), ("grade", "playbooks")]  # graded before the rewrite was tried
+    assert len(model.prompts) == 3 and model.prompts[2].startswith("Rewrite each item")
+    assert any(reason.startswith("playbooks: revise failed quota") for reason in stats["rejected"])
+
+
+OTHER_PLAYBOOK = {
+    "situation": "ghosted", "first_frame_text": "Ghosted after the final round?", "hook": "Ten days. Zero replies.",
+    "steps": ["Wait one full week after the final", "Send one short check-in to the recruiter",
+              "Keep applying while you wait"],
+    "template": "Hi [name], I enjoyed meeting the team last week. Is there any update on next steps? Thanks!",
+    "engagement": {"type": "comment_prompt", "prompt": "How long do you wait before following up?"},
+    "send_line": "Send this to the friend refreshing their inbox after a final round.", "audio_mood": "tense",
+}
+
+
+class SlowRewrite(FakeModel):
+    """Every call takes its timeout from the budget, as _chat does; the rewrite uses up the budget
+    (a model that hangs to its timeout)."""
+
+    def __call__(self, settings, messages, max_tokens=3000):
+        growth._time_left()
+        if messages[-1]["content"].startswith("Rewrite each item"):
+            growth.DEADLINE[0] = time.monotonic() + 1
+        return super().__call__(settings, messages, max_tokens)
+
+
+def test_drafts_that_passed_are_graded_before_the_rewrite_so_a_slow_rewrite_cannot_lose_them(library, db, monkeypatch):
+    monkeypatch.setattr(growth, "DEADLINE", [time.monotonic() + 400])
+    good = copy.deepcopy(DRAFTS["playbooks"])
+    broken = {key: value for key, value in OTHER_PLAYBOOK.items() if key != "send_line"}
+    model = SlowRewrite(drafts={"playbooks": [good, broken]}, revised={"playbooks": [copy.deepcopy(OTHER_PLAYBOOK)]})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert kept == 1 and stats["grades"] == {"playbooks": [9]}
+    assert model.calls == [("draft", "playbooks"), ("grade", "playbooks"), ("revise", "playbooks")]
+    assert any(reason.startswith("playbooks: revise failed time budget used up") for reason in stats["rejected"])
+    assert not any("grading failed" in reason for reason in stats["rejected"])
+
+
+def test_near_misses_and_repairs_share_one_rewrite_and_one_regrade(library, db, monkeypatch):
+    near = copy.deepcopy(DRAFTS["playbooks"])
+    broken = {key: value for key, value in OTHER_PLAYBOOK.items() if key != "send_line"}
+    fixed = copy.deepcopy(OTHER_PLAYBOOK)
+    model = PromptLog(drafts={"playbooks": [near, broken]}, grade=7, regrade=9,
+                      revised={"playbooks": [copy.deepcopy(DRAFTS["playbooks"]), fixed]})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert model.calls == [("draft", "playbooks"), ("grade", "playbooks"), ("revise", "playbooks"), ("grade", "playbooks")]
+    rewrite = model.prompts[2]
+    assert '"editor_note": "sharper hook"' in rewrite and "send_line: missing" in rewrite
+    assert kept == 2 and stats["repaired"] == {"playbooks": 1} and stats["grades"]["playbooks_revised"] == [9, 9]
+
+
+@pytest.mark.parametrize("change, error", [
+    ({"answer_index": 0}, "answer_index: the code prints 'desserts', not 'stressed'"),
+    ({"code": "s = \"stressed\"\nprint(s[::-1]"}, "code: syntax error"),
+    ({"code": "s = \"stressed\"\nprint(s[::-1])\nprint(s[99])"}, "code: raised"),
+    ({"code": "s = \"stressed\"\nprint(s[::-1])\n" + "\n".join(["x = 1"] * 5)}, "code: 7 lines"),
+])
+def test_a_code_puzzle_the_model_misread_is_never_sent_back(change, error, library, db, monkeypatch):
+    # A fix that only moves the marked answer would keep an explanation written for the wrong output.
+    draft = {**copy.deepcopy(DRAFTS["code_puzzles"]), **change}
+    model = PromptLog(drafts={"code_puzzles": [draft]}, revised={"code_puzzles": [copy.deepcopy(DRAFTS["code_puzzles"])]})
+    kept, stats = grow(db, "code_puzzles", model, monkeypatch)
+    assert kept == 0 and model.calls == [("draft", "code_puzzles")]
+    assert any(error in reason for reason in stats["rejected"]), stats["rejected"]
+
+
+def test_a_code_puzzle_unstable_output_is_never_sent_back(library, db, monkeypatch):
+    draft = {**copy.deepcopy(DRAFTS["code_puzzles"])}
+    model = PromptLog(drafts={"code_puzzles": [draft]}, revised={"code_puzzles": [copy.deepcopy(DRAFTS["code_puzzles"])]})
+    monkeypatch.setattr(growth, "_unstable", lambda item: "code: the output changes from run to run")
+    kept, _stats = grow(db, "code_puzzles", model, monkeypatch)
+    assert kept == 0 and model.calls == [("draft", "code_puzzles")]
+
+
+def test_a_slow_hook_goes_back_with_its_syllables_and_breaks():
+    item = {"lines": [{"text": "47 apps. Zero callbacks.", "role": "hook"}]}
+    errors = [e for e in content_lint.lint_item("hot_takes", {"id": "g-0000000000", **item}) if "to say" in e]
+    assert errors == ["lines[0].text: hook takes about 1.74 s to say (max 1.6 s)"]
+    note = growth._repair_note(item, errors)
+    assert note == ("Fix exactly this and keep the rest: lines[0].text: hook takes about 1.74 s to say (max 1.6 s): "
+                    "9 syllables with 1 sentence break, at most 8")
 
 
 def test_the_repair_pass_needs_time_left(library, db, monkeypatch):
@@ -730,11 +811,53 @@ def test_the_draft_prompt_states_every_limit_the_way_the_checks_measure_it(libra
     grow(db, "pov_memes", model, monkeypatch)
     prompt = model.prompts[0]
     syllables = int(content_lint.HOOK_MAX_SECONDS * content_lint.SYLLABLES_PER_SECOND)
-    for needle in (f"{syllables} syllables", "two lines of at most 20 characters", "at least 4 words after",
+    for needle in (f"{syllables} syllables (7 with two or three sentence breaks", '"47" is 4', '"42" is 3 syllables',
+                   '"OA" is 2', "colon", '"POV: X. Y." has two', "two lines of at most 20 characters", "at least 4 words after",
                    '"audio_mood" included', '"percentage"', "phone screens included", "no hell"):
         assert needle in prompt, needle
     for hook in ("Stop comparing timelines. Run yours.", "Need a referral? Don't send a novel."):
         assert content_lint.check_hook(hook), hook  # what the old "8 words, 45 characters" let through
+
+
+def test_the_stated_syllable_limits_are_the_ones_check_hook_enforces():
+    # "8 syllables (7 with two or three sentence breaks)": true for 0-3 breaks, at the edge.
+    limits = [growth._max_hook_syllables(breaks) for breaks in range(4)]
+    assert limits == [8, 8, 7, 7] and growth._HOOK_SYLLABLES == 8
+    for breaks, limit in enumerate(limits):
+        for count, fits in ((limit, True), (limit + 1, False)):
+            seconds = count / content_lint.SYLLABLES_PER_SECOND + content_lint.BEAT_SECONDS * breaks
+            assert (seconds <= content_lint.HOOK_MAX_SECONDS) is fits, (breaks, count)
+    assert content_lint.sentence_breaks("POV: X. Y.") == 2 and content_lint.spoken_syllables("47") == 4
+    for hook in ("47 apps. Zero callbacks.", "Day one: zero commits. Panic."):  # 8 by the old wording
+        assert any("to say" in reason for reason in content_lint.check_hook(hook)), hook
+
+
+def test_examples_keep_the_rules_the_drafts_are_held_to(library, db, monkeypatch):
+    # A hand-written item may say "Zero percent"; the model sees only examples that keep the rules.
+    pool = content_library.load("pov_memes")
+    breaker = {**copy.deepcopy(DRAFTS["pov_memes"]), "id": "zero-percent", "first_frame_text": "POV: zero percent done"}
+    (library / "pov_memes.json").write_text(json.dumps(pool + [breaker]), encoding="utf-8")
+    content_library.clear_cache()
+    model = PromptLog(drafts={"pov_memes": []})
+    grow(db, "pov_memes", model, monkeypatch)
+    shown = _examples_block(model.prompts[0])
+    assert "zero percent done" not in shown and all(item["first_frame_text"] in shown for item in pool)
+
+
+def test_examples_fall_back_to_every_hand_written_item_when_too_few_keep_the_rules(library, db, monkeypatch):
+    pool = copy.deepcopy(content_library.load("pov_memes"))
+    for item, screen in zip(pool, ("0% done", "0% left")):
+        item["lines"][1]["screen"] = screen
+    (library / "pov_memes.json").write_text(json.dumps(pool), encoding="utf-8")
+    content_library.clear_cache()
+    model = PromptLog(drafts={"pov_memes": []})
+    grow(db, "pov_memes", model, monkeypatch)
+    shown = _examples_block(model.prompts[0])
+    assert "0% done" in shown and "0% left" in shown
+
+
+def _examples_block(prompt: str) -> str:
+    return prompt.split("Examples of the quality bar")[1].split("\n\n")[0]
 
 
 def test_spoken_questions_state_the_syllable_limit():
