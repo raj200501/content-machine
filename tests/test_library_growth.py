@@ -1267,11 +1267,16 @@ def test_without_the_model_list_fallback_models_stay_within_their_known_limits(m
 # ---------------------------------------------------------------- rate limits (HTTP 429)
 
 
-def _limited(delay=None, daily=False, message=None, quotas=None):
+def _limited(delay=None, daily=False, message=None, quotas=None, limit=None):
     """A Gemini API 429 as Google sends it: QuotaFailure (per minute or per day) and RetryInfo."""
     quotas = quotas or ["GenerateRequestsPerDayPerProjectPerModel-FreeTier" if daily
                         else "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"]
-    details = [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": quota} for quota in quotas]}]
+    violations = [{"quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests", "quotaId": quota,
+                   "quotaDimensions": {"location": "global", "model": "gemini-3.8-flash"}} for quota in quotas]
+    if limit is not None:
+        for violation in violations:
+            violation["quotaValue"] = limit
+    details = [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": violations}]
     if delay is not None:
         details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay})
     return 429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "details": details,
@@ -1460,3 +1465,33 @@ def test_growth_runs_start_and_end_with_no_model_resting(library, db, monkeypatc
     monkeypatch.setattr(growth, "_grow", lambda *args, **kwargs: seen.append(dict(growth.RESTING)) or {})
     growth.grow_libraries(db, SETTINGS)
     assert seen == [{}] and growth.RESTING == {}
+
+
+def test_a_429_logs_which_limit_it_hit_without_its_message(monkeypatch, caplog):
+    # The Actions logs are public: the quota ids, limits and delay say what ran out, the message
+    # (which can name the project) is never logged.
+    clock = FakeClock()
+    secret = "Quota exceeded for project 123456789."
+    _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash"), _model("gemini-3.5-flash")],
+            {"gemini-3.8-flash": [_limited("40s", daily=True, message=secret, limit="20")],
+             "gemini-3.6-flash": [_limited("20s", message=secret)],
+             "gemini-3.5-flash": [_limited("3s", message=secret), _reply("[ok]")]}, clock=clock, deadline=420)
+    with caplog.at_level("INFO", logger=growth.LOG.name):
+        assert growth._chat(LIMITED, HI) == "[ok]"
+    assert ("Model gemini-3.8-flash is out of quota for now (GenerateRequestsPerDayPerProjectPerModel-FreeTier limit 20, "
+            "retry in 40s): benched for this run") in caplog.text
+    assert "Model gemini-3.6-flash is rate-limited (GenerateRequestsPerMinutePerProjectPerModel-FreeTier, retry in 20s): resting 21 s" in caplog.text
+    assert "Model gemini-3.5-flash is rate-limited (GenerateRequestsPerMinutePerProjectPerModel-FreeTier, retry in 3s): asking again in 4 s" in caplog.text
+    assert "123456789" not in caplog.text
+
+
+@pytest.mark.parametrize("payload", ["<html>busy</html>", {"error": "busy"}, ["x"], {"error": {"details": [None, 3]}},
+                                     {"error": {"details": [{"@type": "x.QuotaFailure", "violations": [None, {"quotaId": ""}]}]}}])
+def test_a_429_note_is_read_without_ever_raising(payload):
+    assert growth._quota_note(Unparsable(429, payload)) == "no details"
+
+
+def test_a_429_note_keeps_only_plain_characters():
+    odd = {"error": {"details": [{"@type": "x.QuotaFailure", "violations": [{"quotaId": "Per<b>Day</b> x", "quotaValue": "2e1; rm"}]},
+                                 {"@type": "x.RetryInfo", "retryDelay": "17s\nERROR fake line"}]}}
+    assert growth._quota_note(Unparsable(429, odd)) == "PerbDaybx limit 21, retry in 17sERRORfakeline"

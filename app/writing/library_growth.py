@@ -289,6 +289,32 @@ def _rest_seconds(response) -> float | None:
     return max(max(delays) + REST_PAD_SECONDS, MIN_REST_SECONDS)
 
 
+def _quota_note(response) -> str:
+    """What a 429 says about its limit, for the log: the quota ids with their limits, and the delay
+    asked for. Never the message, which can name the project: the Actions logs are public."""
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return "no details"
+    error = payload.get("error") if isinstance(payload, dict) else None
+    details = error.get("details") if isinstance(error, dict) and isinstance(error.get("details"), list) else []
+    notes: list[str] = []
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        kind = str(detail.get("@type", ""))
+        if kind.endswith("QuotaFailure") and isinstance(detail.get("violations"), list):
+            for violation in detail["violations"]:
+                if isinstance(violation, dict) and violation.get("quotaId"):
+                    quota = re.sub(r"[^\w.-]", "", str(violation["quotaId"]))[:80]
+                    limit = re.sub(r"\D", "", str(violation.get("quotaValue", "")))[:12]
+                    notes.append(f"{quota} limit {limit}" if limit else quota)
+        elif kind.endswith("RetryInfo") and detail.get("retryDelay"):
+            notes.append("retry in " + re.sub(r"[^\w.]", "", str(detail["retryDelay"]))[:20])
+    return ", ".join(notes[:4]) or "no details"
+
+
 def _generation_config(model: str, max_tokens: int) -> dict:
     """Room for thinking and the whole reply, within the model's own output limit; low thinking
     where the model takes a thinking level (Gemini 3 and later; earlier models reject one)."""
@@ -365,6 +391,8 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                     if not busy_retried and (response.status_code in (500, 502, 503, 504)
                                              or (rest is not None and rest <= PATIENT_SECONDS)):
                         busy_retried = True
+                        if rest is not None:
+                            LOG.info("Model %s is rate-limited (%s): asking again in %.0f s", model, _quota_note(response), rest)
                         _time_left()
                         time.sleep(PATIENT_SECONDS if rest is None else rest)  # overloaded, or briefly rate-limited
                         continue
@@ -377,10 +405,11 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                     rest = _rest_seconds(response)
                     if rest is None:
                         BENCHED.add(model)  # a daily quota ran out, or a long wait: done for this run
+                        LOG.info("Model %s is out of quota for now (%s): benched for this run", model, _quota_note(response))
                     else:
                         RESTING[(host_name, model)] = time.monotonic() + rest  # ask again after the rest
                         resting.append(model)
-                        LOG.info("Model %s is rate-limited: resting %.0f s", model, rest)
+                        LOG.info("Model %s is rate-limited (%s): resting %.0f s", model, _quota_note(response), rest)
                     continue
                 if response.status_code == 404 or response.status_code >= 500:
                     accepted = accepted or response.status_code >= 500
