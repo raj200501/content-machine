@@ -164,14 +164,17 @@ DEADLINE: list[float | None] = [None]
 # Models that timed out, are missing, or ran out of a daily quota during this growth run: skip
 # them for the rest of the run instead of waiting on them again.
 BENCHED: set[str] = set()
-# A 429 is usually a per-minute limit, and Google says when that model frees up (RetryInfo). Such a
-# model rests until then instead of being benched for the run: the other models are tried
-# meanwhile, and when every model left is resting the soonest is waited for, if the budget allows.
+# A 429 is usually a per-minute limit, and Google says when that model frees up. A short wait is
+# waited out in place (the patient retry). After a longer one the model rests while the others are
+# tried, and when every model left is resting, the soonest is waited for if the growth budget allows.
 # (Benching on every 429 left no model for a rewrite's regrade, and lost every repaired draft.)
-RESTING: dict[str, float] = {}  # model -> time.monotonic() when it may be asked again
-PATIENT_SECONDS = 8.0  # an overloaded model's one retry, and a 429's rest when it names no delay
+RESTING: dict[tuple[str, str], float] = {}  # (host, model) -> time.monotonic() when it may be asked again
+PATIENT_SECONDS = 8.0  # one retry in place: an overloaded model, or a 429 this short (8 s if it names none)
 MAX_REST_SECONDS = 60.0  # a longer delay (or a daily quota) benches the model for the run
-MODEL_ROUNDS = 3  # rounds over the models on one host, with a rest between them
+REST_PAD_SECONDS = 1.0  # RetryInfo is whole seconds ("17s" for 17.37 s): never ask a moment too soon
+MIN_REST_SECONDS = 2.0
+MAX_WAITS = 2  # rests waited out per call, across both hosts, and only inside a growth run's budget
+MODEL_ROUNDS = 4  # rounds over the models per host: after a wait, or when a rest ended mid-round
 REST_MARGIN_SECONDS = 30.0  # a rest is waited out only with this much budget left after it
 GROWTH_BUDGET_SECONDS = 420
 # The content libraries growth adds to: every one but hacks_v2 (see content_library).
@@ -252,9 +255,9 @@ def available_models(settings: Settings) -> list[str]:
 
 
 def _rest_seconds(response) -> float | None:
-    """How long a 429 says to wait before asking that model again: Google's RetryInfo delay, or
-    "retry in 17.3s" in the message, else PATIENT_SECONDS. None when a daily quota ran out or the
-    wait is longer than MAX_REST_SECONDS: that model is done for this run."""
+    """How long a 429 says to wait before asking that model again: the longer of Google's RetryInfo
+    delay and "retry in 17.3s" in the message, padded, or PATIENT_SECONDS if it names neither. None
+    when a daily quota ran out, or the delay is over MAX_REST_SECONDS: that model is done for this run."""
 
     try:
         payload = response.json()
@@ -263,7 +266,7 @@ def _rest_seconds(response) -> float | None:
     error = payload.get("error") if isinstance(payload, dict) else None
     error = error if isinstance(error, dict) else {}
     details = error.get("details") if isinstance(error.get("details"), list) else []
-    wait = None
+    delays = []
     for detail in details:
         if not isinstance(detail, dict):
             continue
@@ -275,11 +278,15 @@ def _rest_seconds(response) -> float | None:
         elif kind.endswith("RetryInfo"):
             match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)s\s*", str(detail.get("retryDelay", "")))
             if match:
-                wait = float(match.group(1))
-    if wait is None:
-        match = re.search(r"retry in (\d+(?:\.\d+)?)\s*s", str(error.get("message", "")), re.IGNORECASE)
-        wait = float(match.group(1)) if match else PATIENT_SECONDS
-    return wait if wait <= MAX_REST_SECONDS else None
+                delays.append(float(match.group(1)))
+    match = re.search(r"retry in (\d+(?:\.\d+)?)\s*s", str(error.get("message", "")), re.IGNORECASE)
+    if match:
+        delays.append(float(match.group(1)))
+    if not delays:
+        return PATIENT_SECONDS
+    if max(delays) > MAX_REST_SECONDS:
+        return None
+    return max(max(delays) + REST_PAD_SECONDS, MIN_REST_SECONDS)
 
 
 def _generation_config(model: str, max_tokens: int) -> dict:
@@ -314,23 +321,27 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
     live = available_models(settings)
     preferred = [settings.llm_model] if settings.llm_model in live or not live else []
     models = preferred + [m for m in live if m not in preferred]
-    last_error = ""
     hosts = [
         f"{GEMINI_HOST}/models/{{model}}:generateContent",
         "https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent",
     ]
+    errors: list[str] = []  # each host's last error, for the message if no model answers
+    waits_left = MAX_WAITS if DEADLINE[0] is not None else 0
     for host in hosts:
         host_name = host.split("/")[2]
-        accepted = False  # this host took the key: it answered, or said a model is busy or rate-limited
+        last_error = ""
+        accepted = False  # this host takes the key: a model answered, or was busy or rate-limited
         failed: set[str] = set()  # models that failed some other way: later rounds are only for rests
-        for round_number in range(MODEL_ROUNDS):
+        for _round in range(MODEL_ROUNDS):
             resting: list[str] = []
             refused = False
             for model in models:
                 if model in BENCHED or model in failed:
                     continue
-                if RESTING.get(model, 0.0) > time.monotonic():
+                free_at = RESTING.get((host_name, model), 0.0)
+                if free_at > time.monotonic():
                     resting.append(model)
+                    last_error = last_error or f"{model}: rate-limited for {free_at - time.monotonic():.0f} s more"
                     continue
                 busy_retried = False
                 while True:  # at most 3 requests: one without a refused thinking level, one patient retry
@@ -350,10 +361,12 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                             and "thinking" in response.text.lower()):
                         _NO_THINKING_LEVEL.add(model)  # this model takes no thinking level: ask again without one
                         continue
-                    if response.status_code in (500, 502, 503, 504) and not busy_retried:
+                    rest = _rest_seconds(response) if response.status_code == 429 else None
+                    if not busy_retried and (response.status_code in (500, 502, 503, 504)
+                                             or (rest is not None and rest <= PATIENT_SECONDS)):
                         busy_retried = True
                         _time_left()
-                        time.sleep(PATIENT_SECONDS)  # overloaded: one patient retry
+                        time.sleep(PATIENT_SECONDS if rest is None else rest)  # overloaded, or briefly rate-limited
                         continue
                     break
                 if response is None:
@@ -365,7 +378,7 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                     if rest is None:
                         BENCHED.add(model)  # a daily quota ran out, or a long wait: done for this run
                     else:
-                        RESTING[model] = time.monotonic() + rest  # a per-minute limit: ask again after it
+                        RESTING[(host_name, model)] = time.monotonic() + rest  # ask again after the rest
                         resting.append(model)
                         LOG.info("Model %s is rate-limited: resting %.0f s", model, rest)
                     continue
@@ -378,6 +391,9 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                     continue
                 if response.status_code >= 400:
                     last_error = f"{host_name} HTTP {response.status_code}: {response.text[:300]}"
+                    if accepted:  # the host takes the key: this model refused this request
+                        failed.add(model)
+                        continue
                     refused = True
                     break  # key not valid for this host: try the next host
                 payload = response.json()
@@ -395,25 +411,28 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                 accepted = True
                 failed.add(model)
                 last_error = f"{model}: empty reply ({candidate.get('finishReason')})"
-            # No answer this round. Wait for the soonest resting model, if the budget leaves room for a
-            # request after the wait; every model whose rest ends by then is free again.
-            if refused or not resting or round_number == MODEL_ROUNDS - 1:
+            if refused or not resting:
                 break
-            soonest = min(RESTING[model] for model in resting)
+            # No answer this round, and some models are resting. A rest that ended mid-round costs
+            # nothing to retry; a rest still running is waited out if a wait is left for this call
+            # and the budget leaves room for a request after it.
+            soonest = min(RESTING[(host_name, model)] for model in resting)
             wait = max(0.0, soonest - time.monotonic())
-            if wait + REST_MARGIN_SECONDS > _seconds_left():
-                break
-            LOG.info("Every model left is rate-limited: waiting %.0f s", wait)
-            time.sleep(wait)
-            for model in resting:
-                if RESTING.get(model, 0.0) <= soonest:
-                    RESTING.pop(model, None)
-        if host_name == "generativelanguage.googleapis.com" and accepted:
-            break  # the key works on the Gemini API: Vertex won't help
+            if wait > 0:
+                if waits_left <= 0 or wait + REST_MARGIN_SECONDS > _seconds_left():
+                    LOG.info("Every model left is rate-limited for %.0f s or more: no wait left in this call's budget", wait)
+                    break
+                waits_left -= 1
+                LOG.info("Every model left is rate-limited: waiting %.0f s", wait)
+                time.sleep(wait)
+            for model in resting:  # every model whose rest ends by now is free again
+                if RESTING.get((host_name, model), 0.0) <= soonest:
+                    RESTING.pop((host_name, model), None)
+        errors.append(last_error)
         if host_name == "generativelanguage.googleapis.com" and last_error.startswith("gemini") and "HTTP 4" not in last_error:
             # The key works on the Gemini API but models were busy; Vertex won't help.
             break
-    raise RuntimeError(f"Google model call failed ({last_error})")
+    raise RuntimeError(f"Google model call failed ({'; '.join(error for error in errors if error)})")
 
 
 def _chat(settings: Settings, messages: list[dict], max_tokens: int = 3000) -> str:
