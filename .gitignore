@@ -23,3 +23,5 @@ assets/voices/*.bin
 # Voice v2: speech aligner model (python -m app.cli fetch-whisper)
 models/whisper/
 models/.whisper-download-*/
+# Company favicons the studio fetches at render time (app/media/logos.py caches them as <domain>.png)
+assets/logos/*.*.png
