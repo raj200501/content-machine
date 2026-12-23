@@ -358,6 +358,24 @@ Add these GitHub Actions secrets before expecting live posting:
 
 Every run also uploads its rendered MP4s as a workflow artifact (kept 3 days) so you can review what was posted.
 
+### The show (SHOW_MODE)
+
+Production plans every slot with the show planner (`app/planning/show_planner.py`). The show segments are Higher or Lower (real posted pay), Intern vs the OA (a Python puzzle) and POV (a voice-free skit). The classic formats (job list, job alert, redline, chat, hack) compete for slots too.
+
+How a slot is filled:
+
+- Each format is an "arm". It is judged on **escapes**: 72 h reach of at least max(300, 3× the trailing 30-day median).
+- Each slot goes to the arm with the highest Thompson draw from Beta(0.25 + escapes, 4.75 + misses). The retention score breaks ties.
+- Caps, a launch floor and a weekly floor shape the mix. An arm scales after 3 escapes in its first 15 posts. It is reworked after 15 posts with none, and retired after 25 with none; a retired arm is tried again every 21 days.
+- Segments that use a content library run at most library size × 7 ÷ repeat window times a week, so the library never runs dry.
+- A slot with nothing good to post stays empty. A day never drops below 2 reels, and never uses generic filler.
+
+The weekly `REPORT.md` has a section with every arm's escapes, posterior, status and caps.
+
+To go back to the classic planner without a code change, set the repository variable `SHOW_MODE` to `off`. Delete the variable, or set it to `on`, to turn the show back on.
+
+The one manual step: Meta's data access for the token runs out about 90 days after the owner last logged in to the app. The next deadline is Feb 5, 2027. The daily health check opens a GitHub issue three weeks ahead, and GitHub emails the owner. To renew, log in to the app with the owner's account; `python -m app.cli exchange-token` prints a fresh token if one is needed.
+
 Do not add `HF_TOKEN` for the strict-free setup. R2 and `PUBLIC_MEDIA_BASE_URL` are not required for the scheduled GitHub workflow because the workflow creates a temporary public media tunnel per run.
 
 Manual one-shot execution:
