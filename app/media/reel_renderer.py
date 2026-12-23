@@ -655,9 +655,9 @@ def render_frame(background: Image.Image, scenes: list[Scene], scene: Scene, t: 
 
 
 def mix_audio(settings: Settings, voice: TimedVoiceover, work_dir: Path, seed: int, sfx: Path | None = None) -> Path:
-    from app.media.audio_post import final_loudnorm, polish_voice  # Voice v2
+    from app.media.audio_post import AFTER_LOUDNORM, MIX_AUDIO_CODEC, final_loudnorm, polish_voice  # Voice v2
 
-    loudnorm = final_loudnorm(settings)  # Voice v2
+    loudnorm = f"{final_loudnorm(settings)},{AFTER_LOUDNORM}"  # Voice v2; 48 kHz out
     mixed = work_dir / "mix.m4a"
     inputs = ["-i", str(polish_voice(settings, voice, work_dir))]
     sfx_index = None
@@ -687,9 +687,20 @@ def mix_audio(settings: Settings, voice: TimedVoiceover, work_dir: Path, seed: i
             + f"{loudnorm}[out]"
         )
     run_command(
-        [settings.ffmpeg_binary, "-y", *inputs, "-filter_complex", graph, "-map", "[out]", "-c:a", "aac", "-b:a", "192k", str(mixed)]
+        [settings.ffmpeg_binary, "-y", *inputs, "-filter_complex", graph, "-map", "[out]", *MIX_AUDIO_CODEC, str(mixed)]
     )
     return mixed
+
+
+# Instagram's Reels spec: closed GOPs, no edit lists, moov first. Without B-frames the video
+# needs no start offset; a keyframe every 2 s (plus scene cuts) keeps GOPs short. The mix's
+# AAC priming plays as 21 ms of near-silence instead of sitting behind an edit list.
+AUDIO_INPUT_FLAGS = ("-ignore_editlist", "1")
+MP4_FLAGS = ("-use_editlist", "0", "-movflags", "+faststart")
+
+
+def spec_video_flags(fps: int) -> list[str]:
+    return ["-bf", "0", "-g", str(2 * int(fps))]
 
 
 def write_word_srt(lines: list[TimedLine], path: Path) -> Path:
@@ -846,6 +857,7 @@ def render_reel(settings: Settings, script_row: dict, output_root: Path) -> Rend
         str(fps),
         "-i",
         "-",
+        *AUDIO_INPUT_FLAGS,
         "-i",
         str(audio),
         "-map",
@@ -862,11 +874,11 @@ def render_reel(settings: Settings, script_row: dict, output_root: Path) -> Rend
         "yuv420p",
         "-profile:v",
         "high",
+        *spec_video_flags(fps),
         "-c:a",
         "copy",
         "-shortest",
-        "-movflags",
-        "+faststart",
+        *MP4_FLAGS,
         str(final_path),
     ]
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

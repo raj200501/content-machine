@@ -84,7 +84,7 @@ def test_jobs_page_lists_roles_with_pay() -> None:
     assert "Stripe" in page and "$47–$58/hr" in page and "https://example.com/1" in page
 
 
-def test_studio_renders_a_short_reel(tmp_path: Path) -> None:
+def test_studio_renders_a_short_reel(tmp_path: Path, reels_spec_problems) -> None:
     from app.media.studio import render_studio
 
     settings = Settings(output_dir=tmp_path, assets_dir=tmp_path / "assets", tts_engine="silent", capture_postings=False,
@@ -93,6 +93,7 @@ def test_studio_renders_a_short_reel(tmp_path: Path) -> None:
     row = {"id": 1, "full_script": "\n".join(script.lines[:3]), "metadata_json": json.dumps({"format": "chat", "scenes": script.scenes[:3]})}
     artifact = render_studio(settings, row, tmp_path / "out")
     assert artifact.video_path.exists() and artifact.duration_seconds > 2
+    assert reels_spec_problems(artifact.video_path) == []
 
 
 def test_trend_topics_and_weights(tmp_path: Path) -> None:

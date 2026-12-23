@@ -32,6 +32,12 @@ DEESSER = "deesser=i=0.4:m=0.5:f=0.5"
 DEESS_FALLBACK = "highshelf=f=6500:g=-2"  # gentle top cut where ffmpeg has no deesser
 LOUDNORM = "loudnorm=I=-14:TP=-2.0:LRA=11"
 LEGACY_LOUDNORM = "loudnorm=I=-14:TP=-1.5:LRA=11"  # VOICE_POLISH=false: the mix exactly as before
+# loudnorm only runs at 192 kHz and the AAC encoder keeps at most 96 kHz, twice the 48 kHz
+# Instagram's Reels spec allows. loudnorm also stamps its last frame wrong (a jump about 2.9 s
+# before the end), so the samples are renumbered before they are resampled.
+AFTER_LOUDNORM = "asetpts=N/SR/TB,aresample=48000"
+# The mix encode: AAC-LC, 48 kHz stereo, 128 kbps (the spec's figures).
+MIX_AUDIO_CODEC = ("-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2")
 
 
 def final_loudnorm(settings: Settings) -> str:

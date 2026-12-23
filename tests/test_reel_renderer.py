@@ -27,7 +27,7 @@ def test_scene_plan_uses_metadata_and_numbers_points() -> None:
     assert scenes[3].data["number"] == 2 and scenes[3].data["total"] == 2
 
 
-def test_render_reel_produces_vertical_video_with_audio(tmp_path: Path) -> None:
+def test_render_reel_produces_vertical_video_with_audio(tmp_path: Path, reels_spec_problems) -> None:
     # Low fps and the silent voice keep this fast; the real pipeline uses Kokoro at 30 fps.
     settings = Settings(output_dir=tmp_path, assets_dir=tmp_path / "assets", tts_engine="silent", render_fps=4, music_bed=True)
     row = {
@@ -48,6 +48,7 @@ def test_render_reel_produces_vertical_video_with_audio(tmp_path: Path) -> None:
     assert (video["width"], video["height"]) == (1080, 1920)
     assert any(s["codec_type"] == "audio" for s in streams)
     assert artifact.metadata["thumb_offset_ms"] > 0
+    assert reels_spec_problems(artifact.video_path) == []  # 48 kHz audio, no B-frames or edit lists, moov first
 
 
 def test_captured_postings_open_on_the_pay(tmp_path: Path, monkeypatch) -> None:

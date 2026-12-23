@@ -2462,7 +2462,7 @@ def render_cover(shots: list[Shot], seed: int, path: Path) -> Path | None:
 
 
 def render_studio(settings: Settings, script_row: dict, output_root: Path) -> RenderArtifact:
-    from app.media.reel_renderer import mix_audio, write_word_srt
+    from app.media.reel_renderer import AUDIO_INPUT_FLAGS, MP4_FLAGS, mix_audio, spec_video_flags, write_word_srt
     from app.media.sfx import render_sfx_track
     from app.media.voice import voice_arm  # Voice v2
 
@@ -2507,9 +2507,9 @@ def render_studio(settings: Settings, script_row: dict, output_root: Path) -> Re
     total = int(math.ceil(voice.duration * fps))
     command = [
         settings.ffmpeg_binary, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps),
-        "-i", "-", "-i", str(audio), "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "veryfast",
-        "-crf", "19", "-pix_fmt", "yuv420p", "-profile:v", "high", "-c:a", "copy", "-shortest",
-        "-movflags", "+faststart", str(final_path),
+        "-i", "-", *AUDIO_INPUT_FLAGS, "-i", str(audio), "-map", "0:v", "-map", "1:a", "-c:v", "libx264",
+        "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-profile:v", "high", *spec_video_flags(fps),
+        "-c:a", "copy", "-shortest", *MP4_FLAGS, str(final_path),
     ]
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     index = 0

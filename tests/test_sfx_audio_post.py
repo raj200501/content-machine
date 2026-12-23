@@ -108,3 +108,21 @@ def test_final_mix_leaves_true_peak_headroom_for_the_aac_encode(tmp_path, monkey
         reel_renderer.mix_audio(Settings(_env_file=None, music_bed=music_bed, voice_polish=False), voice, tmp_path, seed=1)
     assert [graph.count("loudnorm=I=-14:TP=-2.0:LRA=11") for graph in graphs] == [1, 0, 1, 0]
     assert [graph.count("loudnorm=I=-14:TP=-1.5:LRA=11") for graph in graphs] == [0, 1, 0, 1]  # VOICE_POLISH=false: as before
+
+
+def test_the_mix_comes_out_at_48_khz_with_contiguous_timestamps(tmp_path, monkeypatch) -> None:
+    # loudnorm runs at 192 kHz; without a resample the AAC encode kept 96 kHz (Instagram: 48 at most),
+    # and loudnorm's last frame jumped ahead in time unless the samples were renumbered first.
+    from app.media import reel_renderer
+
+    commands = []
+    monkeypatch.setattr(reel_renderer, "run_command", lambda command: commands.append(command))
+    monkeypatch.setattr(audio_post, "polish_voice", lambda settings, voice, work_dir: Path(voice.path))
+    voice = SimpleNamespace(path=_voice_wav(tmp_path / "voice.wav"), duration=1.0, engine="kokoro:af_heart")
+    for music_bed in (True, False):
+        for polish in (True, False):
+            reel_renderer.mix_audio(Settings(_env_file=None, music_bed=music_bed, voice_polish=polish), voice, tmp_path, seed=1)
+    assert len(commands) == 4
+    for command in commands:
+        assert command[command.index("-filter_complex") + 1].endswith(",asetpts=N/SR/TB,aresample=48000[out]")
+        assert (command[command.index("-ar") + 1], command[command.index("-b:a") + 1]) == ("48000", "128k")
