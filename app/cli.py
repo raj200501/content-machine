@@ -16,7 +16,8 @@ from app.logging_utils import configure_logging
 from app.scheduler import build_publication_slots
 from app.setup_status import build_setup_report
 
-app = typer.Typer(help="Automation CLI for daily internship/new-grad reel generation.")
+# Tracebacks never show local variables: CI logs are public, and settings hold the keys.
+app = typer.Typer(help="Automation CLI for daily internship/new-grad reel generation.", pretty_exceptions_show_locals=False)
 console = Console()
 
 

@@ -1773,8 +1773,8 @@ def test_each_host_gives_a_model_its_own_patient_retry_and_count_of_429s(monkeyp
 
 
 def test_without_a_deadline_each_host_gets_one_round(monkeypatch):
-    # llm-check: a quick yes or no on the key. 3.8's rest ends while 3.6 is overloaded, but there
-    # is no second round to ask it in.
+    # A call with no deadline (llm-check has its own now): a quick yes or no on the key. 3.8's rest
+    # ends while 3.6 is overloaded, but there is no second round to ask it in.
     clock = FakeClock()
     fake = _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash")],
                    {"gemini-3.8-flash": [_limited("20s"), _reply("[ok]")], "gemini-3.6-flash": [(503, {}, 25.0), (503, {}, 25.0)]},
@@ -1884,3 +1884,146 @@ def test_an_unnumbered_reply_still_counts_by_position_outside_code_puzzles(libra
                       numbered=False, revised={"playbooks": [near_rewrite, copy.deepcopy(OTHER_PLAYBOOK)]})
     kept, stats = grow(db, "playbooks", model, monkeypatch)
     assert kept == 2 and stats["repaired"] == {"playbooks": 1}
+
+
+@pytest.mark.parametrize("placeholder", [{"item": None}, {"item": "No changes needed."}, {"id": 2, "note": "Kept as is."}])
+@pytest.mark.parametrize("first", [True, False])
+def test_an_unnumbered_reply_to_near_misses_alone_keeps_its_rewrites_past_a_placeholder(placeholder, first, library, db,
+                                                                                        monkeypatch):
+    # Near misses only: a rewrite's place among them doesn't matter (each is checked and regraded on
+    # its own), so a placeholder in one entry's place no longer drops the other entry's rewrite.
+    rewrite = changed("playbooks", {"send_line": OTHER_SEND_LINE})
+    model = PromptLog(drafts={"playbooks": [copy.deepcopy(DRAFTS["playbooks"]), copy.deepcopy(OTHER_PLAYBOOK)]}, grade=7,
+                      regrade=9, numbered=False,
+                      revised={"playbooks": [placeholder, rewrite] if first else [rewrite, placeholder]})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert kept == 1 and growth.generated_items(db, "playbooks")[0][1]["send_line"] == OTHER_SEND_LINE, stats["rejected"]
+
+
+def test_an_unnumbered_reply_to_near_misses_counts_no_more_rewrites_than_entries(library, db, monkeypatch):
+    versions = [changed("playbooks", {"send_line": line}) for line in (
+        OTHER_SEND_LINE, "Send this to the friend prepping for Friday.", "Send this to the friend who just got the call.")]
+    model = PromptLog(grade=7, regrade=9, numbered=False, revised={"playbooks": versions})
+    kept, stats = grow(db, "playbooks", model, monkeypatch)
+    assert kept == 1 and growth.generated_items(db, "playbooks")[0][1]["send_line"] == OTHER_SEND_LINE, stats["rejected"]
+
+
+# ---------------------------------------------------------------- model calls: what the final review found
+
+
+def test_an_overload_before_a_429_in_the_same_visit_does_not_end_its_429s_in_a_row(monkeypatch):
+    # Each visit to 3.8: a 503, the patient retry, then a short 429. The visit ends in a 429, so its
+    # 429s in a row add up and it is benched after the third, instead of costing 8 s every call.
+    clock = FakeClock()
+    slow = lambda text: (*_reply(text), 10.0)  # 3.8's rest is over by the next call
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash")],
+                   {"gemini-3.8-flash": [(503, {}), _limited("5s")] * 4,
+                    "gemini-3.6-flash": [slow(f"[{n}]") for n in range(4)]}, clock=clock, deadline=1000)
+    assert [growth._chat(LIMITED, HI) for _call in range(4)] == ["[0]", "[1]", "[2]", "[3]"]
+    assert "gemini-3.8-flash" in growth.BENCHED and clock.sleeps == [growth.PATIENT_SECONDS] * 3
+    assert [model for model, _body in fake.bodies].count("gemini-3.8-flash") == 6
+
+
+@pytest.mark.parametrize("first", [(503, {}), BUSY])
+def test_a_refusal_after_an_overload_or_429_is_the_models_not_the_hosts(first, monkeypatch):
+    # The host took the key (a 503 or a 429 says so), so a 400 after the patient retry is this model
+    # refusing this request: the next model is asked, instead of the host being given up on.
+    clock = FakeClock()
+    refusal = (400, {"error": {"code": 400, "message": "Request contains an invalid argument.", "status": "INVALID_ARGUMENT"}})
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash")],
+                   {"gemini-3.8-flash": [first, refusal], "gemini-3.6-flash": [_reply("[ok]")]}, clock=clock, deadline=420)
+    assert growth._chat(LIMITED, HI) == "[ok]"
+    assert fake.vertex_bodies == []
+
+
+SECRET_BODY = {"error": {
+    "code": 403, "status": "PERMISSION_DENIED",
+    "message": "Generative Language API has not been used in project 123456789012 before or it is disabled. Key AIza-test.",
+    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED", "domain": "googleapis.com",
+                 "metadata": {"consumer": "projects/123456789012", "service": "generativelanguage.googleapis.com"}},
+                {"@type": "type.googleapis.com/google.rpc.Help", "links": [{"url": "https://console.example/123456789012"}]}]}}
+
+
+def test_a_refusal_names_its_reason_but_never_carries_the_body(monkeypatch):
+    # llm-check prints this message in a public log: Google's message names the project, and other
+    # services quote part of the key.
+    _google(monkeypatch, [_model("gemini-3.8-flash")], {"gemini-3.8-flash": [(403, SECRET_BODY)]})
+    with pytest.raises(RuntimeError) as caught:
+        growth._chat(LIMITED, HI)
+    message = str(caught.value)
+    assert message == ("Google model call failed (generativelanguage.googleapis.com HTTP 403 PERMISSION_DENIED "
+                       "SERVICE_DISABLED; aiplatform.googleapis.com HTTP 401)")
+    for secret in ("123456789012", "AIza", "consumer", "not been used", "console"):
+        assert secret not in message
+
+
+@pytest.mark.parametrize("status, payload, expected", [
+    (401, {"error": {"message": "Incorrect API key provided: sk-abc***xyz.", "type": "invalid_request_error",
+                     "code": "invalid_api_key"}}, "HTTP 401 invalid_api_key invalid_request_error"),
+    (502, "<html><body>Bad gateway for key sk-abc</body></html>", "HTTP 502"),
+    (400, {"error": {"code": 400, "message": "key sk-abc", "status": "sk-abc"}}, "HTTP 400"),
+    (403, {"error": {"code": 403, "status": "AIzaSyD-key", "type": "Key AIzaSyD", "details": [{"@type": "x.ErrorInfo",
+                                                                                     "reason": "AIzaSyD"}]}}, "HTTP 403"),
+    (429, ["sk-abc"], "HTTP 429"),
+])
+def test_an_openai_style_refusal_never_carries_the_body(status, payload, expected, monkeypatch):
+    settings = Settings(llm_api_key="sk-abc", llm_base_url="https://llm.example/v1", llm_model="m")
+    monkeypatch.setattr(growth.requests, "post", lambda *args, **kwargs: Unparsable(status, payload))
+    with pytest.raises(RuntimeError) as caught:
+        growth._chat(settings, HI)
+    assert str(caught.value) == expected
+
+
+@pytest.mark.parametrize("body", [
+    "<html>Service Unavailable</html>",
+    ["not", "an", "object"],
+    {"candidates": "oops"},
+    {"candidates": [None]},
+    {"candidates": [{"content": "text"}]},
+    {"candidates": [{"content": {"parts": "text"}}]},
+    {"candidates": [{"content": {"parts": [None, "text", {"text": 5}]}}]},
+])
+def test_a_reply_that_isnt_googles_shape_reads_as_empty_and_the_next_model_is_asked(body, monkeypatch):
+    fake = _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash")],
+                   {"gemini-3.8-flash": [(200, body)], "gemini-3.6-flash": [_reply("[ok]")]})
+    monkeypatch.setattr(growth.requests, "post", lambda url, **kwargs: Unparsable(*_as_pair(fake.post(url, **kwargs))))
+    assert growth._chat(LIMITED, HI) == "[ok]"
+
+
+def _as_pair(response):
+    return response.status_code, response._payload
+
+
+def test_token_counts_that_arent_an_object_dont_lose_the_answer(monkeypatch):
+    status, body = _reply("[ok]")
+    _google(monkeypatch, [_model("gemini-3.8-flash")], {"gemini-3.8-flash": [(status, {**body, "usageMetadata": "n/a"})]})
+    assert growth._chat(LIMITED, HI) == "[ok]"
+
+
+def test_llm_check_waits_out_a_brief_rate_limit(monkeypatch):
+    # The only model with quota left is limited for 20 s: llm-check waits it out within its budget
+    # (one round, as before, called that a failed key), and leaves no deadline or rest behind.
+    clock = FakeClock()
+    _google(monkeypatch, [_model("gemini-3.8-flash"), _model("gemini-3.6-flash")],
+            {"gemini-3.8-flash": [_limited("20s"), _reply("ok")], "gemini-3.6-flash": [_limited(daily=True)]}, clock=clock)
+    assert growth.llm_check(LIMITED) == "ok (model: gemini-3.8-flash via generativelanguage.googleapis.com)"
+    assert clock.sleeps == [20.5]  # its 21 s rest, from the 429 half a second before
+    assert growth.DEADLINE == [None] and not growth.BENCHED and not growth.RESTING and not growth.STRIKES
+
+
+def test_llm_check_ends_within_its_budget(monkeypatch):
+    clock = FakeClock()
+    start = clock.now
+    _google(monkeypatch, [_model(name) for name in ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash")],
+            {"gemini-3.8-flash": ["timeout"], "gemini-3.7-flash": ["timeout"], "gemini-3.6-flash": [_reply("ok")]}, clock=clock)
+    with pytest.raises(RuntimeError, match="time budget used up"):
+        growth.llm_check(LIMITED)
+    assert clock.now - start <= growth.LLM_CHECK_SECONDS
+    assert growth.DEADLINE == [None] and not growth.BENCHED
+
+
+def test_cli_tracebacks_never_show_local_variables():
+    # llm-check's traceback lands in a public log, and frames there hold the settings and the key.
+    from app.cli import app
+
+    assert app.pretty_exceptions_show_locals is False

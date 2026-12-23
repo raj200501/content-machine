@@ -67,6 +67,14 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Runs the command. Bash waits for it whatever signal comes, so from here on the command's own
+# status ends the run (128+N when the signal reached and ended it too): a signal sent to this
+# wrapper alone no longer turns a run that posted into a failed 130/143.
+run_command() {
+  trap ':' INT TERM  # caught, not ignored: the command still gets the default handling
+  "$@"
+}
+
 python3 -m http.server "$PORT" --bind "$HOST" --directory "$ROOT" >"$server_log" 2>&1 &
 server_pid=$!
 
@@ -119,7 +127,7 @@ if [ -z "$public_url" ]; then
     # being fetched from a public URL. (Carousels wait for the next run.)
     echo "No public media URL this run; uploading reels directly to Instagram instead." >&2
     export INSTAGRAM_UPLOAD_MODE=resumable
-    "$@"
+    run_command "$@"
     exit $?
   fi
   exit 1
@@ -156,7 +164,7 @@ if [ -z "$ready" ]; then
   if [ "${MEDIA_TUNNEL_FALLBACK:-}" = "resumable" ]; then
     echo "Uploading reels directly to Instagram instead (carousels wait for the next run)." >&2
     export INSTAGRAM_UPLOAD_MODE=resumable
-    "$@"
+    run_command "$@"
     exit $?
   fi
   echo "Warning: $public_url did not answer yet; continuing anyway." >&2
@@ -164,4 +172,4 @@ fi
 
 export PUBLIC_MEDIA_BASE_URL="$public_url"
 echo "Using temporary public media URL: $PUBLIC_MEDIA_BASE_URL"
-"$@"
+run_command "$@"

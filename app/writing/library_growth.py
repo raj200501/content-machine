@@ -172,16 +172,17 @@ BENCHED: set[str] = set()
 # over a minute, a 429 that names no delay and outlasts its patient retry, or MAX_STRIKES 429s in
 # a row: a delay that keeps turning out wrong says nothing about when it frees.
 RESTING: dict[tuple[str, str], float] = {}  # (host, model) -> time.monotonic() when it may be asked again
-STRIKES: dict[tuple[str, str], int] = {}  # (host, model) -> 429s in a row this run (any other reply ends them)
+STRIKES: dict[tuple[str, str], int] = {}  # (host, model) -> 429s in a row this run (a visit ending otherwise ends them)
 MAX_STRIKES = 3
 PATIENT_SECONDS = 8.0  # the patient retry's wait: an overloaded model, or a 429 that names no delay
 MAX_REST_SECONDS = 60.0  # a longer delay (or a daily quota) benches the model for the run
 REST_PAD_SECONDS = 1.0  # RetryInfo is whole seconds ("17s" for 17.37 s): never ask a moment too soon
 MIN_REST_SECONDS = 2.0
-MAX_WAITS = 2  # rests waited out per call, across both hosts, and only inside a growth run's budget
+MAX_WAITS = 2  # rests waited out per call, across both hosts, and only inside a run's budget (growth, llm-check)
 MODEL_ROUNDS = 4  # rounds over the models per host that a wait can lead to; a rest that ends in the last one gets one more
 REST_MARGIN_SECONDS = 30.0  # a rest is waited out only with this much budget left after it
 MIN_REQUEST_SECONDS = 25.0  # no request starts with less budget left than this
+LLM_CHECK_SECONDS = 180.0  # llm-check's budget: room for a hung model's timeout and a rest after it
 GROWTH_BUDGET_SECONDS = 420
 # The content libraries growth adds to: every one but hacks_v2 (see content_library).
 CONTENT_KINDS = content_library.GENERATED_KINDS
@@ -331,6 +332,54 @@ def _quota_note(response) -> str:
     return ", ".join(notes[:4]) or "no details"
 
 
+def _error_note(response) -> str:
+    """A refusal's machine-readable reason, for the error message: Google's status and ErrorInfo
+    reasons (or an OpenAI-style code and type), plain characters only. Never the message, which
+    can name the project or quote the key: errors reach public logs."""
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return ""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return ""
+    values = [error.get("status"), error.get("code"), error.get("type")]
+    details = error.get("details") if isinstance(error.get("details"), list) else []
+    values += [detail.get("reason") for detail in details
+               if isinstance(detail, dict) and str(detail.get("@type", "")).endswith("ErrorInfo")]
+    notes: list[str] = []
+    for value in values:
+        # Only a value shaped like a code word (PERMISSION_DENIED, invalid_api_key) is kept, as it
+        # is: anything else could be free text. (A numeric code repeats the HTTP status.)
+        if isinstance(value, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{1,39}|[a-z][a-z0-9_]{1,39}", value):
+            if value not in notes:
+                notes.append(value)
+    return " ".join(notes[:3])
+
+
+def _reply_text(response) -> tuple[str, str, dict]:
+    """A 200 reply's answer (thoughts left out), its finish reason and its token use. A body that
+    isn't the shape Google sends reads as an empty reply, so the next model is asked, instead of
+    raising out of the call."""
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return "", "unreadable", {}
+    if not isinstance(payload, dict):
+        return "", "unreadable", {}
+    candidates = payload.get("candidates")
+    candidate = candidates[0] if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict) else {}
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    text = "".join(part["text"] for part in (parts if isinstance(parts, list) else [])
+                   if isinstance(part, dict) and isinstance(part.get("text"), str) and not part.get("thought"))
+    finish = re.sub(r"[^A-Za-z0-9_]", "", str(candidate.get("finishReason")))[:40]
+    usage = payload.get("usageMetadata")
+    return text, finish, usage if isinstance(usage, dict) else {}
+
+
 def _generation_config(model: str, max_tokens: int) -> dict:
     """Room for thinking and the whole reply, within the model's own output limit; low thinking
     where the model takes a thinking level (Gemini 3 and later; earlier models reject one)."""
@@ -402,8 +451,8 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                         response = None
                         break
                     LOG.info("Model call %s on %s -> HTTP %s", model, host_name, response.status_code)
-                    if response.status_code != 429:
-                        STRIKES.pop((host_name, model), None)  # an overload, a refusal or an answer: not 429s in a row
+                    if response.status_code == 429 or response.status_code >= 500:
+                        accepted = True  # the host took the key: a refusal after this is the model's alone
                     if (response.status_code == 400 and "thinkingConfig" in body["generationConfig"]
                             and "thinking" in response.text.lower()):
                         _NO_THINKING_LEVEL.add(model)  # this model takes no thinking level: ask again without one
@@ -429,6 +478,10 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                     break
                 if response is None:
                     continue
+                if response.status_code != 429:
+                    # The visit ended in an overload, a refusal or an answer: its 429s in a row are
+                    # over. (An overload before a 429 in the same visit doesn't end them.)
+                    STRIKES.pop((host_name, model), None)
                 if response.status_code == 429:
                     accepted = True
                     last_error = f"{model}: HTTP 429"
@@ -453,29 +506,26 @@ def _vertex_express(settings: Settings, messages: list[dict], max_tokens: int) -
                         BENCHED.add(model)  # missing
                     continue
                 if response.status_code >= 400:
-                    last_error = f"{host_name} HTTP {response.status_code}: {response.text[:300]}"
+                    note = _error_note(response)  # never the body: it can name the project or quote the key
+                    last_error = f"{host_name} HTTP {response.status_code}" + (f" {note}" if note else "")
                     if accepted:  # the host takes the key: this model refused this request
                         failed.add(model)
                         continue
                     refused = True
                     break  # key not valid for this host: try the next host
-                payload = response.json()
-                candidate = (payload.get("candidates") or [{}])[0]
-                parts = (candidate.get("content") or {}).get("parts") or []
-                text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
-                usage = payload.get("usageMetadata") or {}
+                text, finish, usage = _reply_text(response)
                 # Thinking counts against maxOutputTokens: a reply cut off at the limit loses its last items.
                 LOG.info("Model reply %s: finish=%s, tokens: prompt %s, thinking %s, answer %s, reply %d chars", model,
-                         candidate.get("finishReason"), usage.get("promptTokenCount"), usage.get("thoughtsTokenCount"),
+                         finish, usage.get("promptTokenCount"), usage.get("thoughtsTokenCount"),
                          usage.get("candidatesTokenCount"), len(text))
                 if text.strip():
                     LAST_MODEL[0] = f"{model} via {host_name}"
                     return text
                 accepted = True
                 failed.add(model)
-                last_error = f"{model}: empty reply ({candidate.get('finishReason')})"
+                last_error = f"{model}: empty reply ({finish})"
             if refused or not resting or DEADLINE[0] is None:
-                break  # without a deadline (llm-check), one round per host: a quick yes or no on the key
+                break  # without a deadline, one round per host: a quick yes or no on the key
             # No answer this round, and some models are resting. A rest that ended mid-round costs
             # nothing to retry, even after the last round; a rest still running is waited out only
             # with a round left after it, a wait left for this call, and budget for a request after it.
@@ -513,14 +563,26 @@ def _chat(settings: Settings, messages: list[dict], max_tokens: int = 3000) -> s
         timeout=_time_left(),
     )
     if response.status_code >= 400:
-        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:200]}")
+        note = _error_note(response)  # never the body: it can quote part of the key
+        raise RuntimeError(f"HTTP {response.status_code}" + (f" {note}" if note else ""))
     return response.json()["choices"][0]["message"]["content"]
 
 
 def llm_check(settings: Settings) -> str:
-    """One tiny request, to confirm the key works (prints no secrets)."""
+    """One tiny request, to confirm the key works (prints no secrets). Within LLM_CHECK_SECONDS it
+    gets growth's patient retries, rests and waits, so a brief rate limit doesn't read as a dead key."""
 
-    reply = _chat(settings, [{"role": "user", "content": "Reply with exactly: ok"}], max_tokens=64)
+    DEADLINE[0] = time.monotonic() + LLM_CHECK_SECONDS
+    BENCHED.clear()
+    RESTING.clear()
+    STRIKES.clear()
+    try:
+        reply = _chat(settings, [{"role": "user", "content": "Reply with exactly: ok"}], max_tokens=64)
+    finally:
+        DEADLINE[0] = None
+        BENCHED.clear()
+        RESTING.clear()
+        STRIKES.clear()
     return f"{reply.strip()[:40]} (model: {LAST_MODEL[0] or settings.llm_model})"
 
 
@@ -1544,6 +1606,12 @@ def _unwrap(entry: dict) -> object:
     return item if isinstance(item, dict) else entry
 
 
+def _has_item_fields(kind: str, entry: dict) -> bool:
+    """Whether an object carries one of the library's own fields ("id" doesn't count)."""
+
+    return bool((set(content_lint.FIELDS[kind]) - {"id"}) & set(entry))
+
+
 def _could_be_rewrite(kind: str, entry: dict) -> bool:
     """A reply object that may be a rewrite: it has an entry number, an item, or one of the
     library's own fields ("id" and the optional fields any item may carry don't count)."""
@@ -1551,7 +1619,7 @@ def _could_be_rewrite(kind: str, entry: dict) -> bool:
     item = entry.get("item")
     if "n" in entry or isinstance(item, dict) or (isinstance(item, str) and item.lstrip().startswith("{")):
         return True
-    return bool((set(content_lint.FIELDS[kind]) - {"id"}) & set(entry))
+    return _has_item_fields(kind, entry)
 
 
 def _revise_content(settings: Settings, kind: str, entries: list[tuple[dict, str]], stats: dict,
@@ -1561,11 +1629,12 @@ def _revise_content(settings: Settings, kind: str, entries: list[tuple[dict, str
     names. A reply whose numbering can't be trusted (a number missing, repeated, or naming no entry
     sent, as when a reply counts from 0) is dropped whole: one misnumbered rewrite means any may
     be, and a repair taken for a near miss's rewrite skips the stricter repair checks. A reply with
-    no numbers at all counts by position only if it has exactly one rewrite per entry, and not for
-    code puzzles sent as near misses and repairs together (the last `repairs` entries): a recoded
-    repair in a near miss's place would keep an explanation written for other code. (Repairs alone
-    are safe by position: each must keep its own entry's code and marked answer.) Objects in the
-    reply that can't be rewrites (like a closing note) are ignored."""
+    no numbers at all takes every item in it when only near misses went out (their order doesn't
+    matter); with repairs (the last `repairs` entries) it counts by position only if it has exactly
+    one rewrite per entry, and not for code puzzles sent as near misses and repairs together: a
+    recoded repair in a near miss's place would keep an explanation written for other code.
+    (Repairs alone are safe by position: each must keep its own entry's code and marked answer.)
+    Objects in the reply that can't be rewrites (like a closing note) are ignored."""
 
     prompt = "\n".join(
         [
@@ -1591,6 +1660,12 @@ def _revise_content(settings: Settings, kind: str, entries: list[tuple[dict, str
     numbers = [_entry_number(entry) for entry in reply]
     mixed = kind == "code_puzzles" and 0 < repairs < len(entries)
     if not any("n" in entry for entry in reply):
+        if not repairs:
+            # Near misses only: a rewrite's place among them doesn't matter (each is checked and
+            # regraded on its own), so every item in the reply counts, and a placeholder in an
+            # entry's place (an empty item, "no changes needed") is no reason to drop the rest.
+            items = [item for item in map(_unwrap, reply) if isinstance(item, dict) and _has_item_fields(kind, item)]
+            return dict(enumerate(items[:len(entries)]))
         if len(reply) == len(entries) and not mixed:
             return {index: _unwrap(entry) for index, entry in enumerate(reply)}  # in the order sent
         problem = f"{len(reply)} rewrites without numbers for {len(entries)} entries"

@@ -1,7 +1,9 @@
-"""Direct-upload runs (no tunnel) leave carousels for the next run and still post a reel."""
+"""Direct-upload runs (no tunnel) leave carousels for the next run and still post a reel; a reel
+Meta refused waits behind the due reels it would otherwise hold back."""
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -105,3 +107,103 @@ def test_url_runs_still_take_jobs_in_order(monkeypatch, tmp_path: Path) -> None:
 
     stats = publish_queue.publish_due_jobs(db, settings, now=datetime(2026, 12, 13, 14, 0, tzinfo=tz), limit=1)
     assert seen == ["carousel"] and stats["published"] == 1 and "deferred" not in stats
+
+
+def _set_failures(db: Database, slot: int, failures: int) -> None:
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE publish_jobs SET metadata_json = ?, attempts = ? WHERE caption = ?",
+            (json.dumps({"publish_failures": failures}), failures, f"cap {slot}"),
+        )
+
+
+def _jobs(db: Database) -> dict[str, tuple[str, int, int]]:
+    """caption -> (status, attempts, failed publishes)."""
+
+    with db.connect() as conn:
+        rows = conn.execute("SELECT caption, status, attempts, metadata_json FROM publish_jobs").fetchall()
+    return {caption: (status, attempts, int((json.loads(meta or "{}") or {}).get("publish_failures", 0)))
+            for caption, status, attempts, meta in rows}
+
+
+def _posting(monkeypatch, refused: set[str]) -> list[str]:
+    """publish_reel stand-in: Meta refuses the reels with these captions, takes the rest."""
+
+    tried: list[str] = []
+
+    def publish_reel(self, render_path, caption, slug, **kwargs):
+        tried.append(caption)
+        if caption in refused:
+            raise RuntimeError("Meta refused the container (2207026)")
+        return {"instagram_media_id": f"m-{caption}", "mode": "live"}
+
+    monkeypatch.setattr(InstagramMetaPublisher, "publish_reel", publish_reel)
+    return tried
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_a_reel_meta_refused_before_waits_behind_a_due_reel(monkeypatch, tmp_path: Path, direct: bool) -> None:
+    settings, db = _setup(tmp_path, public_media_base_url="" if direct else "https://media.example.com")
+    tz = settings.tzinfo
+    _job(db, tmp_path, 1, datetime(2026, 12, 13, 12, 0, tzinfo=tz).isoformat(), "reel")
+    _job(db, tmp_path, 2, datetime(2026, 12, 13, 13, 40, tzinfo=tz).isoformat(), "reel")
+    _set_failures(db, 1, 1)
+    tried = _posting(monkeypatch, refused=set())
+
+    stats = publish_queue.publish_due_jobs(db, settings, now=datetime(2026, 12, 13, 14, 0, tzinfo=tz), limit=1)
+
+    assert tried == ["cap 2"] and stats["published"] == 1
+    assert _jobs(db) == {"cap 1": ("ready", 1, 1), "cap 2": ("published", 1, 0)}  # untouched, still due
+
+
+def test_due_reels_go_by_fewest_failed_publishes_then_by_slot(monkeypatch, tmp_path: Path) -> None:
+    settings, db = _setup(tmp_path, public_media_base_url="https://media.example.com")
+    tz = settings.tzinfo
+    for slot, hour in ((1, 9), (2, 10), (3, 11), (4, 12)):
+        _job(db, tmp_path, slot, datetime(2026, 12, 13, hour, 0, tzinfo=tz).isoformat(), "reel")
+    _set_failures(db, 1, 2)
+    _set_failures(db, 2, 1)
+    _set_failures(db, 4, 1)
+    tried = _posting(monkeypatch, refused=set())
+
+    publish_queue.publish_due_jobs(db, settings, now=datetime(2026, 12, 13, 14, 0, tzinfo=tz), limit=4)
+
+    assert tried == ["cap 3", "cap 2", "cap 4", "cap 1"]
+
+
+def test_a_reel_meta_always_refuses_no_longer_holds_back_the_days_reels(monkeypatch, tmp_path: Path) -> None:
+    # One live run posts at most one reel. Before, the refused reel kept its early slot and took
+    # every run until it was failed for good (5 runs), and the reels behind it waited that long.
+    settings, db = _setup(tmp_path, public_media_base_url="https://media.example.com")
+    tz = settings.tzinfo
+    for slot, hour in ((1, 12), (2, 13), (3, 14)):
+        _job(db, tmp_path, slot, datetime(2026, 12, 13, hour, 0, tzinfo=tz).isoformat(), "reel")
+    tried = _posting(monkeypatch, refused={"cap 1"})
+
+    runs = {}
+    for hour in range(12, 20):
+        before = len(tried)
+        publish_queue.publish_due_jobs(db, settings, now=datetime(2026, 12, 13, hour, 5, tzinfo=tz), limit=1)
+        runs[hour] = tried[before:]
+
+    assert runs == {12: ["cap 1"], 13: ["cap 2"], 14: ["cap 3"], 15: ["cap 1"], 16: ["cap 1"], 17: ["cap 1"],
+                    18: ["cap 1"], 19: []}
+    jobs = _jobs(db)
+    assert jobs["cap 1"] == ("failed", 5, publish_queue.MAX_PUBLISH_FAILURES)
+    assert jobs["cap 2"][0] == jobs["cap 3"][0] == "published"
+
+
+def test_reels_that_keep_failing_take_turns(monkeypatch, tmp_path: Path) -> None:
+    # Meta down for a while: each run tries the reel with the fewest failed publishes, so no one
+    # reel uses up its tries while the others wait.
+    settings, db = _setup(tmp_path, public_media_base_url="https://media.example.com")
+    tz = settings.tzinfo
+    _job(db, tmp_path, 1, datetime(2026, 12, 13, 12, 0, tzinfo=tz).isoformat(), "reel")
+    _job(db, tmp_path, 2, datetime(2026, 12, 13, 12, 30, tzinfo=tz).isoformat(), "reel")
+    tried = _posting(monkeypatch, refused={"cap 1", "cap 2"})
+
+    for hour in range(13, 17):
+        publish_queue.publish_due_jobs(db, settings, now=datetime(2026, 12, 13, hour, 5, tzinfo=tz), limit=1)
+
+    assert tried == ["cap 1", "cap 2", "cap 1", "cap 2"]
+    assert {caption: failures for caption, (_status, _attempts, failures) in _jobs(db).items()} == {"cap 1": 2, "cap 2": 2}

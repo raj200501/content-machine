@@ -39,6 +39,9 @@ AI_LABEL_MAX_REFUSALS = 3
 # was never saved) is not posted again.
 DUPLICATE_WINDOW = timedelta(hours=48)
 RECENT_POSTS_CHECKED = 10
+# How far past a run's limit the queue is read, so that carousels a direct-upload run leaves
+# and reels with failed publishes (which go behind the rest) don't hide a reel it can post.
+QUEUE_LOOKAHEAD = 20
 
 
 def ai_label_required(render_meta: dict) -> bool:
@@ -381,23 +384,26 @@ def publish_due_jobs(
     publisher = InstagramMetaPublisher(settings, deadline=deadline)
     run_now = now or datetime.now(settings.tzinfo)
     # Without a public media URL (direct upload) carousels cannot go out: Meta fetches
-    # images from a URL. Leave them untouched for the next run and look a little
-    # further down the queue for a reel instead.
+    # images from a URL. Leave them untouched for the next run and look further down
+    # the queue for a reel instead.
     direct = settings.direct_upload and not settings.dry_run
-    due_jobs = db.due_publish_jobs(run_now.isoformat(), limit=limit + 5 if direct else limit, ignore_schedule=ignore_schedule)
+    due_jobs = db.due_publish_jobs(run_now.isoformat(), limit=limit + QUEUE_LOOKAHEAD, ignore_schedule=ignore_schedule)
+    # Fewest failed publishes first, in slot order within each count: a reel Meta keeps refusing
+    # waits behind the due reels it would otherwise hold back (a live run posts one reel), and is
+    # tried again when none is due, until it is failed for good or goes stale.
+    due_jobs.sort(key=lambda job: _failures(_job_meta(job)))
     recent_posts = db.recent_published_posts(30)
     stats = {"published": 0, "blocked_duplicates": 0, "failed": 0, "missing_media": 0}
     handled = 0
     live_twins = None if settings.dry_run else LiveTwins(publisher)
 
     for job in due_jobs:
-        if direct:
-            if handled >= limit:
-                break
-            if _render_meta(job).get("format") == "carousel":
-                stats["deferred"] = stats.get("deferred", 0) + 1
-                continue
-            handled += 1
+        if handled >= limit:
+            break
+        if direct and _render_meta(job).get("format") == "carousel":
+            stats["deferred"] = stats.get("deferred", 0) + 1
+            continue
+        handled += 1
         current_attempts = int(job.get("attempts", 0)) + 1
         if too_similar(job["full_script"], recent_posts):
             db.update_publish_job(

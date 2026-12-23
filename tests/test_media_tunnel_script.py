@@ -51,8 +51,9 @@ def _run(tmp_path: Path, failures: int, curl_exit: int = 0, **env_overrides: str
         MEDIA_TUNNEL_READY_TRIES="1",
         MEDIA_TUNNEL_REGISTER_WAIT="0",
     )
+    probe = env_overrides.pop("PROBE", "") or (
+        "import os; print('URL=' + os.environ.get('PUBLIC_MEDIA_BASE_URL', ''), 'MODE=' + os.environ.get('INSTAGRAM_UPLOAD_MODE', ''))")
     env.update(env_overrides)
-    probe = "import os; print('URL=' + os.environ.get('PUBLIC_MEDIA_BASE_URL', ''), 'MODE=' + os.environ.get('INSTAGRAM_UPLOAD_MODE', ''))"
     return subprocess.run(
         ["bash", str(SCRIPT), "python3", "-c", probe],
         env=env,
@@ -127,3 +128,27 @@ def test_an_interrupt_during_the_readiness_check_stops_the_run(tmp_path: Path) -
             os.killpg(process.pid, signal.SIGKILL)
     assert process.returncode == 130, err
     assert "PUBLISHED" not in out and "directly to Instagram" not in err
+
+
+@pytest.mark.parametrize("fallback", ["", "resumable"])
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_to_the_wrapper_alone_keeps_the_commands_own_status(tmp_path: Path, fallback: str, sig) -> None:
+    # The command finishes (bash waits for it either way), so its status ends the run: before, the
+    # INT/TERM traps then exited 130/143, failing a run that had posted.
+    command = f"import os, signal, time; os.kill(os.getppid(), {int(sig)}); time.sleep(0.5); print('POSTED')"
+    result = _run(tmp_path, failures=5 if fallback else 0, MEDIA_TUNNEL_FALLBACK=fallback, PROBE=command)
+    assert result.returncode == 0, result.stderr
+    assert "POSTED" in result.stdout
+
+
+@pytest.mark.parametrize("sig, status", [(signal.SIGINT, 130), (signal.SIGTERM, 143)])
+def test_a_signal_that_ends_the_command_ends_the_run_with_its_status(tmp_path: Path, sig, status: int) -> None:
+    command = f"import os, signal, time; os.kill(os.getpid(), {int(sig)}); time.sleep(5); print('POSTED')"
+    result = _run(tmp_path, failures=0, PROBE=command)
+    assert result.returncode == status, result.stderr
+    assert "POSTED" not in result.stdout
+
+
+def test_a_failing_command_still_fails_the_run(tmp_path: Path) -> None:
+    result = _run(tmp_path, failures=0, PROBE="raise SystemExit(3)")
+    assert result.returncode == 3, result.stderr
