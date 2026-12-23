@@ -2027,3 +2027,27 @@ def test_cli_tracebacks_never_show_local_variables():
     from app.cli import app
 
     assert app.pretty_exceptions_show_locals is False
+
+
+@pytest.mark.parametrize("listing", [[], {"models": None}, {"models": [None, "x"]}, {"models": "x"}, {"models": 5}, "<html>"])
+def test_a_model_list_that_isnt_googles_shape_falls_back_to_the_known_models(listing, monkeypatch):
+    fake = _google(monkeypatch, [], {model: [_reply("[ok]")] for model in growth.FALLBACK_MODELS})
+    monkeypatch.setattr(growth.requests, "get", lambda *args, **kwargs: Unparsable(200, listing))
+    assert growth._chat(LIMITED, HI) == "[ok]"
+    assert [model for model, _body in fake.bodies] == [growth.FALLBACK_MODELS[0]]
+
+
+def test_a_model_list_keeps_the_good_entries_among_bad_ones(monkeypatch):
+    _google(monkeypatch, [], {"gemini-3.6-flash": [_reply("[ok]")]})
+    listing = {"models": [None, "gemini-3.8-flash", _model("gemini-3.6-flash"), {"name": 5}]}
+    monkeypatch.setattr(growth.requests, "get", lambda *args, **kwargs: Unparsable(200, listing))
+    assert growth.available_models(LIMITED) == ["gemini-3.6-flash"]
+
+
+@pytest.mark.parametrize("payload", ["<html>oops</html>", {}, {"choices": []}, {"choices": [{"message": None}]},
+                                     {"choices": [{"message": {"content": None}}]}, ["x"]])
+def test_an_openai_style_reply_that_isnt_its_shape_fails_as_a_runtime_error(payload, monkeypatch):
+    settings = Settings(llm_api_key="sk-abc", llm_base_url="https://llm.example/v1", llm_model="m")
+    monkeypatch.setattr(growth.requests, "post", lambda *args, **kwargs: Unparsable(200, payload))
+    with pytest.raises(RuntimeError, match="unreadable reply"):
+        growth._chat(settings, HI)

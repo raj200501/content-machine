@@ -396,10 +396,33 @@ def publish_due_jobs(
     stats = {"published": 0, "blocked_duplicates": 0, "failed": 0, "missing_media": 0}
     handled = 0
     live_twins = None if settings.dry_run else LiveTwins(publisher)
+    # A reel whose publish failed may be live all the same (Meta published it and its reply was
+    # lost). Before a reel with fewer failures takes the run, each such due reel is checked against
+    # the account's newest posts (the loop's own check, read once per run): one that is live is
+    # recorded with the time it went live and takes the run's turn, as it did at the head of the
+    # queue, so no live post goes unrecorded and the next run's spacing counts from it.
+    reconciled: set[int] = set()
+    if live_twins is not None:
+        for job in due_jobs:
+            if handled >= limit:
+                break
+            if not _failures(_job_meta(job)):
+                continue
+            try:
+                twin = live_twins.find(_captions_to_match(db, job), run_now)
+            except Exception as exc:  # a failed check never stops a post
+                LOG.info("Duplicate check skipped for job %s (%s)", job["id"], type(exc).__name__)
+                twin = None
+            if twin is not None:
+                _skip_live_twin(db, job, twin, int(job.get("attempts", 0) or 0) + 1, stats)
+                reconciled.add(job["id"])
+                handled += 1
 
     for job in due_jobs:
         if handled >= limit:
             break
+        if job["id"] in reconciled:
+            continue
         if direct and _render_meta(job).get("format") == "carousel":
             stats["deferred"] = stats.get("deferred", 0) + 1
             continue

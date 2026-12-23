@@ -242,7 +242,11 @@ def available_models(settings: Settings) -> list[str]:
     try:
         response = requests.get(f"{GEMINI_HOST}/models", params={"pageSize": 200}, headers={"x-goog-api-key": key}, timeout=30)
         if response.status_code < 400:
-            for model in response.json().get("models", []):
+            payload = response.json()
+            listed = payload.get("models") if isinstance(payload, dict) else None
+            for model in listed if isinstance(listed, list) else []:  # any other shape: the fallback list
+                if not isinstance(model, dict):
+                    continue
                 name = str(model.get("name", "")).removeprefix("models/")
                 methods = model.get("supportedGenerationMethods") or []
                 if "generateContent" in methods and "flash" in name and not any(word in name for word in SKIP_MODEL_WORDS):
@@ -254,7 +258,7 @@ def available_models(settings: Settings) -> list[str]:
                         info["output"] = 0
                     _MODEL_INFO[name] = info
         LOG.info("Model list -> HTTP %s, %d usable flash models", response.status_code, len(names))
-    except requests.RequestException as exc:
+    except (requests.RequestException, ValueError) as exc:
         LOG.info("Model list failed: %s", type(exc).__name__)
     names = sorted(set(names), key=_model_rank)[:6] or list(FALLBACK_MODELS)
     _MODEL_CACHE[key] = names
@@ -565,7 +569,13 @@ def _chat(settings: Settings, messages: list[dict], max_tokens: int = 3000) -> s
     if response.status_code >= 400:
         note = _error_note(response)  # never the body: it can quote part of the key
         raise RuntimeError(f"HTTP {response.status_code}" + (f" {note}" if note else ""))
-    return response.json()["choices"][0]["message"]["content"]
+    try:
+        content = response.json()["choices"][0]["message"]["content"]
+    except (ValueError, LookupError, TypeError) as exc:
+        raise RuntimeError(f"unreadable reply ({type(exc).__name__})") from None
+    if not isinstance(content, str):
+        raise RuntimeError("unreadable reply (no text)")
+    return content
 
 
 def llm_check(settings: Settings) -> str:

@@ -142,3 +142,76 @@ def test_the_newest_posts_are_read_once_per_run_and_never_in_a_dry_run(tmp_path:
     _job(dry_db, tmp_path / "dry", 1, {"format": "chat"}, {"format": "chat"})
     _publish(dry_db, dry)
     assert quiet.media_reads == 0
+
+
+def test_a_failed_reel_that_went_live_is_recorded_before_a_fresh_reel_takes_the_run(tmp_path: Path, monkeypatch) -> None:
+    # Meta published reel 1 but its reply was lost, so its job counted a failed publish. Reels with
+    # fewer failures go first, but a failed one is checked against the account's newest posts before
+    # a fresh reel takes the run: it is recorded with its real time and takes the run's one turn, as
+    # it did at the head of the queue, so the next run's spacing counts from it.
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": RECENT}])
+    failed = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=1, failures=1)
+    fresh = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["published"] == 0 and stats["already_live"] == 1 and stats["failed"] == 0
+    assert "123/media_publish" not in fake.paths and fake.media_reads == 1
+    assert _job_row(db, failed)[:2] == ("published", "m77")
+    assert _job_row(db, fresh)[:2] == ("ready", None)
+    assert _posts(db) == [("m77", "2026-12-09T17:00:00+00:00", failed)]
+    assert db.last_live_publish_at() == "2026-12-09T17:00:00+00:00"
+
+
+def test_with_room_for_two_the_fresh_reel_still_posts_after_the_live_one_is_recorded(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": RECENT}])
+    failed = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=1, failures=2)
+    fresh = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+
+    stats = _publish(db, settings, limit=2)
+
+    assert stats["published"] == 1 and stats["already_live"] == 1 and fake.media_reads == 1
+    assert [_job_row(db, script_id)[0] for script_id in (failed, fresh)] == ["published", "published"]
+    assert [post[2] for post in _posts(db)] == [failed, fresh]
+
+
+def test_a_failed_reel_that_is_not_live_still_waits_behind_the_fresh_one(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m70", "caption": "something else", "timestamp": RECENT}])
+    failed = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=1, failures=1)
+    fresh = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["published"] == 1 and "already_live" not in stats and fake.media_reads == 1
+    assert _job_row(db, failed)[0] == "ready" and _job_row(db, fresh)[0] == "published"
+
+
+@pytest.mark.parametrize("fmt", ["chat", "carousel"])
+def test_a_direct_run_records_a_failed_post_that_went_live_whatever_its_format(tmp_path: Path, monkeypatch, fmt) -> None:
+    # Recording a live post sends nothing to Meta, so a direct-upload run (which leaves carousels
+    # for a run with a public URL) records a live carousel too, instead of posting past it.
+    settings, db = _setup(tmp_path, monkeypatch, url_mode=False)
+    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": RECENT}])
+    render_meta = {"format": "carousel", "slides": []} if fmt == "carousel" else {"format": "chat"}
+    failed = _job(db, tmp_path, 1, {"format": fmt}, render_meta, attempts=1, failures=1)
+    fresh = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["published"] == 0 and stats["already_live"] == 1 and fake.uploads == []
+    assert _job_row(db, failed)[:2] == ("published", "m77") and _job_row(db, fresh)[0] == "ready"
+
+
+def test_a_check_that_fails_lets_the_fresh_reel_post(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=requests.ConnectionError("no route"))
+    failed = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=1, failures=1)
+    fresh = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["published"] == 1 and fake.media_reads == 1
+    assert _job_row(db, failed)[0] == "ready" and _job_row(db, fresh)[0] == "published"
