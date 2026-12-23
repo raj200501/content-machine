@@ -320,25 +320,50 @@ def llm_check_command() -> None:
 
 
 @app.command("grow-preview")
-def grow_preview() -> None:
-    """Generate one batch of new tips into a throwaway database and print them."""
+def grow_preview(
+    kinds: str = typer.Option(
+        "", "--kinds", help="Comma-separated content libraries to grow instead of the usual run (e.g. pov_memes), "
+        "each with the full time budget a run has."
+    ),
+) -> None:
+    """Generate one batch of new tips (or of the libraries named) into a throwaway database and print them."""
     _db, settings = _ctx()
     import json
     import logging
     import tempfile
+    import time
 
     from app.db import Database
+    from app.writing import library_growth
     from app.writing.library_growth import CONTENT_KINDS, generated_items, grow_libraries
 
+    chosen = [kind.strip() for kind in kinds.split(",") if kind.strip()]
+    unknown = [kind for kind in chosen if kind not in CONTENT_KINDS]
+    if unknown:
+        raise typer.BadParameter(f"not a generated library: {', '.join(unknown)} (one of {', '.join(CONTENT_KINDS)})")
     logging.basicConfig(level=logging.INFO)
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Database(Path(tmp) / "preview.db", settings)
         scratch.init_db()
-        stats = grow_libraries(scratch, settings)
+        if chosen and not (settings.llm_api_key and settings.llm_base_url):
+            stats = {"skipped": "no LLM_API_KEY configured"}
+        elif chosen:
+            stats = {"generated": 0, "kept": 0, "rejected": []}
+            for kind in chosen:  # each with the budget a production run gives growth
+                library_growth.DEADLINE[0] = time.monotonic() + library_growth.GROWTH_BUDGET_SECONDS
+                library_growth.BENCHED.clear()
+                try:
+                    library_growth.grow_kind(scratch, settings, kind, stats=stats)
+                finally:
+                    library_growth.DEADLINE[0] = None
+                    library_growth.BENCHED.clear()
+        else:
+            stats = grow_libraries(scratch, settings)
         console.print(f"generated={stats.get('generated')} kept={stats.get('kept')} skipped={stats.get('skipped', '')}")
-        for reason in stats.get("rejected", [])[:20]:
+        for reason in stats.get("rejected", [])[:40]:
             print(f"  rejected: {reason}")
         print(f"grades: {stats.get('grades')}")
+        print(f"repaired: {stats.get('repaired')}")
         print(f"content rotation: {stats.get('rotation')}")
         for note in stats.get("notes", []):
             print(f"  note: {note[:400]}")

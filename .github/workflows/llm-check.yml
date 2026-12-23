@@ -3,6 +3,11 @@ name: llm-check
 # Confirms the optional LLM_API_KEY secret works, without printing it.
 on:
   workflow_dispatch:
+    inputs:
+      kinds:
+        description: "Content libraries to preview instead of the usual run, comma-separated (e.g. pov_memes,code_puzzles)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -30,4 +35,5 @@ jobs:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
           LLM_MODEL: ${{ secrets.LLM_MODEL || 'gemini-2.5-flash' }}
-        run: python -m app.cli grow-preview
+          KINDS: ${{ inputs.kinds }}
+        run: python -m app.cli grow-preview --kinds "$KINDS"

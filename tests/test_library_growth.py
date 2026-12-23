@@ -873,3 +873,29 @@ def test_the_figure_rule_keeps_the_fields_where_a_figure_belongs():
     assert '%, "percent" or "percentage" outside "bullets", "rewrite"' in growth._hard_rules("resume_spot")
     assert '%, "percent" or "percentage" outside "answers"' in growth._hard_rules("answer_abc")
     assert 'a year outside "code", "explain", "options"' in growth._hard_rules("code_puzzles")
+
+
+# ---------------------------------------------------------------- the preview command
+
+
+def test_the_preview_grows_the_libraries_named_each_with_a_full_budget(library, monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+
+    import app.cli as cli
+
+    budgets = []
+
+    class Timed(FakeModel):
+        def __call__(self, settings, messages, max_tokens=3000):
+            budgets.append(growth._seconds_left())
+            return super().__call__(settings, messages, max_tokens)
+
+    model = Timed()
+    monkeypatch.setattr(growth, "_chat", model)
+    monkeypatch.setattr(cli, "_ctx", lambda: (None, SETTINGS))
+    result = CliRunner().invoke(cli.app, ["grow-preview", "--kinds", "pov_memes, code_puzzles"])
+    assert result.exit_code == 0, result.output
+    assert [call for call in model.calls if call[0] == "draft"] == [("draft", "pov_memes"), ("draft", "code_puzzles")]
+    assert "kept=2" in result.output and all(left > growth.GROWTH_BUDGET_SECONDS - 60 for left in budgets)
+    assert growth.DEADLINE[0] is None and not growth.BENCHED
+    assert CliRunner().invoke(cli.app, ["grow-preview", "--kinds", "hacks_v2"]).exit_code != 0
