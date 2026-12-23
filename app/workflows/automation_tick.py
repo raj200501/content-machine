@@ -38,6 +38,34 @@ def _room(results: dict, deadline: Deadline, step: str, margin: float) -> bool:
     return True
 
 
+def _token_hold(db: Database, settings: Settings, current: datetime) -> dict:
+    """The token hold (token_health.py), re-checked against Meta; {} without one or if unreadable."""
+
+    try:
+        from app.publishing.token_health import check_hold
+
+        return check_hold(db, settings, current)
+    except Exception as exc:  # a broken check never stops posting
+        return {"error": type(exc).__name__}
+
+
+def _new_token_hold(db: Database, settings: Settings, current: datetime, stats: dict) -> dict:
+    """The hold a publish step just started, with today's alert if not sent yet."""
+
+    try:
+        from app.publishing.token_health import note_new_hold
+
+        # Not saved (the database failed): still alert, since nothing else will.
+        return note_new_hold(db, settings, current) or {"held": True, "new": True, "alert": True, **stats["token_hold"]}
+    except Exception as exc:
+        return {"held": True, "new": True, "alert": True, "error": type(exc).__name__}
+
+
+def _held_publish(hold: dict) -> dict:
+    return {"published": 0, "held": f"token hold since {hold.get('since', '?')}: Meta rejected the access token "
+                                     f"(code {hold.get('code')}); posting resumes once a working token is detected"}
+
+
 def _metric_map(db: Database, metric_date: str) -> dict[str, float]:
     return {row["metric_name"]: float(row["metric_value"]) for row in db.metrics_for_day(metric_date)}
 
@@ -178,6 +206,15 @@ def _tick(
         db.set_metric(metric_date, "token_checked", 1.0)
 
     render_due_only = settings.publish_ready and not settings.dry_run
+    if render_due_only:
+        # Token hold (GROWTH_PLAN.md §13.1 #7): while Meta rejects the token, render and
+        # publish nothing. Each run re-checks the token and lifts the hold once it works.
+        hold = _token_hold(db, settings, current)
+        if hold:
+            results["token_hold"] = hold
+        if hold.get("held"):
+            results["publish"] = _held_publish(hold)
+            return results
     publish_now = settings.publish_now_count if render_due_only else 0
     if publish_now > 0:
         # Manual "post now": render the next reels regardless of slot, then publish
@@ -192,6 +229,9 @@ def _tick(
             limit=publish_now,
             deadline=deadline,
         )
+        if results["publish_now"].get("token_hold"):
+            results["token_hold"] = _new_token_hold(db, settings, current, results["publish_now"])
+            return results
         if results["publish_now"].get("missing_media", 0) > 0:
             # A reel left "ready" by an earlier runner has no file here; it was
             # re-queued, so render it on this runner and try once more.
@@ -222,6 +262,9 @@ def _tick(
         )
         publish = run_publish_batch(db, settings, now=current, limit=1, deadline=deadline)
         results["publish"] = publish
+        if publish.get("token_hold"):
+            results["token_hold"] = _new_token_hold(db, settings, current, publish)
+            return results
         if publish.get("missing_media", 0) > 0 and not publish.get("published"):
             results["render_missing"] = run_render_batch(
                 db, settings, count=1, run_date=current.date(), scheduled_before=current.isoformat()

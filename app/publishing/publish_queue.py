@@ -18,6 +18,7 @@ from app.publishing.ig_audio import forget_track, set_music_source
 from app.publishing.instagram_meta import InstagramMetaPublisher, PinnedFieldRefused
 from app.utils import json_dumps, json_loads
 from app.publishing.post_history import script_hash, too_similar
+from app.publishing.token_health import is_token_error, set_hold
 
 LOG = logging.getLogger(__name__)
 
@@ -233,6 +234,26 @@ def _skip_live_twin(db: Database, job: dict, twin: dict, attempts: int, stats: d
         published_at=when.astimezone(timezone.utc).isoformat() if when else None,
     )
     stats["already_live"] = stats.get("already_live", 0) + 1
+
+
+def _hold_for_token(db: Database, job: dict, exc: Exception, now: datetime, stats: dict) -> None:
+    """Meta rejected the access token (code 190 or 102): start the token hold.
+
+    The job goes back to ready without counting the attempt or a failed publish: nothing
+    was wrong with the reel. Later runs render and publish nothing until the token works
+    again (token_health.check_hold); the hold's own daily alert replaces the failure alarm.
+    """
+
+    db.update_publish_job(
+        job["id"], status="ready", attempts=int(job.get("attempts", 0) or 0),
+        last_error=(f"Held: Meta rejected the access token (code {getattr(exc, 'code', None)}, "
+                    f"subcode {getattr(exc, 'subcode', None)}); posting resumes once a working token is detected."),
+    )
+    try:
+        set_hold(db, exc, now)
+    except Exception as hold_exc:  # the next run meets the same error and tries again
+        LOG.warning("Token hold not saved (%s)", type(hold_exc).__name__)
+    stats["token_hold"] = {"code": getattr(exc, "code", None), "subcode": getattr(exc, "subcode", None)}
 
 
 def _reel_extras(db: Database, settings: Settings, job: dict, render_meta: dict, now: datetime) -> tuple[dict, dict]:
@@ -468,6 +489,9 @@ def publish_due_jobs(
         except PinnedFieldRefused as exc:
             _hold_for_label(db, job, exc, current_attempts, stats)
         except Exception as exc:
+            if is_token_error(exc):
+                _hold_for_token(db, job, exc, run_now, stats)
+                break  # the same token would fail every other reel too
             # Meta error messages never include the access token (see MetaAPIError).
             logging.getLogger(__name__).warning(
                 "Publish failed for job %s (attempt %s): %s", job["id"], current_attempts, exc

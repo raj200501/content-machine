@@ -58,7 +58,7 @@ FEATURE_WORDS = (
 # Auth, throttling, the daily limit, a restricted account or a spam block: dropping a
 # field cannot help, so these are never retried. 80002 (Instagram) and 80001 (Page
 # token) are Meta's rate limits, where Meta says to stop calling (Graph API "Rate Limits").
-NO_RETRY_CODES = {4, 17, 32, 190, 613, 80001, 80002}
+NO_RETRY_CODES = {4, 17, 32, 102, 190, 613, 80001, 80002}
 NO_RETRY_SUBCODES = {2207042, 2207050, 2207051}
 # Errors Meta documents as temporary ("try again"): Graph API codes 1 and 2 (unless the
 # subcode names a field: code 1 also carries the thumbnail-offset refusal), Instagram's
@@ -332,14 +332,17 @@ class InstagramMetaPublisher:
         if self.settings.delete_staged_media_after_publish and staged_path.exists():
             staged_path.unlink(missing_ok=True)
 
-    def token_status(self) -> dict:
-        """What Meta reports about the access token (validity, expiry, data access, permissions)."""
+    def token_status(self, self_check: bool = False) -> dict:
+        """What Meta reports about the access token (validity, expiry, data access, permissions).
+
+        Checked with the app's credentials when both are set, else (or with ``self_check``)
+        with the token itself."""
 
         token = self.settings.instagram_access_token
         if not token:
             return {}
         app_id, app_secret = self.settings.instagram_app_id, self.settings.instagram_app_secret
-        checker = f"{app_id}|{app_secret}" if app_id and app_secret else token
+        checker = f"{app_id}|{app_secret}" if app_id and app_secret and not self_check else token
         info = self._request("GET", "debug_token", params={"input_token": token, "access_token": checker}).get("data") or {}
         return {
             "valid": bool(info.get("is_valid")),

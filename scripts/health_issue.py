@@ -16,6 +16,7 @@ from pathlib import Path
 
 LABEL = "posting-broken"
 TOKEN_LABEL = "instagram-access-expiring"
+WARN_DAYS = 21  # as app/publishing/token_health.py
 
 
 def gh(*args: str) -> str:
@@ -95,13 +96,64 @@ def token_alert(stats: dict, run_url: str) -> None:
             gh("issue", "close", str(issue["number"]), "--comment", f"Instagram access renewed. Run log: {run_url}")
 
 
+def hold_alert(stats: dict, run_url: str) -> bool:
+    """The token hold (app/publishing/token_health.py): one alert a day while it lasts.
+
+    Opens the access issue, or comments on the open one, when the run says today's alert
+    is due; closes it once the hold is lifted (unless the access runs out soon anyway).
+    True while a hold is on, so the other alarms stay quiet: one alert a day, not three.
+    """
+
+    hold = stats.get("token_hold")
+    if not isinstance(hold, dict):
+        return False
+    open_issues = None
+    if hold.get("cleared"):
+        days_left = hold.get("days_left")
+        if days_left is None or days_left > WARN_DAYS:
+            open_issues = json.loads(gh("issue", "list", "--label", TOKEN_LABEL, "--state", "open", "--json", "number") or "[]")
+            for issue in open_issues:
+                gh("issue", "close", str(issue["number"]), "--comment",
+                   f"Instagram accepts the access token again, so posting has resumed. Run log: {run_url}")
+        return False
+    if not hold.get("held"):
+        return False
+    if hold.get("alert"):
+        open_issues = json.loads(gh("issue", "list", "--label", TOKEN_LABEL, "--state", "open", "--json", "number") or "[]")
+        since = str(hold.get("since") or "")[:10] or "today"
+        what = (f"Instagram rejected the access token (error {hold.get('code')}"
+                + (f", subcode {hold.get('subcode')}" if hold.get("subcode") else "") + ").")
+        steps = ("**What to do (3 minutes):** repeat step 4 of FINISH_REPO.md: in the Graph API Explorer, pick the app, "
+                 "click Generate Access Token and approve the same permissions, run `python -m app.cli exchange-token`, "
+                 "and paste the result into Settings > Secrets and variables > Actions > INSTAGRAM_ACCESS_TOKEN.")
+        if open_issues:
+            gh("issue", "comment", str(open_issues[0]["number"]), "--body",
+               f"Posting is still on hold (since {since}). {what} Reels are planned but not rendered or posted. "
+               f"Run log: {run_url}")
+        else:
+            gh("label", "create", TOKEN_LABEL, "--color", "fbca04", "--description", "Instagram access needs renewing", "--force")
+            body = "\n\n".join([
+                f"Posting is on hold since {since}: {what} Nothing is rendered or posted until a working token "
+                "is detected; sources, plans, reports and the jobs page keep running.",
+                steps,
+                "Every run checks the token again; posting resumes by itself and this issue closes once the new "
+                "token works. Until then it gets at most one reminder a day.",
+                f"Run log: {run_url}",
+            ])
+            gh("issue", "create", "--title", "Posting is on hold: Instagram rejected the access token",
+               "--label", TOKEN_LABEL, "--body", body)
+            print("Opened a token-hold issue.")
+    return True
+
+
 def main(status_file: str) -> None:
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     crashed = os.environ.get("TICK_OUTCOME", "success") != "success"
     path = Path(status_file)
     stats = json.loads(path.read_text()) if path.exists() else {}
     published, failed, errors = publish_summary(stats)
-    broken = crashed or (failed > 0 and published == 0)
+    held = hold_alert(stats, run_url)
+    broken = (crashed or (failed > 0 and published == 0)) and not held
     open_issues = json.loads(gh("issue", "list", "--label", LABEL, "--state", "open", "--json", "number") or "[]")
     if broken and not open_issues:
         gh("label", "create", LABEL, "--color", "d73a4a", "--description", "Automation could not post", "--force")
@@ -120,7 +172,8 @@ def main(status_file: str) -> None:
         for issue in open_issues:
             gh("issue", "close", str(issue["number"]), "--comment", f"Posting works again. Run log: {run_url}")
             print(f"Closed issue #{issue['number']}.")
-    token_alert(stats, run_url)
+    if not held:
+        token_alert(stats, run_url)
 
 
 if __name__ == "__main__":
