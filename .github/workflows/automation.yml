@@ -101,8 +101,8 @@ jobs:
       - name: Install Python dependencies
         if: env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true'
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python -m pip install --upgrade pip -c constraints.txt || python -m pip install --upgrade pip
+          pip install -r requirements.txt -c constraints.txt || { echo "::warning::constraints.txt did not resolve; installing without it."; pip install -r requirements.txt; }
 
       - name: Restore voice models
         if: env.AUTOMATION_READY == 'true' && steps.window.outputs.run == 'true'
