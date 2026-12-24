@@ -74,7 +74,9 @@ class Alignment:
 # ---------------------------------------------------------- normalization --
 
 _ORDINALS = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth", "nine": "ninth", "twelve": "twelfth"}
-_SAME = {"ok": "okay", "k": "thousand", "vs": "versus"}
+# Both sides are canonicalized, so a pair here only ever makes two spellings match. The letter
+# answers of a quiz ("It's C.") come back as the words they sound like ("at sea").
+_SAME = {"ok": "okay", "k": "thousand", "vs": "versus", "see": "c", "sea": "c", "be": "b", "bee": "b", "dee": "d"}
 _PAIRS = {
     ("leet", "code"): "leetcode",
     ("lead", "code"): "leetcode",  # common mishearings of "leet code"
@@ -380,7 +382,15 @@ def align_lines(
         timing = LineTiming(timed[0][0], timed[-1][1], timed, before, after, missing)
         expected = max(len(tokens), 1) * SECONDS_PER_TOKEN
         length = timing.end - timing.start
-        if length < max(0.2, 0.3 * expected) or length > 2.5 * expected + 1.0:
+        # Too short only counts where a word was not heard as written (missed, or heard as another
+        # word): its time is a guess, or the time of a sound that may not be it, squeezed in where
+        # speech may be missing. A line heard word for word is in the take; the recognizer's word
+        # edges run tight on short, quick lines and on the last words of a take ("It's B." in
+        # 0.18 s, "Did you call both?" in 0.4 s), and pacing moves each cut out to the real edges
+        # of the sound (the last line may run to the end of the take).
+        guessed = any(miss and count for miss, count in zip(unheard, spoken_per_word))
+        too_short = length < max(0.2, 0.3 * expected) and guessed
+        if too_short or length > 2.5 * expected + 1.0:
             raise AlignmentError(f"line {line_index + 1} has an implausible length ({length:.1f}s)")
         if lines and timing.start < lines[-1].end - 0.05:
             raise AlignmentError(f"line {line_index + 1} overlaps the line before")

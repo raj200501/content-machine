@@ -100,6 +100,84 @@ def test_implausible_line_length_raises() -> None:
         align_lines(["Okay then."], heard)
 
 
+# The recognizer's times for "It's B." in a quick one-take voiceover (heard word for word).
+QUICK = [(" Three", 1.00, 1.02), (" seconds.", 1.02, 1.28), (" It's", 1.80, 1.88), (" B.", 1.88, 1.98),
+         (" Got", 3.20, 3.30), (" it?", 3.30, 3.52)]
+# A long last line, heard word for word, so one short line can miss a word and the take still
+# has enough of its words heard.
+LONG = "Strings never change in place, so upper returned a new string."
+LONG_HEARD = [(f" {word}", 2.4 + 0.3 * index, 2.65 + 0.3 * index) for index, word in enumerate(LONG.split())]
+
+
+def test_a_short_line_heard_word_for_word_is_kept_however_tight_its_edges() -> None:
+    alignment = align_lines(["Three seconds.", "It's B.", "Got it?"], QUICK)
+
+    assert [round(line.end - line.start, 2) for line in alignment.lines] == [0.28, 0.18, 0.32]
+
+
+def test_a_last_line_heard_word_for_word_is_kept_when_the_recognizer_squeezes_it() -> None:
+    # The recognizer squeezes the last words of a take ("Did you get it?" came back as 0.38 s of a
+    # 0.88 s line); pacing lets the last line run to the end of the take.
+    heard = QUICK[:4] + [(" Did", 3.20, 3.24), (" you", 3.24, 3.30), (" call", 3.30, 3.40), (" both?", 3.40, 3.52)]
+
+    alignment = align_lines(["Three seconds.", "It's B.", "Did you call both?"], heard)
+
+    assert (alignment.lines[2].start, alignment.lines[2].end) == (3.20, 3.52)
+
+
+def test_a_quiz_letter_heard_as_the_word_it_sounds_like_still_matches() -> None:
+    # "It's C." in a quick take came back as "at sea": the line is found and the letter is heard.
+    heard = [(" Three", 0.98, 1.12), (" seconds", 1.12, 1.48), (" at", 1.48, 1.72), (" sea,", 1.72, 1.96)] + LONG_HEARD
+
+    alignment = align_lines(["Three seconds.", "It's C.", LONG], heard)
+
+    assert (alignment.lines[1].start, alignment.lines[1].end) == (1.48, 1.96)
+    assert canonical_tokens("It's C. Be honest. It's D.") == canonical_tokens("it's see. bee honest. it's dee")
+
+
+def test_a_short_line_heard_word_for_word_is_kept_around_a_word_with_no_sound() -> None:
+    # "==" is not read aloud, so it can't be heard: "a == b" heard as "a b" is heard word for word.
+    heard = QUICK[:2] + [(" a", 1.80, 1.86), (" b.", 1.86, 1.95)] + LONG_HEARD
+
+    alignment = align_lines(["Three seconds.", "a == b", LONG], heard)
+
+    assert (alignment.lines[1].start, alignment.lines[1].end) == (1.80, 1.95)
+
+
+def test_a_short_line_with_a_word_not_heard_squeezed_into_it_is_rejected() -> None:
+    # "B" never came through: its time would be a guess squeezed between "It's" and the next line.
+    heard = [word for word in QUICK if word[0] != " B."]
+    heard = [(text, start - 1.28 if start >= 3 else start, end - 1.28 if start >= 3 else end) for text, start, end in heard]
+
+    with pytest.raises(AlignmentError, match="line 2 has an implausible length"):
+        align_lines(["Three seconds.", "It's B.", "Got it?"], heard)
+
+
+@pytest.mark.parametrize("line, heard", [
+    ("It's B.", [(" B.", 1.30, 1.36)]),  # "It's" never came through: its time is a guess
+    ("It's A.", [(" It's", 1.80, 1.88), (" 8,", 1.88, 1.96)]),  # "A" heard as "8": not the same word
+])
+def test_a_short_line_with_a_word_not_heard_as_written_is_still_held_to_its_length(line, heard) -> None:
+    with pytest.raises(AlignmentError, match="line 2 has an implausible length"):
+        align_lines(["Three seconds.", line, LONG], QUICK[:2] + heard + LONG_HEARD)
+
+
+@pytest.mark.parametrize("span, kept", [(0.45, False), (0.55, True)])
+def test_a_line_with_a_word_not_heard_needs_three_tenths_of_its_spoken_time(span, kept) -> None:
+    # The take may stop inside its last line: "Got it in three seconds?" heard as "Got it in three."
+    # Five words take about 1.7 s, so the four heard ones must cover at least 0.5 s.
+    step = span / 4
+    heard = QUICK[:4] + [(f" {word}", 3.2 + index * step, 3.2 + (index + 1) * step)
+                         for index, word in enumerate(["Got", "it", "in", "three."])]
+    texts = ["Three seconds.", "It's B.", "Got it in three seconds?"]
+
+    if kept:
+        assert align_lines(texts, heard, audio_seconds=3.2 + span).lines[2].end == pytest.approx(3.2 + span)
+    else:
+        with pytest.raises(AlignmentError, match="line 3 has an implausible length"):
+            align_lines(texts, heard, audio_seconds=3.2 + span)
+
+
 def test_aligner_never_downloads(tmp_path, monkeypatch) -> None:
     settings = Settings(_env_file=None, whisper_model_dir=tmp_path / "models")
     if importlib.util.find_spec("faster_whisper") is not None:
