@@ -162,6 +162,54 @@ def test_every_puzzle_headline_fits_frame0() -> None:
 # ------------------------------------------------------------------ POV --
 
 
+def _tension_lines(text: str, **kwargs) -> tuple[list[str], int]:
+    """The lines and type size the desk draws a frame-0 tension line with."""
+
+    from PIL import Image
+
+    from app.media import frame_qa
+    from app.media.drawers import _desk
+
+    with frame_qa.recording() as recorder:
+        _desk.tension_line(Image.new("RGB", (1080, 1920)), text, **kwargs)
+    (head,) = [record for record in recorder.records if record.role == "headline"]
+    return head.lines, head.size
+
+
+def test_a_three_line_pov_headline_gives_its_lead_in_a_line_of_its_own() -> None:
+    from app.media.drawers import _desk
+
+    pov_sizes = {"sizes": (120, 96), "max_lines": 3}  # as the POV drawer draws it
+    assert _tension_lines("POV: you solved the wrong problem", **pov_sizes) == (
+        ["POV:", "YOU SOLVED THE", "WRONG PROBLEM"], 96)  # was "POV: YOU SOLVED / THE WRONG / PROBLEM"
+    # Two lines that fit: broken after the comma where that fits, else where the lines are most even.
+    assert _tension_lines("POV: they ghosted you, then came back", **pov_sizes)[0] == ["POV:", "THEY GHOSTED YOU,", "THEN CAME BACK"]
+    assert _tension_lines("POV: an entry-level job posting", **pov_sizes)[0] == ["POV:", "AN ENTRY-LEVEL", "JOB POSTING"]
+    # Kept as it was: a headline on two lines, a rest that won't fit two lines, or no lead-in.
+    assert _tension_lines("POV: the OA timer just started", **pov_sizes)[0] == ["POV: THE OA TIMER", "JUST STARTED"]
+    assert _tension_lines("POV: you understand 0% of the codebase", **pov_sizes)[0] == [
+        "POV: YOU", "UNDERSTAND 0% OF", "THE CODEBASE"]
+    font = _desk.anton(96)
+    assert _desk._lead_in_first("THE OFFER FEELS LIKE A MISTAKE", font, 740, ["THE OFFER", "FEELS LIKE A", "MISTAKE"]) == [
+        "THE OFFER", "FEELS LIKE A", "MISTAKE"]
+    # Other segments draw at most two lines, so nothing changes for them.
+    assert len(_tension_lines("POV: you solved the wrong problem")[0]) <= 2
+
+
+def test_every_pov_headline_keeps_its_size_and_fits_the_safe_width() -> None:
+    from app.media.drawers import _desk
+    from app.writing import content_library
+
+    for item in content_library.items("pov_memes"):
+        text = " ".join(str(item["first_frame_text"]).upper().split())
+        lines, size = _tension_lines(text, sizes=(120, 96), max_lines=3)
+        font = _desk.anton(size)
+        assert " ".join(lines) == text and len(lines) <= 3, item["id"]
+        assert all(_desk.text_width(line, font) <= 740 for line in lines), item["id"]
+        if len(lines) == 3:  # the change only moves line breaks: the size is the one the plain wrap picks
+            assert size == _desk.fit(text, _desk.anton, 740, 3, 96, 84)[0].size, item["id"]
+
+
 def test_pov_is_voice_free_with_holds_and_a_payoff() -> None:
     script = pov.build(_ctx())
     assert script is not None and script.meta["voice_mode"] == "none"

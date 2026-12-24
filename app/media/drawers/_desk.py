@@ -217,6 +217,36 @@ def day_badge(frame: Image.Image, day: int | None, series: str = "") -> None:
         note("badge", (x, y + 15, x + text_width(series, font), y + 51), text=series, size=30, colors=[INK, PAPER])
 
 
+def _lead_in_first(text: str, font, max_width: float, lines: list[str]) -> list[str]:
+    """Three lines that open with a lead-in ("POV:") get it on a line of its own and the rest
+    on two, at the same size: "POV: YOU SOLVED / THE WRONG / PROBLEM" reads as
+    "POV: / YOU SOLVED THE / WRONG PROBLEM". Any other wrap is kept, as is a rest that
+    needs more than two lines."""
+
+    lead, _, rest = text.partition(" ")
+    if len(lines) != 3 or not lead.endswith(":") or lines[0] == lead or not rest:
+        return lines
+    below = _two_lines(rest, font, max_width)
+    return [lead, *below] if below else lines
+
+
+def _two_lines(text: str, font, max_width: float) -> list[str] | None:
+    """The text on two lines that fit: broken after a comma or full stop where one fits, else
+    where the longer line is shortest ("AN ENTRY-LEVEL / JOB POSTING"). None if no split fits."""
+
+    words = text.split()
+    best = None
+    for cut in range(1, len(words)):
+        top, bottom = " ".join(words[:cut]), " ".join(words[cut:])
+        longest = max(text_width(top, font), text_width(bottom, font))
+        if longest > max_width:
+            continue
+        key = (not words[cut - 1].rstrip("'\"").endswith((",", ".", "!", "?", ";")), longest)
+        if best is None or key < best[0]:
+            best = (key, [top, bottom])
+    return best[1] if best else None
+
+
 def tension_line(frame: Image.Image, text: str, *, top: float = TENSION_TOP, highlight: str = "", color=INK,
                  max_width: float = 740, sizes: tuple[int, int] = TENSION_SIZES, max_lines: int = 2) -> float:
     """The frame-0 tension line, drawn at full opacity from the first frame (the studio's
@@ -235,6 +265,7 @@ def tension_line(frame: Image.Image, text: str, *, top: float = TENSION_TOP, hig
             break
     if font is None:  # longer lines (or a third one) at a smaller size, never cut off
         font, lines = fit(text, anton, max_width, max_lines, sizes[1], 84)
+        lines = _lead_in_first(text, font, max_width, lines)
     draw = ImageDraw.Draw(frame)
     pitch = int(font.size * 1.02)
     mark = highlight.upper().strip()
