@@ -535,25 +535,6 @@ def test_a_settled_reel_is_never_checked(tmp_path: Path, monkeypatch, status) ->
     assert fake.media_reads == 0 and _job_row(db, done)[0] == status and "already_live" not in stats
 
 
-def test_a_reel_that_isnt_due_leaves_a_post_with_a_due_reels_caption_to_that_reel(tmp_path: Path, monkeypatch) -> None:
-    # Reel 1 was refused for good at 18:00 UTC. Reel 2 has the same caption and went live at 18:30,
-    # but that run's state was lost, so its post is unrecorded and reel 2 is still due. The post went
-    # live within an hour of reel 1's try, so only reel 2's own check may claim it.
-    settings, db = _setup(tmp_path, monkeypatch)
-    fake = _meta(monkeypatch, live_media=[{"id": "m-2", "caption": "cap 2", "timestamp": "2026-12-09T18:30:00+0000"}])
-    refused = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
-    _end(db, refused, "failed", {"publish_failures": 5, "live_check_until": "2026-12-11T18:00:00+00:00"})
-    with db.connect() as conn:
-        conn.execute("UPDATE publish_jobs SET caption = 'cap 2' WHERE script_id = ?", (refused,))
-    owner = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
-
-    stats = _publish(db, settings, limit=1)
-
-    assert _job_row(db, refused)[:2] == ("failed", None) and _job_row(db, owner)[:2] == ("published", "m-2")
-    assert _posts(db) == [("m-2", "2026-12-09T18:30:00+00:00", owner)] and fake.sent == []
-    assert stats["already_live"] == 1
-
-
 @pytest.mark.parametrize("status, changed", [
     ("expired", "2026-12-09T13:00:00+00:00"),  # going stale leaves updated_at at its last try
     ("planned", "2026-12-09T18:30:00+00:00"),  # requeued after the post went live: a change, not a try

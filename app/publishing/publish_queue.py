@@ -282,12 +282,6 @@ def _could_be_its_post(job: dict, twin: dict) -> bool:
     return not tries or when <= max(tries) + LIVE_AFTER_TRY
 
 
-def _caption_hashes(db: Database, jobs: list[dict]) -> set[str]:
-    """Hashes of every caption these reels could go out with."""
-
-    return {digest for job in jobs for digest in map(caption_hash, _captions_to_match(db, job)) if digest}
-
-
 def _not_due_to_check(db: Database, now: datetime, due_ids: set[int]) -> list[dict]:
     """Reels that aren't due but whose last try may have gone live, still in their window: failed
     for good, gone stale, requeued for a missing file, skipped, not due yet (tried early by a manual
@@ -482,7 +476,6 @@ def publish_due_jobs(
     # spacing counts from it. A reel that isn't due is never posted from here.
     gap = timedelta(minutes=settings.min_publish_gap_minutes)
     reconciled: set[int] = set()
-    due_captions: set[str] | None = None  # read only when a reel that isn't due finds its caption live
     if live_twins is not None:
         not_due = _not_due_to_check(db, run_now, {job["id"] for job in due_jobs})
         not_due_ids = {job["id"] for job in not_due}
@@ -503,10 +496,6 @@ def publish_due_jobs(
                     continue  # its caption is on a post already recorded: left as it is
                 if not _could_be_its_post(job, twin):
                     continue  # live after anything could have tried it: another reel's post
-                if due_captions is None:
-                    due_captions = _caption_hashes(db, due_jobs)
-                if caption_hash(twin.get("caption")) in due_captions:
-                    continue  # a due reel has this caption too: its own check claims the post
             recorded = _skip_live_twin(db, job, twin, int(job.get("attempts", 0) or 0) + 1, stats)
             reconciled.add(job["id"])
             if recorded and _went_live_within(twin, run_now, gap):
