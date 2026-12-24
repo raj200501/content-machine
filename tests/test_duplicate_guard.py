@@ -8,6 +8,7 @@ posted as usual.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -463,9 +464,11 @@ def _wait(db, script_id: int, status: str, meta: dict) -> None:
             conn.execute("UPDATE publish_jobs SET render_job_id = NULL WHERE script_id = ?", (script_id,))
         if status == "ready":
             conn.execute("UPDATE publish_jobs SET scheduled_at = '2026-12-09T15:30:00' WHERE script_id = ?", (script_id,))
+        if status == "publishing":  # tried again at 18:19 by a run that died
+            conn.execute("UPDATE publish_jobs SET updated_at = '2026-12-09T18:19:00+00:00' WHERE script_id = ?", (script_id,))
 
 
-@pytest.mark.parametrize("status", ["expired", "failed", "ready", "planned", "skipped"])
+@pytest.mark.parametrize("status", ["expired", "failed", "ready", "planned", "skipped", "publishing"])
 def test_a_reel_that_isnt_due_whose_caption_is_on_a_recorded_post_is_left_as_it_is(tmp_path: Path, monkeypatch,
                                                                                    status) -> None:
     # Never blocked as a duplicate either: 'ready' here is a reel not due yet that a manual run tried early.
@@ -588,8 +591,8 @@ def test_a_post_whose_time_cant_be_read_counts_as_the_reels_own(tmp_path: Path, 
 @pytest.mark.parametrize("started, checked, its_own", [
     ("2026-12-09T18:19:00+00:00", True, True),  # 41 minutes before the run, a minute before the post
     ("2026-12-09T16:00:00+00:00", True, False),  # the 18:20 post went live too long after this try
-    ("2026-12-07T20:00:00+00:00", True, False),  # 47 hours before: still checked
-    ("2026-12-07T18:00:00+00:00", False, False),  # 49 hours before: its window ended
+    ("2026-12-07T19:01:00+00:00", True, False),  # 47 hours 59 minutes before: still checked
+    ("2026-12-07T19:00:00+00:00", False, False),  # exactly 48 hours before: its window ended
 ])
 def test_a_reel_left_publishing_by_a_run_that_died_is_checked_for_two_days(tmp_path: Path, monkeypatch, started,
                                                                           checked, its_own) -> None:
@@ -627,6 +630,41 @@ def test_a_reel_left_publishing_counts_from_that_try_not_an_older_window(tmp_pat
     assert stats["already_live"] == 1 and _job_row(db, stuck)[:2] == ("published", "m77")
 
 
+def test_a_reel_left_publishing_is_checked_after_an_older_window_ended(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": NEAR}])
+    stuck = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    with db.connect() as conn:  # failed two days ago (window over at 10:00), tried again at 18:19 by a run that died
+        conn.execute("UPDATE publish_jobs SET status = 'publishing', attempts = 2, updated_at = ?, metadata_json = ?"
+                     " WHERE script_id = ?", ("2026-12-09T18:19:00+00:00",
+                                              json.dumps({"publish_failures": 1, "live_check_until": "2026-12-09T10:00:00+00:00"}),
+                                              stuck))
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["already_live"] == 1 and _job_row(db, stuck)[:2] == ("published", "m77")
+
+
+def test_a_reel_that_isnt_due_claims_its_own_post_that_went_out_with_its_poll_question(tmp_path: Path,
+                                                                                       monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    addon, _ = normalize_addon(POLL)
+    _meta(monkeypatch, live_media=[{"id": "m78", "caption": caption_for_addon("cap 1", addon), "timestamp": NEAR}])
+    ended = _job(db, tmp_path, 1, {"format": "chat", "addon": POLL}, {"format": "chat"})
+    _end(db, ended, "failed", {"publish_failures": 5, "live_check_until": "2026-12-11T18:15:00+00:00"})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["already_live"] == 1 and _job_row(db, ended)[:2] == ("published", "m78")
+
+
+def test_the_job_time_limit_leaves_room_inside_the_hour_after_a_try() -> None:
+    # A window is stamped from the run's start, and a try's post goes live before the job ends.
+    text = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "automation.yml").read_text()
+    limits = [int(value) for value in re.findall(r"^    timeout-minutes: (\d+)", text, re.MULTILINE)]
+    assert limits and 2 * max(limits) <= publish_queue.LIVE_AFTER_TRY.total_seconds() / 60
+
+
 def test_a_window_lasts_exactly_two_days_and_covers_a_post_up_to_an_hour_after_its_try() -> None:
     run = datetime(2027, 3, 13, 12, 0, tzinfo=ZoneInfo("America/New_York"))  # the clocks go forward that night
     until = publish_queue._check_until(run)
@@ -636,16 +674,18 @@ def test_a_window_lasts_exactly_two_days_and_covers_a_post_up_to_an_hour_after_i
     def live(minutes: int) -> dict:
         return {"timestamp": (run + timedelta(minutes=minutes)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+0000")}
 
-    assert all(publish_queue._could_be_its_post(job, live(minutes)) for minutes in (-600, 0, 30, 50))
-    assert not publish_queue._could_be_its_post(job, live(70))
+    assert all(publish_queue._could_be_its_post(job, live(minutes)) for minutes in (-600, 0, 30, 60))
+    assert not publish_queue._could_be_its_post(job, live(61))
 
 
 def test_due_reels_with_failures_are_checked_before_reels_that_arent_due(tmp_path: Path, monkeypatch) -> None:
-    # Both went live within the gap: the due reel is recorded and takes the run's turn first.
+    # Both went live within the gap: the due reel is recorded and takes the run's turn first. The
+    # check stops there (the reel that isn't due is recorded by the next run).
     settings, db = _setup(tmp_path, monkeypatch)
     _meta(monkeypatch, live_media=[{"id": "m-1", "caption": "cap 1", "timestamp": NEAR},
                                    {"id": "m-2", "caption": "cap 2", "timestamp": NEAR}])
     due = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, failures=1)
+    _end(db, due, "ready", {"publish_failures": 1, "live_check_until": "2026-12-11T17:02:00+00:00"})
     ended = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
     _end(db, ended, "expired", {"publish_failures": 1, "live_check_until": WINDOW_END})
 
@@ -706,6 +746,26 @@ def test_the_newest_reels_in_their_window_are_checked_behind_many_old_ones(tmp_p
     stats = _publish(db, settings, limit=5)
 
     assert stats["already_live"] == 2 and [_job_row(db, job)[0] for job in open_] == ["published", "published"]
+
+
+def test_the_newest_fifty_reels_in_their_window_are_checked(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    _meta(monkeypatch, live_media=[{"id": "m-0", "caption": "c0", "timestamp": RECENT},
+                                   {"id": "m-1", "caption": "c1", "timestamp": RECENT}])
+    first = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    _end(db, first, "failed", {"publish_failures": 5, "live_check_until": "2026-12-01T00:00:00+00:00"})
+    with db.connect() as conn:  # 51 reels in their windows, oldest first: c0 is the 51st newest
+        for number in range(51):
+            conn.execute(
+                "INSERT INTO publish_jobs(script_id, scheduled_at, status, caption, metadata_json, created_at, updated_at)"
+                " VALUES (?, '2026-12-09T08:00:00', 'expired', ?, ?, '', '')",
+                (first, f"c{number}", json.dumps({"publish_failures": 1, "live_check_until": WINDOW_END})))
+
+    stats = _publish(db, settings, limit=5)
+
+    with db.connect() as conn:
+        status = dict(conn.execute("SELECT caption, status FROM publish_jobs WHERE caption IN ('c0', 'c1')").fetchall())
+    assert stats["already_live"] == 1 and status == {"c0": "expired", "c1": "published"}
 
 
 @pytest.mark.parametrize("status", ["published", "failed", "expired", "skipped", "blocked_duplicate", "ready"])
