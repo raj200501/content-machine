@@ -488,10 +488,13 @@ def _gemini_voiceover(
         "wpm_before": round(retimed.wpm_before, 1),
         "stretch": round(retimed.stretch, 3),
         "duration": round(duration, 2),
+        "end_db": round(retimed.end_db, 1),
     }
     LOG.info(
-        "Gemini voice: %s, %d lines, %.0f%% of words heard, %.1fs take -> %.1fs voiceover (x%.2f), tts %.1fs, align %.1fs",
+        "Gemini voice: %s, %d lines, %.0f%% of words heard, %.1fs take -> %.1fs voiceover (x%.2f), tts %.1fs, align %.1fs,"
+        " take ends %+.0f dB from quiet",
         speech.model, len(lines), alignment.matched * 100, speech.seconds, duration, retimed.stretch, tts_seconds, align_seconds,
+        retimed.end_db,
     )
     engine = f"gemini:{speech.model}:{'+'.join(speech.voices)}"
     return TimedVoiceover(path=output_path, duration=duration, engine=engine, lines=lines, stats=stats)

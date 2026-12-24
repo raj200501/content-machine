@@ -160,6 +160,16 @@ def test_the_last_line_may_run_to_the_end_of_the_take() -> None:
     assert p1 - s1 == pytest.approx(pacing.LEAD_IN + 0.7 + pacing.TAIL, abs=0.02)
 
 
+@pytest.mark.parametrize("tail, ends_loud", [(0.1, False), (0.0, True)])
+def test_how_loud_the_take_ends_is_measured(tail, ends_loud) -> None:
+    # A whole take ends in quiet; one cut off mid-word ends at speech level.
+    audio = np.concatenate([_silence(0.5), _tone(0.5), _silence(0.6), _tone(0.7), _silence(tail)])
+    first = _line(0.5, 1.0, [(0.5, 1.0)], 0.0, 1.6)
+    last = _line(1.6, 2.0, [(1.6, 2.0)], 1.0, 2.3 + tail)
+    result = pacing.retime(audio, Alignment([first, last], 1.0, 2), [0.16, 0.45], [1, 1], target_wpm=0)
+    assert (result.end_db > 20) if ends_loud else (result.end_db < -20)
+
+
 def test_lines_run_together_by_the_recognizer_are_cut_in_the_pause_between_them() -> None:
     # Line 1 ends at 1.2 s, then a 0.4 s pause, then "Wait", a longer dramatic pause, and the
     # rest of line 2. The recognizer ends line 1 at 1.0 s and stretches "Wait" over the pause.

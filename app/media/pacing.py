@@ -41,6 +41,7 @@ DROPPED_SECONDS_PER_WORD = 0.08
 LONG_SILENCE = 0.25  # silences inside a line longer than this ...
 SHORT_SILENCE = 0.18  # ... are shortened to this
 FADE = 0.008
+END_FRAMES = 3  # the take's last 30 ms: a take cut off mid-word ends loud, a whole one in quiet
 MAX_STRETCH = 1.12
 # Default gaps between lines (seconds), unless a scene sets pause_after.
 GAP_AFTER_HOOK = 0.16
@@ -57,6 +58,9 @@ class Retimed:
     speech_seconds: float  # spoken time of the lines, before any speed-up
     wpm_before: float  # words per minute over speech + gaps, before any speed-up
     stretch: float
+    # How far the take's last 30 ms sit above (+) or below (-) the quiet level, in dB. Logged
+    # to learn where whole Gemini takes end before a cut-off take is turned away on it.
+    end_db: float = 0.0
 
 
 def line_gaps(scenes: list[dict], count: int) -> list[float]:
@@ -297,6 +301,7 @@ def retime(
     loud = float(np.percentile(energy, 90)) if energy.size else 0.0
     quiet = max(loud * 10 ** (-QUIET_BELOW_LOUD_DB / 20), 1e-4)
     speech = max(loud * 10 ** (-SPEECH_BELOW_LOUD_DB / 20), quiet)
+    end_db = 20 * float(np.log10(max(float(np.mean(energy[-END_FRAMES:])), 1e-12) / quiet)) if energy.size else 0.0
     problem = _dropped(energy, quiet, alignment)
     if problem:
         raise AlignmentError(problem)
@@ -359,4 +364,4 @@ def retime(
             scale = faster.size / joined.size
             joined = faster
             lines = [(s * scale, e * scale, p * scale, [(w0 * scale, w1 * scale) for w0, w1 in words]) for s, e, p, words in lines]
-    return Retimed(joined, lines, speech, wpm, stretch)
+    return Retimed(joined, lines, speech, wpm, stretch, end_db)
