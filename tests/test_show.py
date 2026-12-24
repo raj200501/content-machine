@@ -473,6 +473,82 @@ def test_plan_day_show_mode_never_plans_generic_reels_and_is_idempotent(tmp_path
     assert again["scripts_generated"] == 0 and len(db.scripts_for_day(RUN.isoformat())) == len(rows)
 
 
+
+def _store(db: Database, slot: int, caption: str, metadata: dict) -> int:
+    """A planned reel: its script (with metadata) and its publish job."""
+
+    when = datetime(2026, 12, 9, 8 + slot).isoformat()
+    topic = db.insert_content_topic(dict(day="2026-12-09", slot_index=slot, scheduled_at=when, category="interview_prep",
+                                         hook_style="x", title=f"t{slot}", angle="a", company="c", source_item_ids=[],
+                                         freshness_score=1.0))
+    script_id = db.insert_script(dict(
+        topic_id=topic, script_date="2026-12-09", scheduled_at=when, hook=f"hook {slot}", beats=[], cta="c",
+        full_script="x", caption=caption, hashtags="", source_notes="", compliance_notes="", fact_status="ok",
+        evidence=[], metadata=metadata, status="planned"))
+    db.create_publish_job(script_id, when, caption)
+    return script_id
+
+
+def test_oa_numbers_its_rounds_so_puzzles_that_share_a_question_keep_distinct_captions(tmp_path: Path,
+                                                                                      monkeypatch) -> None:
+    # Generated puzzles have no source and most ask "What does this print?": without the round their
+    # captions would match, and the duplicate check would take one's post for the other's.
+    from app.writing import content_library
+
+    db = _db(tmp_path)
+    puzzles = [dict(item, source="", question=oa.DEFAULT_QUESTION)
+               for item in content_library.items("code_puzzles") if oa.usable(item)][:2]
+    captions = []
+    for slot, puzzle in enumerate(puzzles):
+        monkeypatch.setattr(oa, "candidates", lambda ctx, puzzle=puzzle: [puzzle])
+        script = oa.build(_ctx(db=db))
+        captions.append(script.caption)
+        _store(db, slot, script.caption, {"hook_id": script.hook_id})
+    assert captions[0].startswith(f"Intern vs the OA, round 1: {oa.DEFAULT_QUESTION}\n")
+    assert captions[1].startswith(f"Intern vs the OA, round 2: {oa.DEFAULT_QUESTION}\n")
+    _store(db, 5, "something else", {"hook_id": "fmt:pov:p1", "note": "fmt:oa: in passing"})  # not a round
+    assert _ctx(db=db).series_number("oa") == 3
+    assert oa.build(_ctx()).caption.startswith("Intern vs the OA: ")  # no database (a preview): no round
+
+
+def test_plan_day_numbers_a_caption_already_planned_this_week(tmp_path: Path) -> None:
+    from app.workflows.plan_day import distinct_caption
+
+    db = _db(tmp_path)
+    assert distinct_caption(db, "Same words", "#tag") == "Same words\n\n#tag"
+    _store(db, 0, "Same words\n\n#tag", {})
+    second = distinct_caption(db, "Same  words", "#tag")  # matched as the duplicate check matches: whitespace aside
+    assert second == "Same  words\n\n(2)\n\n#tag"
+    _store(db, 1, second, {})
+    assert distinct_caption(db, "Same words", "#tag") == "Same words\n\n(3)\n\n#tag"
+    assert distinct_caption(db, "Other words", "#tag") == "Other words\n\n#tag"
+    with db.connect() as conn:  # planned more than a week ago: no longer in the way
+        conn.execute("UPDATE publish_jobs SET created_at = datetime('now', '-8 day')")
+    assert distinct_caption(db, "Same words", "#tag") == "Same words\n\n#tag"
+
+    class Broken:
+        def recent_publish_captions(self, days):
+            raise RuntimeError("db gone")
+
+    assert distinct_caption(Broken(), "Same words", "#tag") == "Same words\n\n#tag"
+
+
+def test_two_show_days_never_plan_two_reels_with_one_caption(tmp_path: Path) -> None:
+    from app.publishing.publish_queue import caption_hash
+    from app.workflows.plan_day import run_plan_day
+
+    settings = Settings(dry_run=True, posts_per_day=5, output_dir=tmp_path / "output", assets_dir=tmp_path / "assets",
+                        database_path=tmp_path / "db.sqlite", turso_database_url="", turso_auth_token="", show_mode="on")
+    settings.ensure_directories()
+    db = Database(settings.database_path, settings=settings)
+    db.init_db()
+    for day in (RUN, RUN + timedelta(days=1)):
+        run_plan_day(db, settings, run_date=day)
+    with db.connect() as conn:
+        captions = [row[0] for row in conn.execute("SELECT caption FROM publish_jobs")]
+    assert len(captions) >= 2 * sp.MIN_DAILY
+    assert len({caption_hash(caption) for caption in captions}) == len(captions)
+
 def test_plan_day_classic_mode_is_unchanged(tmp_path: Path) -> None:
     from app.workflows.plan_day import run_plan_day
 

@@ -106,8 +106,12 @@ def build(ctx: SegmentContext) -> FormatScript | None:
         {**base, "stage": "close", "role": "close", "interrupts": [], "headline": closer},
     ]
     source = _source_url(item)
+    # Puzzles share questions ("What does this print?") and generated ones have no source, so the
+    # round keeps each caption distinct: the duplicate check takes a live post with a reel's caption
+    # for that reel's own.
+    number = ctx.series_number(NAME)
     caption = "\n".join(filter(None, [
-        f"Intern vs the OA: {question}",
+        f"Intern vs the OA, round {number}: {question}" if number else f"Intern vs the OA: {question}",
         "",
         "Three seconds. Lock in your answer, then check the poll.",
         "",

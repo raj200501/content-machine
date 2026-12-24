@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import Settings, get_settings
-from app.utils import iso_now, json_dumps
+from app.utils import iso_now, json_dumps, json_loads
 
 try:  # pragma: no cover - optional dependency in local test envs.
     import libsql
@@ -721,6 +721,22 @@ class Database:
                 (script_id, scheduled_at, caption, now, now),
             )
             return int(cursor.lastrowid)
+
+    def count_scripts_by_hook_prefix(self, prefix: str) -> int:
+        """How many scripts were ever stored with a hook id starting with ``prefix`` ("fmt:oa:")."""
+
+        with self.connect() as conn:
+            rows = conn.execute("SELECT metadata_json FROM scripts WHERE instr(metadata_json, ?) > 0", (prefix,)).fetchall()
+        return sum(1 for row in rows if str((json_loads(row[0], default={}) or {}).get("hook_id") or "").startswith(prefix))
+
+    def recent_publish_captions(self, days: int = 7) -> list[str]:
+        """Captions of the publish jobs created in the last ``days`` days."""
+
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT caption FROM publish_jobs WHERE datetime(created_at) >= datetime('now', ?)", (f"-{days} day",)
+            ).fetchall()
+        return [str(row[0] or "") for row in rows]
 
     def mark_publish_job_ready(self, script_id: int, render_job_id: int) -> None:
         # Only a job waiting for its render: a re-render never queues a reel that is published (its

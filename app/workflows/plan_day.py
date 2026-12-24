@@ -20,6 +20,28 @@ LOG = logging.getLogger(__name__)
 PLANNED_METRIC = "day_planned"
 
 
+def distinct_caption(db, text: str, hashtags: str) -> str:
+    """The publish caption, distinct from every reel planned in the last week. The duplicate check
+    (publish_queue) takes a live post that carries a reel's caption for that reel's own, so two reels
+    must never share one: segments make theirs distinct, and this backs them up with a number."""
+
+    from app.publishing.publish_queue import caption_hash
+
+    caption = f"{text}\n\n{hashtags}"
+    try:
+        taken = {caption_hash(other) for other in db.recent_publish_captions(days=7)}
+    except Exception:
+        LOG.exception("recent captions not read; the caption is kept as written")
+        return caption
+    number = 2
+    while caption_hash(caption) in taken:
+        caption = f"{text}\n\n({number})\n\n{hashtags}"
+        number += 1
+    if number > 2:
+        LOG.warning("Caption already used by a reel planned this week: numbered (%s)", number - 1)
+    return caption
+
+
 def _show_on(settings: Settings) -> bool:
     return str(getattr(settings, "show_mode", "off") or "off").strip().lower() in {"on", "true", "1", "yes"}
 
@@ -200,7 +222,8 @@ def run_plan_day(db: Database, settings: Settings, run_date: date | None = None)
         )
         for claim in guarded.claims:
             db.insert_claim(script_id, claim.claim_text, claim.evidence, claim.supported)
-        db.create_publish_job(script_id, topic.scheduled_at, f"{package.caption.caption}\n\n{' '.join(package.caption.hashtags)}")
+        db.create_publish_job(script_id, topic.scheduled_at,
+                              distinct_caption(db, package.caption.caption, " ".join(package.caption.hashtags)))
         created += 1
 
     db.set_metric(target_date.isoformat(), "scripts_generated", created)
