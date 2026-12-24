@@ -110,14 +110,14 @@ def build(ctx: SegmentContext) -> FormatScript | None:
     # round keeps each caption distinct: the duplicate check takes a live post with a reel's caption
     # for that reel's own.
     number = ctx.series_number(NAME)
-    caption = "\n".join(filter(None, [
+    caption = "\n".join([
         f"Intern vs the OA, round {number}: {question}" if number else f"Intern vs the OA: {question}",
         "",
         "Three seconds. Lock in your answer, then check the poll.",
         "",
-        f"Source: {source}" if source else "",
+        *([f"Source: {source}"] if source else []),
         "The intern is fictional. The code runs exactly as shown (Python 3).",
-    ]))
+    ])
     script = FormatScript(
         format=NAME,
         variant=str(item["id"]),

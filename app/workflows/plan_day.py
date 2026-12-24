@@ -20,26 +20,27 @@ LOG = logging.getLogger(__name__)
 PLANNED_METRIC = "day_planned"
 
 
-def distinct_caption(db, text: str, hashtags: str) -> str:
-    """The publish caption, distinct from every reel planned in the last week. The duplicate check
-    (publish_queue) takes a live post that carries a reel's caption for that reel's own, so two reels
-    must never share one: segments make theirs distinct, and this backs them up with a number."""
+def distinct_caption(db, text: str, hashtags: str, scheduled_at: str) -> str:
+    """The caption's text, kept distinct from every reel scheduled within a week of this one: the
+    duplicate check (publish_queue) takes a live post that carries a reel's caption for that reel's
+    own, so two reels must never share one. Segments make theirs distinct; this backs them up by
+    numbering a repeat ("(2)" at the end). The week is counted from the reel's slot, so planning the
+    day again from the same state gives the same caption."""
 
     from app.publishing.publish_queue import caption_hash
 
-    caption = f"{text}\n\n{hashtags}"
     try:
-        taken = {caption_hash(other) for other in db.recent_publish_captions(days=7)}
+        taken = {caption_hash(other) for other in db.publish_captions_near(scheduled_at, days=7)}
     except Exception:
-        LOG.exception("recent captions not read; the caption is kept as written")
-        return caption
-    number = 2
-    while caption_hash(caption) in taken:
-        caption = f"{text}\n\n({number})\n\n{hashtags}"
+        LOG.exception("captions of nearby reels not read; the caption is kept as written")
+        return text
+    numbered, number = text, 2
+    while caption_hash(f"{numbered}\n\n{hashtags}") in taken:
+        numbered = f"{text}\n\n({number})"
         number += 1
-    if number > 2:
-        LOG.warning("Caption already used by a reel planned this week: numbered (%s)", number - 1)
-    return caption
+    if numbered != text:
+        LOG.warning("Caption already used by a reel scheduled within a week: numbered (%s)", number - 1)
+    return numbered
 
 
 def _show_on(settings: Settings) -> bool:
@@ -201,6 +202,8 @@ def run_plan_day(db: Database, settings: Settings, run_date: date | None = None)
             if not guarded.passed:
                 unsupported += 1
 
+        hashtags = " ".join(package.caption.hashtags)
+        caption = distinct_caption(db, package.caption.caption, hashtags, topic.scheduled_at)
         script_id = db.insert_script(
             {
                 "topic_id": topic_id,
@@ -210,8 +213,8 @@ def run_plan_day(db: Database, settings: Settings, run_date: date | None = None)
                 "beats": package.beats,
                 "cta": package.cta,
                 "full_script": guarded.script_text,
-                "caption": package.caption.caption,
-                "hashtags": " ".join(package.caption.hashtags),
+                "caption": caption,
+                "hashtags": hashtags,
                 "source_notes": package.caption.source_notes,
                 "compliance_notes": package.caption.compliance_notes,
                 "fact_status": fact_status,
@@ -222,8 +225,7 @@ def run_plan_day(db: Database, settings: Settings, run_date: date | None = None)
         )
         for claim in guarded.claims:
             db.insert_claim(script_id, claim.claim_text, claim.evidence, claim.supported)
-        db.create_publish_job(script_id, topic.scheduled_at,
-                              distinct_caption(db, package.caption.caption, " ".join(package.caption.hashtags)))
+        db.create_publish_job(script_id, topic.scheduled_at, f"{caption}\n\n{hashtags}")
         created += 1
 
     db.set_metric(target_date.isoformat(), "scripts_generated", created)

@@ -729,12 +729,13 @@ class Database:
             rows = conn.execute("SELECT metadata_json FROM scripts WHERE instr(metadata_json, ?) > 0", (prefix,)).fetchall()
         return sum(1 for row in rows if str((json_loads(row[0], default={}) or {}).get("hook_id") or "").startswith(prefix))
 
-    def recent_publish_captions(self, days: int = 7) -> list[str]:
-        """Captions of the publish jobs created in the last ``days`` days."""
+    def publish_captions_near(self, scheduled_at: str, days: int = 7) -> list[str]:
+        """Captions of the publish jobs scheduled within ``days`` days of ``scheduled_at`` (either way)."""
 
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT caption FROM publish_jobs WHERE datetime(created_at) >= datetime('now', ?)", (f"-{days} day",)
+                "SELECT caption FROM publish_jobs WHERE abs(julianday(scheduled_at) - julianday(?)) <= ?",
+                (scheduled_at, days),
             ).fetchall()
         return [str(row[0] or "") for row in rows]
 

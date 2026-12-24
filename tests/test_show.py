@@ -473,11 +473,10 @@ def test_plan_day_show_mode_never_plans_generic_reels_and_is_idempotent(tmp_path
     assert again["scripts_generated"] == 0 and len(db.scripts_for_day(RUN.isoformat())) == len(rows)
 
 
-
-def _store(db: Database, slot: int, caption: str, metadata: dict) -> int:
+def _store(db: Database, slot: int, caption: str, metadata: dict, when: str = "") -> int:
     """A planned reel: its script (with metadata) and its publish job."""
 
-    when = datetime(2026, 12, 9, 8 + slot).isoformat()
+    when = when or datetime(2026, 12, 9, 8 + slot).isoformat()
     topic = db.insert_content_topic(dict(day="2026-12-09", slot_index=slot, scheduled_at=when, category="interview_prep",
                                          hook_style="x", title=f"t{slot}", angle="a", company="c", source_item_ids=[],
                                          freshness_score=1.0))
@@ -504,50 +503,85 @@ def test_oa_numbers_its_rounds_so_puzzles_that_share_a_question_keep_distinct_ca
         script = oa.build(_ctx(db=db))
         captions.append(script.caption)
         _store(db, slot, script.caption, {"hook_id": script.hook_id})
-    assert captions[0].startswith(f"Intern vs the OA, round 1: {oa.DEFAULT_QUESTION}\n")
-    assert captions[1].startswith(f"Intern vs the OA, round 2: {oa.DEFAULT_QUESTION}\n")
+    assert captions[0].split("\n") == [
+        f"Intern vs the OA, round 1: {oa.DEFAULT_QUESTION}", "", "Three seconds. Lock in your answer, then check the poll.",
+        "", "The intern is fictional. The code runs exactly as shown (Python 3)."]  # no source: no Source line
+    assert captions[1].startswith(f"Intern vs the OA, round 2: {oa.DEFAULT_QUESTION}\n\n")
     _store(db, 5, "something else", {"hook_id": "fmt:pov:p1", "note": "fmt:oa: in passing"})  # not a round
     assert _ctx(db=db).series_number("oa") == 3
-    assert oa.build(_ctx()).caption.startswith("Intern vs the OA: ")  # no database (a preview): no round
+    monkeypatch.undo()
+    sourced = oa.build(_ctx())  # no database (a preview): no round; a source gets its own line
+    assert sourced.caption.startswith("Intern vs the OA: ") and "\n\nSource: http" in sourced.caption
 
 
-def test_plan_day_numbers_a_caption_already_planned_this_week(tmp_path: Path) -> None:
+def test_plan_day_numbers_a_caption_already_scheduled_within_a_week(tmp_path: Path) -> None:
     from app.workflows.plan_day import distinct_caption
 
     db = _db(tmp_path)
-    assert distinct_caption(db, "Same words", "#tag") == "Same words\n\n#tag"
-    _store(db, 0, "Same words\n\n#tag", {})
-    second = distinct_caption(db, "Same  words", "#tag")  # matched as the duplicate check matches: whitespace aside
-    assert second == "Same  words\n\n(2)\n\n#tag"
-    _store(db, 1, second, {})
-    assert distinct_caption(db, "Same words", "#tag") == "Same words\n\n(3)\n\n#tag"
-    assert distinct_caption(db, "Other words", "#tag") == "Other words\n\n#tag"
-    with db.connect() as conn:  # planned more than a week ago: no longer in the way
-        conn.execute("UPDATE publish_jobs SET created_at = datetime('now', '-8 day')")
-    assert distinct_caption(db, "Same words", "#tag") == "Same words\n\n#tag"
+    slot = "2026-12-12T08:00:00"
+    assert distinct_caption(db, "Same words", "#tag", slot) == "Same words"
+    _store(db, 0, "Same words\n\n#tag", {}, when="2026-12-09T08:00:00")  # three days before
+    second = distinct_caption(db, "Same  words", "#tag", slot)  # matched as the duplicate check matches: whitespace aside
+    assert second == "Same  words\n\n(2)"
+    _store(db, 1, f"{second}\n\n#tag", {}, when="2026-12-12T09:00:00")
+    assert distinct_caption(db, "Same words", "#tag", slot) == "Same words\n\n(3)"
+    assert distinct_caption(db, "Other words", "#tag", slot) == "Other words"
+    # A week is counted from the reel's slot, not the clock: the same state always gives the same caption.
+    assert distinct_caption(db, "Same words", "#tag", "2026-12-16T08:00:00") == "Same words\n\n(3)"  # both within
+    assert distinct_caption(db, "Same words", "#tag", "2026-12-16T09:00:00") == "Same words"  # the first: 7 d 1 h back
 
     class Broken:
-        def recent_publish_captions(self, days):
+        def publish_captions_near(self, scheduled_at, days):
             raise RuntimeError("db gone")
 
-    assert distinct_caption(Broken(), "Same words", "#tag") == "Same words\n\n#tag"
+    assert distinct_caption(Broken(), "Same words", "#tag", slot) == "Same words"
 
 
-def test_two_show_days_never_plan_two_reels_with_one_caption(tmp_path: Path) -> None:
-    from app.publishing.publish_queue import caption_hash
+def _plan_sourceless_oa(tmp_path: Path, monkeypatch, days: int = 2) -> list[tuple[str, str, str]]:
+    """Plan show days where every OA puzzle asks the default question with no source (as library-grown
+    ones do) and OA may run twice a day: (publish caption, script caption + hashtags, format) per reel."""
+
     from app.workflows.plan_day import run_plan_day
+    from app.writing import content_library
 
+    real_items = content_library.items
+    sourceless = [dict(item, source="", question=oa.DEFAULT_QUESTION)
+                  for item in real_items("code_puzzles") if oa.usable(item)]
+    monkeypatch.setattr(content_library, "items",
+                        lambda kind, db=None: sourceless if kind == "code_puzzles" else real_items(kind, db))
+    monkeypatch.setitem(sp.CAPS, "oa", (2, None))
     settings = Settings(dry_run=True, posts_per_day=5, output_dir=tmp_path / "output", assets_dir=tmp_path / "assets",
                         database_path=tmp_path / "db.sqlite", turso_database_url="", turso_auth_token="", show_mode="on")
     settings.ensure_directories()
     db = Database(settings.database_path, settings=settings)
     db.init_db()
-    for day in (RUN, RUN + timedelta(days=1)):
-        run_plan_day(db, settings, run_date=day)
+    for offset in range(days):
+        run_plan_day(db, settings, run_date=RUN + timedelta(days=offset))
     with db.connect() as conn:
-        captions = [row[0] for row in conn.execute("SELECT caption FROM publish_jobs")]
-    assert len(captions) >= 2 * sp.MIN_DAILY
-    assert len({caption_hash(caption) for caption in captions}) == len(captions)
+        return [(row[0], f"{row[1]}\n\n{row[2]}", json.loads(row[3]).get("format")) for row in conn.execute(
+            "SELECT p.caption, s.caption, s.hashtags, s.metadata_json FROM publish_jobs p"
+            " JOIN scripts s ON s.id = p.script_id ORDER BY p.id")]
+
+
+def test_oa_reels_planned_close_together_never_share_a_caption(tmp_path: Path, monkeypatch) -> None:
+    from app.publishing.publish_queue import caption_hash
+
+    rows = _plan_sourceless_oa(tmp_path, monkeypatch)
+    assert len([fmt for _, _, fmt in rows if fmt == "oa"]) >= 2  # the case happens
+    assert len({caption_hash(caption) for caption, _, _ in rows}) == len(rows)
+    assert all(posted == stored for posted, stored, _ in rows)  # the script keeps the caption that posts
+
+
+def test_plan_day_numbers_a_repeated_caption_when_a_segment_doesnt(tmp_path: Path, monkeypatch) -> None:
+    from app.publishing.publish_queue import caption_hash
+
+    monkeypatch.setattr(SegmentContext, "series_number", lambda self, segment: None)  # no rounds
+    rows = _plan_sourceless_oa(tmp_path, monkeypatch)
+    captions = [caption for caption, _, fmt in rows if fmt == "oa"]
+    assert len(captions) >= 2 and len({caption_hash(caption) for caption in captions}) == len(captions)
+    assert any("\n\n(2)\n\n" in caption for caption in captions)
+    assert all(posted == stored for posted, stored, _ in rows)
+
 
 def test_plan_day_classic_mode_is_unchanged(tmp_path: Path) -> None:
     from app.workflows.plan_day import run_plan_day

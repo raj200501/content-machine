@@ -77,14 +77,15 @@ class SegmentContext:
 
     def series_number(self, segment: str) -> int | None:
         """This reel's number in the segment's series: one more than the segment's reels stored so far.
-        None is ever deleted and the planner stores each before it builds the next, so no two share a
-        number. None without a database."""
+        No script is ever deleted and the planner stores each before it builds the next, so no two
+        share a number. None without a database."""
 
         if self.db is None:
             return None
         try:
             return int(self.db.count_scripts_by_hook_prefix(f"fmt:{segment}:")) + 1
         except Exception:  # the caption goes without it (the planner still keeps it distinct)
+            LOG.warning("Series number for %s not read", segment, exc_info=True)
             return None
 
     def used_keys(self, segment: str) -> list[str]:
