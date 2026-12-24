@@ -688,8 +688,10 @@ def test_every_reel_in_its_window_is_checked_on_a_busy_account(tmp_path: Path, m
 
 
 @pytest.mark.parametrize("found", ["isnt_due", "due_with_failures"])
-def test_a_manual_run_still_posts_after_recording_a_post_within_the_gap(tmp_path: Path, monkeypatch, found) -> None:
-    # A manual "post now" run ignores the gap between posts, so a post it records doesn't take its turn.
+def test_a_manual_run_that_finds_an_unseen_post_within_the_gap_records_it_and_posts_nothing(tmp_path: Path,
+                                                                                            monkeypatch, found) -> None:
+    # The post it was asked for is already live (an earlier try's, never recorded): no second post 40
+    # minutes after it. The run reports it as already live.
     settings, db = _setup(tmp_path, monkeypatch)
     fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": NEAR}])
     live = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, failures=1)
@@ -699,8 +701,8 @@ def test_a_manual_run_still_posts_after_recording_a_post_within_the_gap(tmp_path
 
     stats = publish_queue.publish_due_jobs(db, settings, now=_now(settings), ignore_schedule=True, limit=1)
 
-    assert stats["already_live"] == 1 and stats["published"] == 1
-    assert [sent["caption"] for sent in fake.sent] == ["cap 2"] and _job_row(db, live)[:2] == ("published", "m77")
+    assert stats["already_live"] == 1 and stats["published"] == 0
+    assert fake.sent == [] and _job_row(db, live)[:2] == ("published", "m77")
 
 def test_the_newest_reels_in_their_window_are_checked_behind_many_old_ones(tmp_path: Path, monkeypatch) -> None:
     # A year leaves many ended windows behind (the key stays on the job). The lookup reads the newest

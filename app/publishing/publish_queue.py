@@ -509,8 +509,8 @@ def publish_due_jobs(
                     continue  # a due reel has this caption too: its own check claims the post
             recorded = _skip_live_twin(db, job, twin, int(job.get("attempts", 0) or 0) + 1, stats)
             reconciled.add(job["id"])
-            if recorded and not ignore_schedule and _went_live_within(twin, run_now, gap):
-                handled += 1  # too soon after it for another post in this run (a manual run ignores the gap)
+            if recorded and _went_live_within(twin, run_now, gap):
+                handled += 1  # too soon after it for another post in this run, manual or not
 
     for job in due_jobs:
         if handled >= limit:
