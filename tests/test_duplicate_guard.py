@@ -468,6 +468,183 @@ def test_an_ended_reel_whose_caption_is_on_a_recorded_post_is_left_as_it_is(tmp_
     assert "already_live" not in stats and [post[0] for post in _posts(db)] == ["m77"]
 
 
+
+# --- reels that aren't due: requeued, skipped, not due yet, or left 'publishing' ------------------
+
+def _wait(db, script_id: int, status: str, meta: dict) -> None:
+    """A reel that isn't due, after a try that may have gone live: requeued for a file missing on a
+    fresh runner ('planned', no render), skipped after a rejected re-render, or not due until 15:30
+    (a manual run tried it early)."""
+
+    _end(db, script_id, status, meta)
+    with db.connect() as conn:
+        if status == "planned":
+            conn.execute("UPDATE publish_jobs SET render_job_id = NULL WHERE script_id = ?", (script_id,))
+        if status == "ready":
+            conn.execute("UPDATE publish_jobs SET scheduled_at = '2026-12-09T15:30:00' WHERE script_id = ?", (script_id,))
+
+
+@pytest.mark.parametrize("status", ["planned", "skipped", "ready"])
+def test_a_reel_that_isnt_due_is_recorded_in_its_window_and_never_posted(tmp_path: Path, monkeypatch, status) -> None:
+    # Its last try went live unseen. A requeued reel is never rendered again once its day is over, so
+    # this check is the only one it gets. The post went live within the gap: the due reel waits.
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": NEAR}])
+    waiting = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    _wait(db, waiting, status, {"publish_failures": 1, "live_check_until": WINDOW_END})
+    due = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["already_live"] == 1 and stats["published"] == 0 and fake.sent == []
+    assert _job_row(db, waiting)[:2] == ("published", "m77") and _job_row(db, due)[0] == "ready"
+    assert _posts(db) == [("m77", "2026-12-09T18:20:00+00:00", waiting)]
+
+
+@pytest.mark.parametrize("status", ["planned", "skipped", "ready"])
+def test_a_reel_that_isnt_due_and_isnt_live_is_left_as_it_is(tmp_path: Path, monkeypatch, status) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m78", "caption": "something else", "timestamp": NEAR}])
+    waiting = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    _wait(db, waiting, status, {"publish_failures": 1, "live_check_until": WINDOW_END})
+    due = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["published"] == 1 and [sent["caption"] for sent in fake.sent] == ["cap 2"]
+    assert _job_row(db, waiting)[0] == status and _job_row(db, due)[0] == "published"
+    assert fake.media_reads == 1  # one read for the run, shared by the check and the due reel
+
+
+
+@pytest.mark.parametrize("status", ["published", "blocked_duplicate"])
+def test_a_settled_reel_is_never_checked(tmp_path: Path, monkeypatch, status) -> None:
+    # Published (its post is recorded) or blocked as a duplicate, with a window from an earlier failed
+    # try: nothing to check, so with nothing due the newest posts aren't read.
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": NEAR}])
+    done = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    _end(db, done, status, {"publish_failures": 1, "live_check_until": WINDOW_END})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert fake.media_reads == 0 and _job_row(db, done)[0] == status and "already_live" not in stats
+
+
+@pytest.mark.parametrize("changed", ["2026-12-09T15:00:00+00:00", "2026-12-09T18:30:00+00:00"])
+def test_a_reel_that_isnt_due_never_claims_a_post_that_went_live_after_its_last_try(tmp_path: Path, monkeypatch,
+                                                                                   changed) -> None:
+    # Reel 1 was refused at 13:00 UTC and went stale later (15:00, or 18:30 in the run checking it).
+    # Reel 2 has the same caption and went live at 18:20, but that run's state was lost, so its post is
+    # unrecorded and reel 2 is still due. Nothing tried reel 1 after 13:00, so the post is reel 2's:
+    # reel 2 records it, reel 1 stays as it is.
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m-2", "caption": "cap 2", "timestamp": NEAR}])
+    stale = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    _end(db, stale, "expired", {"publish_failures": 1, "live_check_until": "2026-12-11T13:00:00+00:00"})
+    with db.connect() as conn:
+        conn.execute("UPDATE publish_jobs SET caption = 'cap 2', updated_at = ? WHERE script_id = ?", (changed, stale))
+    owner = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert _job_row(db, stale)[:2] == ("expired", None) and _job_row(db, owner)[:2] == ("published", "m-2")
+    assert _posts(db) == [("m-2", "2026-12-09T18:20:00+00:00", owner)] and fake.sent == []
+    assert stats["already_live"] == 1
+
+
+def test_a_reel_that_isnt_due_claims_its_own_post_from_before_its_last_try(tmp_path: Path, monkeypatch) -> None:
+    # Its first try at 17:45 went live unseen; the one at 18:20 failed (the read failed too): the 17:45
+    # post is its own.
+    settings, db = _setup(tmp_path, monkeypatch)
+    _meta(monkeypatch, live_media=[{"id": "m-1", "caption": "cap 1", "timestamp": "2026-12-09T17:45:00+0000"}])
+    stale = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    _end(db, stale, "expired", {"publish_failures": 2, "live_check_until": "2026-12-11T18:20:00+00:00"})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["already_live"] == 1 and _job_row(db, stale)[:2] == ("published", "m-1")
+    assert _posts(db) == [("m-1", "2026-12-09T17:45:00+00:00", stale)]
+
+
+def test_a_post_whose_time_cant_be_read_counts_as_the_reels_own(tmp_path: Path, monkeypatch) -> None:
+    # As everywhere in the duplicate check, a post whose time can't be read counts as recent.
+    settings, db = _setup(tmp_path, monkeypatch)
+    _meta(monkeypatch, live_media=[{"id": "m-1", "caption": "cap 1", "timestamp": "soon"}])
+    stale = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    _end(db, stale, "expired", {"publish_failures": 1, "live_check_until": WINDOW_END})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["already_live"] == 1 and _job_row(db, stale)[:2] == ("published", "m-1")
+
+@pytest.mark.parametrize("started, checked, its_own", [
+    ("2026-12-09T18:19:00+00:00", True, True),  # 41 minutes before the run, a minute before the post
+    ("2026-12-09T16:00:00+00:00", True, False),  # the 18:20 post went live too long after this try
+    ("2026-12-07T18:00:00+00:00", False, False),  # 49 hours before: its window ended
+])
+def test_a_reel_left_publishing_by_a_run_that_died_is_checked_for_two_days(tmp_path: Path, monkeypatch, started,
+                                                                          checked, its_own) -> None:
+    # The run died between "publishing" and the outcome (no failure was caught, so no window was
+    # written): the post may be live. It is recorded if so, and never tried again either way.
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": NEAR}])
+    stuck = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    with db.connect() as conn:
+        conn.execute("UPDATE publish_jobs SET status = 'publishing', attempts = 1, updated_at = ? WHERE script_id = ?",
+                     (started, stuck))
+
+    stats = _publish(db, settings, limit=1)
+
+    if its_own:
+        assert stats["already_live"] == 1 and _job_row(db, stuck)[:2] == ("published", "m77")
+    else:
+        assert "already_live" not in stats and _job_row(db, stuck)[0] == "publishing"
+    assert fake.media_reads == (1 if checked else 0)
+    assert fake.sent == []
+
+
+def test_the_newest_reels_in_their_window_are_checked_behind_many_old_ones(tmp_path: Path, monkeypatch) -> None:
+    # A year leaves many ended windows behind (the key stays on the job). The lookup reads the newest
+    # 50, and the windows still open belong to the newest jobs.
+    settings, db = _setup(tmp_path, monkeypatch)
+    _meta(monkeypatch, live_media=[{"id": "m2", "caption": "cap 2", "timestamp": RECENT},
+                                   {"id": "m3", "caption": "cap 3", "timestamp": RECENT}])
+    first = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    _end(db, first, "failed", {"publish_failures": 5, "live_check_until": "2026-12-01T00:00:00+00:00"})
+    with db.connect() as conn:
+        for _ in range(55):
+            conn.execute(
+                "INSERT INTO publish_jobs(script_id, scheduled_at, status, caption, metadata_json, created_at, updated_at)"
+                " VALUES (?, '2026-11-29T12:00:00', 'failed', 'cap 1', ?, '', '')",
+                (first, json.dumps({"publish_failures": 5, "live_check_until": "2026-12-01T00:00:00+00:00"})))
+    open_ = [_job(db, tmp_path, slot, {"format": "chat"}, {"format": "chat"}) for slot in (2, 3)]
+    for job in open_:
+        _end(db, job, "expired", {"publish_failures": 1, "live_check_until": WINDOW_END})
+
+    stats = _publish(db, settings, limit=5)
+
+    assert stats["already_live"] == 2 and [_job_row(db, job)[0] for job in open_] == ["published", "published"]
+
+
+@pytest.mark.parametrize("status", ["published", "failed", "expired", "skipped", "blocked_duplicate", "ready"])
+def test_a_re_render_queues_only_a_reel_waiting_for_its_render(tmp_path: Path, monkeypatch, status) -> None:
+    # A requeued reel whose post was recorded while it waited stays published if its script is
+    # rendered again: queued, it would be posted twice whenever the duplicate check failed.
+    settings, db = _setup(tmp_path, monkeypatch)
+    job = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    with db.connect() as conn:
+        conn.execute("UPDATE publish_jobs SET status = ?, render_job_id = NULL WHERE script_id = ?", (status, job))
+    render_id = db.create_render_job(job, "local")
+
+    db.mark_publish_job_ready(job, render_id)
+
+    with db.connect() as conn:
+        row = conn.execute("SELECT status, render_job_id FROM publish_jobs WHERE script_id = ?", (job,)).fetchone()
+    assert tuple(row) == (status, None)
+    planned = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})  # the usual path: planned -> ready
+    assert _job_row(db, planned)[0] == "ready"
+
 def test_a_failed_lookup_of_ended_reels_never_stops_a_post(tmp_path: Path, monkeypatch) -> None:
     settings, db = _setup(tmp_path, monkeypatch)
     _meta(monkeypatch, live_media=[])
@@ -476,7 +653,7 @@ def test_a_failed_lookup_of_ended_reels_never_stops_a_post(tmp_path: Path, monke
     def broken():
         raise OSError("disk read failed")
 
-    monkeypatch.setattr(db, "ended_publish_jobs_to_check", broken)
+    monkeypatch.setattr(db, "publish_jobs_to_live_check", broken)
 
     stats = _publish(db, settings, limit=1)
 

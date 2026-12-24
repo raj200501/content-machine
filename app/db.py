@@ -723,12 +723,14 @@ class Database:
             return int(cursor.lastrowid)
 
     def mark_publish_job_ready(self, script_id: int, render_job_id: int) -> None:
+        # Only a job waiting for its render: a re-render never queues a reel that is published (its
+        # post may have been recorded while it waited), failed, expired, skipped or blocked.
         with self.connect() as conn:
             conn.execute(
                 """
                 UPDATE publish_jobs
                 SET render_job_id = ?, status = 'ready', updated_at = ?
-                WHERE script_id = ?
+                WHERE script_id = ? AND status = 'planned'
                 """,
                 (render_job_id, iso_now(), script_id),
             )
@@ -752,17 +754,18 @@ class Database:
         with self.connect() as conn:
             return self._fetchall_dicts(conn.execute(query, params))
 
-    def ended_publish_jobs_to_check(self) -> list[dict[str, Any]]:
-        """Failed or expired publish jobs whose last try may have gone live (publish_queue checks them).
-
-        Only the newest 50: the check window is two days.
+    def publish_jobs_to_live_check(self) -> list[dict[str, Any]]:
+        """Publish jobs whose last try may have gone live, for publish_queue to check: those with a
+        live-check window that are not published or blocked, and those left 'publishing' by a run
+        that died mid-try. Only the newest 50: a window lasts two days.
         """
 
         query = """
             SELECT p.*, s.full_script, s.hook
             FROM publish_jobs p
             JOIN scripts s ON p.script_id = s.id
-            WHERE p.status IN ('failed', 'expired') AND p.metadata_json LIKE '%live_check_until%'
+            WHERE (p.metadata_json LIKE '%live_check_until%' AND p.status NOT IN ('published', 'blocked_duplicate'))
+               OR p.status = 'publishing'
             ORDER BY p.id DESC LIMIT 50
         """
         with self.connect() as conn:

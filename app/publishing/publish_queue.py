@@ -40,8 +40,11 @@ AI_LABEL_MAX_REFUSALS = 3
 DUPLICATE_WINDOW = timedelta(hours=48)
 RECENT_POSTS_CHECKED = 10
 # Set on a failed publish not found live: until this time later runs check the reel against the
-# newest posts, also once it is failed for good or gone stale (and never post it from that check).
+# newest posts whatever its status (unless published or blocked), and never post it from that check.
 LIVE_CHECK_KEY = "live_check_until"
+# How long after a try its post can still go live: a run, its try included, ends within 30
+# minutes (the job's time limit).
+LIVE_AFTER_TRY = timedelta(hours=1)
 # How far past a run's limit the queue is read, so that carousels a direct-upload run leaves
 # and reels with failed publishes (which go behind the rest) don't hide a reel it can post.
 QUEUE_LOOKAHEAD = 20
@@ -252,27 +255,55 @@ def _skip_live_twin(db: Database, job: dict, twin: dict, attempts: int, stats: d
 
 
 def _check_until(now: datetime) -> str:
-    """When a failed publish stops being checked against the newest posts (UTC)."""
+    """When a failed publish stops being checked against the newest posts (UTC, exactly two days on)."""
 
     current = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
-    return (current + DUPLICATE_WINDOW).astimezone(timezone.utc).isoformat()
+    return (current.astimezone(timezone.utc) + DUPLICATE_WINDOW).isoformat()
 
 
-def _ended_to_check(db: Database, now: datetime) -> list[dict]:
-    """Reels failed for good or gone stale after a try that may have gone live, still in their window."""
+def _could_be_its_post(job: dict, twin: dict) -> bool:
+    """For a reel that isn't due, whether a live post with its caption can be its own: not if it went
+    live well after the reel's last try (the failed try that opened its window, or the try a run left
+    'publishing'). Nothing has tried it since, so that post is another reel's with the same caption,
+    even when the reel changed later (went stale, say, in the run checking it). A try by a run whose
+    state was lost isn't known here: its post stays unrecorded, as it always has."""
+
+    when = _live_time(twin.get("timestamp"))
+    if when is None:
+        return True  # can't tell (as everywhere, a post whose time can't be read counts as recent)
+    tries = []
+    until = _live_time(_job_meta(job).get(LIVE_CHECK_KEY))
+    if until is not None:
+        tries.append(until - DUPLICATE_WINDOW)
+    if job.get("status") == "publishing":
+        tries.append(_live_time(job.get("updated_at")))
+    tries = [tried for tried in tries if tried is not None]
+    return not tries or when <= max(tries) + LIVE_AFTER_TRY
+
+
+def _not_due_to_check(db: Database, now: datetime, due_ids: set[int]) -> list[dict]:
+    """Reels that aren't due but whose last try may have gone live, still in their window: failed
+    for good, gone stale, requeued for a missing file, skipped, not due yet (tried early by a manual
+    run), or left 'publishing' by a run that died mid-try (checked for two days from that try)."""
 
     current = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
     try:
-        jobs = db.ended_publish_jobs_to_check()
+        jobs = db.publish_jobs_to_live_check()
     except Exception as exc:  # the check is best-effort; posting goes ahead
-        LOG.info("Ended reels not checked (%s)", type(exc).__name__)
+        LOG.info("Reels that aren't due not checked (%s)", type(exc).__name__)
         return []
-    ended = []
+    found = []
     for job in jobs:
+        if job["id"] in due_ids:
+            continue  # checked with the due reels
         until = _live_time(_job_meta(job).get(LIVE_CHECK_KEY))
+        if job.get("status") == "publishing":
+            started = _live_time(job.get("updated_at"))
+            if started is not None:
+                until = max(until, started + DUPLICATE_WINDOW) if until else started + DUPLICATE_WINDOW
         if until is not None and current < until:
-            ended.append(job)
-    return ended
+            found.append(job)
+    return found
 
 
 def _went_live_within(twin: dict, now: datetime, gap: timedelta) -> bool:
@@ -436,16 +467,18 @@ def publish_due_jobs(
     handled = 0
     live_twins = None if settings.dry_run else LiveTwins(publisher)
     # A reel whose publish failed may be live all the same (Meta published it and its reply was
-    # lost). Before a reel with fewer failures takes the run, each such due reel, and each reel
-    # failed for good or gone stale within its check window (LIVE_CHECK_KEY), is checked against
-    # the account's newest posts (the loop's own check, read once per run): one that is live is
-    # recorded with the time it went live. It takes the run's turn only if it went live within the
+    # lost). Before a reel with fewer failures takes the run, each such due reel, and each reel that
+    # isn't due but is within its check window (LIVE_CHECK_KEY, or left 'publishing'), is checked
+    # against the account's newest posts (the loop's own check, read once per run): one that is live
+    # is recorded with the time it went live. It takes the run's turn only if it went live within the
     # gap between posts (the run's spacing check couldn't know of it); after that, the next run's
-    # spacing counts from it. An ended reel is never posted from here.
+    # spacing counts from it. A reel that isn't due is never posted from here.
     gap = timedelta(minutes=settings.min_publish_gap_minutes)
     reconciled: set[int] = set()
     if live_twins is not None:
-        to_check = [job for job in due_jobs if _failures(_job_meta(job))] + _ended_to_check(db, run_now)
+        not_due = _not_due_to_check(db, run_now, {job["id"] for job in due_jobs})
+        not_due_ids = {job["id"] for job in not_due}
+        to_check = [job for job in due_jobs if _failures(_job_meta(job))] + not_due
         for job in to_check:
             if handled >= limit:
                 break
@@ -457,8 +490,11 @@ def publish_due_jobs(
             if twin is None:
                 continue
             media_id = str(twin.get("id") or "")
-            if job.get("status") != "ready" and (not media_id or _media_recorded(db, media_id)):
-                continue  # an ended reel whose caption is on a post already recorded: left as it is
+            if job["id"] in not_due_ids:
+                if not media_id or _media_recorded(db, media_id):
+                    continue  # its caption is on a post already recorded: left as it is
+                if not _could_be_its_post(job, twin):
+                    continue  # live after anything could have tried it: another reel's post
             recorded = _skip_live_twin(db, job, twin, int(job.get("attempts", 0) or 0) + 1, stats)
             reconciled.add(job["id"])
             if recorded and _went_live_within(twin, run_now, gap):
