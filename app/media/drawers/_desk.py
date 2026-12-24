@@ -231,8 +231,9 @@ def _lead_in_first(text: str, font, max_width: float, lines: list[str]) -> list[
 
 
 def _two_lines(text: str, font, max_width: float) -> list[str] | None:
-    """The text on two lines that fit: broken after a comma or full stop where one fits, else
-    where the longer line is shortest ("AN ENTRY-LEVEL / JOB POSTING"). None if no split fits."""
+    """The text on two lines that fit: broken after a comma or full stop where one fits (a
+    closing quote or bracket after it counts: 'SHIP IT!"'), else where the longer line is
+    shortest ("AN ENTRY-LEVEL / JOB POSTING"). None if no split fits."""
 
     words = text.split()
     best = None
@@ -241,7 +242,7 @@ def _two_lines(text: str, font, max_width: float) -> list[str] | None:
         longest = max(text_width(top, font), text_width(bottom, font))
         if longest > max_width:
             continue
-        key = (not words[cut - 1].rstrip("'\"").endswith((",", ".", "!", "?", ";")), longest)
+        key = (not words[cut - 1].rstrip("'\")]\u2018\u2019\u201c\u201d").endswith((",", ".", "!", "?", ";")), longest)
         if best is None or key < best[0]:
             best = (key, [top, bottom])
     return best[1] if best else None

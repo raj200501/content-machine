@@ -182,7 +182,13 @@ def test_a_three_line_pov_headline_gives_its_lead_in_a_line_of_its_own() -> None
     pov_sizes = {"sizes": (120, 96), "max_lines": 3}  # as the POV drawer draws it
     assert _tension_lines("POV: you solved the wrong problem", **pov_sizes) == (
         ["POV:", "YOU SOLVED THE", "WRONG PROBLEM"], 96)  # was "POV: YOU SOLVED / THE WRONG / PROBLEM"
-    # Two lines that fit: broken after the comma where that fits, else where the lines are most even.
+    # Two lines that fit: broken after a comma or full stop where that fits (a closing quote after
+    # it counts, straight or curly), else where the lines are most even. Each of these has a
+    # more even split that fits, so they hold only while punctuation comes first.
+    assert _tension_lines("POV: the offer came in, it's unpaid", **pov_sizes)[0] == ["POV:", "THE OFFER CAME IN,", "IT'S UNPAID"]
+    assert _tension_lines('POV: HR wrote "ship it!" then ghosted', **pov_sizes)[0] == ["POV:", 'HR WROTE "SHIP IT!"', "THEN GHOSTED"]
+    assert _tension_lines("POV: HR wrote \u201cship it!\u201d then ghosted", **pov_sizes)[0] == [
+        "POV:", "HR WROTE \u201cSHIP IT!\u201d", "THEN GHOSTED"]
     assert _tension_lines("POV: they ghosted you, then came back", **pov_sizes)[0] == ["POV:", "THEY GHOSTED YOU,", "THEN CAME BACK"]
     assert _tension_lines("POV: an entry-level job posting", **pov_sizes)[0] == ["POV:", "AN ENTRY-LEVEL", "JOB POSTING"]
     # Kept as it was: a headline on two lines, a rest that won't fit two lines, or no lead-in.
