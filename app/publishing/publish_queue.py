@@ -42,8 +42,9 @@ RECENT_POSTS_CHECKED = 10
 # Set on a failed publish not found live: until this time later runs check the reel against the
 # newest posts whatever its status (unless published or blocked), and never post it from that check.
 LIVE_CHECK_KEY = "live_check_until"
-# How long after a try its post can still go live: a run, its try included, ends within 30
-# minutes (the job's time limit).
+# How long after a try its post can still go live. A window is stamped from the run's start, and a
+# run, its try included, ends within 30 minutes (timeout-minutes in automation.yml): raise this
+# along with that limit.
 LIVE_AFTER_TRY = timedelta(hours=1)
 # How far past a run's limit the queue is read, so that carousels a direct-upload run leaves
 # and reels with failed publishes (which go behind the rest) don't hide a reel it can post.
@@ -264,9 +265,9 @@ def _check_until(now: datetime) -> str:
 def _could_be_its_post(job: dict, twin: dict) -> bool:
     """For a reel that isn't due, whether a live post with its caption can be its own: not if it went
     live well after the reel's last try (the failed try that opened its window, or the try a run left
-    'publishing'). Nothing has tried it since, so that post is another reel's with the same caption,
-    even when the reel changed later (went stale, say, in the run checking it). A try by a run whose
-    state was lost isn't known here: its post stays unrecorded, as it always has."""
+    'publishing'). Nothing has tried it since, so that post is another reel's with the same caption.
+    Its last change doesn't count: a requeue, a skip or an AI-label hold changes a reel without a try.
+    A try by a run whose state was lost isn't known here: its post stays unrecorded, as it always has."""
 
     when = _live_time(twin.get("timestamp"))
     if when is None:
@@ -279,6 +280,12 @@ def _could_be_its_post(job: dict, twin: dict) -> bool:
         tries.append(_live_time(job.get("updated_at")))
     tries = [tried for tried in tries if tried is not None]
     return not tries or when <= max(tries) + LIVE_AFTER_TRY
+
+
+def _caption_hashes(db: Database, jobs: list[dict]) -> set[str]:
+    """Hashes of every caption these reels could go out with."""
+
+    return {digest for job in jobs for digest in map(caption_hash, _captions_to_match(db, job)) if digest}
 
 
 def _not_due_to_check(db: Database, now: datetime, due_ids: set[int]) -> list[dict]:
@@ -475,6 +482,7 @@ def publish_due_jobs(
     # spacing counts from it. A reel that isn't due is never posted from here.
     gap = timedelta(minutes=settings.min_publish_gap_minutes)
     reconciled: set[int] = set()
+    due_captions: set[str] | None = None  # read only when a reel that isn't due finds its caption live
     if live_twins is not None:
         not_due = _not_due_to_check(db, run_now, {job["id"] for job in due_jobs})
         not_due_ids = {job["id"] for job in not_due}
@@ -495,10 +503,14 @@ def publish_due_jobs(
                     continue  # its caption is on a post already recorded: left as it is
                 if not _could_be_its_post(job, twin):
                     continue  # live after anything could have tried it: another reel's post
+                if due_captions is None:
+                    due_captions = _caption_hashes(db, due_jobs)
+                if caption_hash(twin.get("caption")) in due_captions:
+                    continue  # a due reel has this caption too: its own check claims the post
             recorded = _skip_live_twin(db, job, twin, int(job.get("attempts", 0) or 0) + 1, stats)
             reconciled.add(job["id"])
-            if recorded and _went_live_within(twin, run_now, gap):
-                handled += 1  # too soon after it for another post in this run
+            if recorded and not ignore_schedule and _went_live_within(twin, run_now, gap):
+                handled += 1  # too soon after it for another post in this run (a manual run ignores the gap)
 
     for job in due_jobs:
         if handled >= limit:
