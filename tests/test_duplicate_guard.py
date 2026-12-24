@@ -8,14 +8,17 @@ posted as usual.
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 import requests
 
+from app.publishing import publish_queue
 from app.publishing.addons import caption_for_addon, normalize_addon
+from app.publishing.instagram_meta import InstagramMetaPublisher
 from app.publishing.publish_queue import _live_time, caption_hash
-from tests.test_publish_v2 import POLL, Reply, _job, _meta, _publish, _setup
+from tests.test_publish_v2 import POLL, Reply, _job, _meta, _now, _publish, _setup
 
 RECENT = "2026-12-09T17:00:00+0000"  # two hours before the run (14:00 New York = 19:00 UTC)
 NEAR = "2026-12-09T18:20:00+0000"  # 40 minutes before the run: inside the 100-minute gap between posts
@@ -340,3 +343,143 @@ def test_a_check_after_a_failed_try_that_fails_still_records_the_failure(tmp_pat
     with db.connect() as conn:
         row = conn.execute("SELECT status, last_error FROM publish_jobs WHERE script_id = ?", (job,)).fetchone()
     assert tuple(row) == ("ready", "Meta refused the container")
+
+
+# --- a try that went live while the newest posts couldn't be read --------------------------------
+
+WINDOW_END = "2026-12-11T19:00:00+00:00"  # two days after the run
+
+
+def _goes_live_once_unseen(monkeypatch, fake) -> list[dict]:
+    """publish_reel stand-in, once: Meta publishes the reel, its reply is lost and the newest posts
+    can't be read. Later calls publish as usual."""
+
+    posted: list[dict] = []
+    original = InstagramMetaPublisher.publish_reel
+
+    def publish_reel(self, render_path, caption, slug, **kwargs):
+        if posted:
+            return original(self, render_path, caption, slug, **kwargs)
+        posted.append({"id": f"m-{caption}", "caption": caption, "timestamp": "2026-12-09T19:00:00+0000"})
+        fake.live_media = requests.Timeout("the newest posts can't be read")
+        raise requests.ConnectionError("connection reset while reading the publish reply")
+
+    monkeypatch.setattr("app.publishing.instagram_meta.InstagramMetaPublisher.publish_reel", publish_reel)
+    return posted
+
+
+def _end(db, script_id: int, status: str, meta: dict) -> None:
+    with db.connect() as conn:
+        conn.execute("UPDATE publish_jobs SET status = ?, metadata_json = ? WHERE script_id = ?",
+                     (status, json.dumps(meta), script_id))
+
+
+def test_a_last_try_that_went_live_unseen_is_recorded_by_a_later_run(tmp_path: Path, monkeypatch) -> None:
+    # Failed for good, so never tried again, but checked against the newest posts for two days.
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[])
+    last = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=4, failures=4)
+    posted = _goes_live_once_unseen(monkeypatch, fake)
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["failed"] == 1 and _posts(db) == []
+    status, _media, meta = _job_row(db, last)
+    assert status == "failed" and json.loads(meta) == {"publish_failures": 5, "live_check_until": WINDOW_END}
+
+    # 15 minutes later the posts can be read: the post is recorded with its real time, and since it
+    # went live within the gap between posts, the fresh reel waits for the next run.
+    fake.live_media = posted
+    fresh = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+    stats = _publish(db, settings, limit=1, later=timedelta(minutes=15))
+
+    assert stats["published"] == 0 and stats["already_live"] == 1 and stats["failed"] == 0
+    assert _job_row(db, last)[:2] == ("published", "m-cap 1") and _job_row(db, fresh)[0] == "ready"
+    assert _posts(db) == [("m-cap 1", "2026-12-09T19:00:00+00:00", last)]
+
+
+def test_a_reel_gone_stale_after_a_try_that_went_live_unseen_is_recorded_by_a_later_run(tmp_path: Path,
+                                                                                       monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[])
+    job = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"}, attempts=1, failures=1)
+    posted = _goes_live_once_unseen(monkeypatch, fake)
+    _publish(db, settings, limit=1)
+    assert _job_row(db, job)[0] == "ready"
+    with db.connect() as conn:  # what expire_stale does to a ready reel 12 hours past its slot
+        conn.execute("UPDATE publish_jobs SET status = 'expired' WHERE script_id = ?", (job,))
+
+    # Three hours later (outside the gap): the post is recorded and the fresh reel still posts.
+    fake.live_media = posted
+    fresh = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+    stats = _publish(db, settings, limit=1, later=timedelta(hours=3))
+
+    assert stats["already_live"] == 1 and stats["published"] == 1
+    assert _job_row(db, job)[:2] == ("published", "m-cap 1") and _job_row(db, fresh)[0] == "published"
+    assert [post[2] for post in _posts(db)] == [job, fresh]
+
+
+def test_an_ended_reel_in_its_window_is_never_posted(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[])
+    ended = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    _end(db, ended, "failed", {"publish_failures": 5, "live_check_until": WINDOW_END})
+    fresh = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+
+    stats = _publish(db, settings, limit=5)
+
+    assert stats["published"] == 1 and [sent["caption"] for sent in fake.sent] == ["cap 2"]
+    assert _job_row(db, ended)[0] == "failed" and _job_row(db, fresh)[0] == "published"
+    assert fake.media_reads == 1
+
+
+@pytest.mark.parametrize("meta", [
+    {"publish_failures": 5, "live_check_until": "2026-12-09T18:59:00+00:00"},  # the window ended
+    {"publish_failures": 5},  # failed before the window existed
+    {"ai_label_refusals": 3},  # Meta refused the container: never live
+    {"publish_failures": 5, "live_check_until": "soon"},
+])
+def test_an_ended_reel_is_checked_only_in_its_window(tmp_path: Path, monkeypatch, meta) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    fake = _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": NEAR}])
+    ended = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    _end(db, ended, "failed", meta)
+
+    stats = _publish(db, settings, limit=1)
+
+    assert _job_row(db, ended)[0] == "failed" and _posts(db) == [] and "already_live" not in stats
+    assert fake.media_reads == 0  # nothing due and nothing to check: the posts aren't read
+
+
+def test_an_ended_reel_whose_caption_is_on_a_recorded_post_is_left_as_it_is(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    _meta(monkeypatch, live_media=[{"id": "m77", "caption": "cap 1", "timestamp": NEAR}])
+    other = _job(db, tmp_path, 2, {"format": "chat"}, {"format": "chat"})
+    db.insert_published_post(publish_job_id=other, script_id=other, instagram_media_id="m77", caption="cap 1",
+                             hook="hook 2", script_hash="other", metadata={})
+    with db.connect() as conn:
+        conn.execute("UPDATE publish_jobs SET status = 'published' WHERE script_id = ?", (other,))
+    ended = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+    _end(db, ended, "expired", {"publish_failures": 1, "live_check_until": WINDOW_END})
+
+    stats = _publish(db, settings, limit=1)
+
+    assert _job_row(db, ended)[0] == "expired" and stats["blocked_duplicates"] == 0
+    assert "already_live" not in stats and [post[0] for post in _posts(db)] == ["m77"]
+
+
+def test_a_failed_lookup_of_ended_reels_never_stops_a_post(tmp_path: Path, monkeypatch) -> None:
+    settings, db = _setup(tmp_path, monkeypatch)
+    _meta(monkeypatch, live_media=[])
+    fresh = _job(db, tmp_path, 1, {"format": "chat"}, {"format": "chat"})
+
+    def broken():
+        raise OSError("disk read failed")
+
+    monkeypatch.setattr(db, "ended_publish_jobs_to_check", broken)
+
+    stats = _publish(db, settings, limit=1)
+
+    assert stats["published"] == 1 and _job_row(db, fresh)[0] == "published"
+
+

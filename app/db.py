@@ -752,6 +752,22 @@ class Database:
         with self.connect() as conn:
             return self._fetchall_dicts(conn.execute(query, params))
 
+    def ended_publish_jobs_to_check(self) -> list[dict[str, Any]]:
+        """Failed or expired publish jobs whose last try may have gone live (publish_queue checks them).
+
+        Only the newest 50: the check window is two days.
+        """
+
+        query = """
+            SELECT p.*, s.full_script, s.hook
+            FROM publish_jobs p
+            JOIN scripts s ON p.script_id = s.id
+            WHERE p.status IN ('failed', 'expired') AND p.metadata_json LIKE '%live_check_until%'
+            ORDER BY p.id DESC LIMIT 50
+        """
+        with self.connect() as conn:
+            return self._fetchall_dicts(conn.execute(query))
+
     def update_publish_job(self, publish_job_id: int, **fields: Any) -> None:
         if not fields:
             return

@@ -39,6 +39,9 @@ AI_LABEL_MAX_REFUSALS = 3
 # was never saved) is not posted again.
 DUPLICATE_WINDOW = timedelta(hours=48)
 RECENT_POSTS_CHECKED = 10
+# Set on a failed publish not found live: until this time later runs check the reel against the
+# newest posts, also once it is failed for good or gone stale (and never post it from that check).
+LIVE_CHECK_KEY = "live_check_until"
 # How far past a run's limit the queue is read, so that carousels a direct-upload run leaves
 # and reels with failed publishes (which go behind the rest) don't hide a reel it can post.
 QUEUE_LOOKAHEAD = 20
@@ -153,7 +156,7 @@ def _live_time(stamp: object) -> datetime | None:
 
 
 class LiveTwins:
-    """The account's newest posts, read at most once per run and only when a reel is due.
+    """The account's newest posts, read at most once per publish step and only when a reel is checked.
 
     ``find`` returns the post that already carries one of a reel's captions and went live
     within DUPLICATE_WINDOW (a post whose time cannot be read counts as recent), else None.
@@ -246,6 +249,30 @@ def _skip_live_twin(db: Database, job: dict, twin: dict, attempts: int, stats: d
     )
     stats["already_live"] = stats.get("already_live", 0) + 1
     return True
+
+
+def _check_until(now: datetime) -> str:
+    """When a failed publish stops being checked against the newest posts (UTC)."""
+
+    current = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    return (current + DUPLICATE_WINDOW).astimezone(timezone.utc).isoformat()
+
+
+def _ended_to_check(db: Database, now: datetime) -> list[dict]:
+    """Reels failed for good or gone stale after a try that may have gone live, still in their window."""
+
+    current = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    try:
+        jobs = db.ended_publish_jobs_to_check()
+    except Exception as exc:  # the check is best-effort; posting goes ahead
+        LOG.info("Ended reels not checked (%s)", type(exc).__name__)
+        return []
+    ended = []
+    for job in jobs:
+        until = _live_time(_job_meta(job).get(LIVE_CHECK_KEY))
+        if until is not None and current < until:
+            ended.append(job)
+    return ended
 
 
 def _went_live_within(twin: dict, now: datetime, gap: timedelta) -> bool:
@@ -409,29 +436,33 @@ def publish_due_jobs(
     handled = 0
     live_twins = None if settings.dry_run else LiveTwins(publisher)
     # A reel whose publish failed may be live all the same (Meta published it and its reply was
-    # lost). Before a reel with fewer failures takes the run, each such due reel is checked against
+    # lost). Before a reel with fewer failures takes the run, each such due reel, and each reel
+    # failed for good or gone stale within its check window (LIVE_CHECK_KEY), is checked against
     # the account's newest posts (the loop's own check, read once per run): one that is live is
     # recorded with the time it went live. It takes the run's turn only if it went live within the
     # gap between posts (the run's spacing check couldn't know of it); after that, the next run's
-    # spacing counts from it.
+    # spacing counts from it. An ended reel is never posted from here.
     gap = timedelta(minutes=settings.min_publish_gap_minutes)
     reconciled: set[int] = set()
     if live_twins is not None:
-        for job in due_jobs:
+        to_check = [job for job in due_jobs if _failures(_job_meta(job))] + _ended_to_check(db, run_now)
+        for job in to_check:
             if handled >= limit:
                 break
-            if not _failures(_job_meta(job)):
-                continue
             try:
                 twin = live_twins.find(_captions_to_match(db, job), run_now)
             except Exception as exc:  # a failed check never stops a post
                 LOG.info("Duplicate check skipped for job %s (%s)", job["id"], type(exc).__name__)
                 twin = None
-            if twin is not None:
-                recorded = _skip_live_twin(db, job, twin, int(job.get("attempts", 0) or 0) + 1, stats)
-                reconciled.add(job["id"])
-                if recorded and _went_live_within(twin, run_now, gap):
-                    handled += 1  # too soon after it for another post in this run
+            if twin is None:
+                continue
+            media_id = str(twin.get("id") or "")
+            if job.get("status") != "ready" and (not media_id or _media_recorded(db, media_id)):
+                continue  # an ended reel whose caption is on a post already recorded: left as it is
+            recorded = _skip_live_twin(db, job, twin, int(job.get("attempts", 0) or 0) + 1, stats)
+            reconciled.add(job["id"])
+            if recorded and _went_live_within(twin, run_now, gap):
+                handled += 1  # too soon after it for another post in this run
 
     for job in due_jobs:
         if handled >= limit:
@@ -549,8 +580,7 @@ def publish_due_jobs(
             )
             if live_twins is not None:
                 # The try may have gone live with its reply lost: the newest posts are read again
-                # (the run's read predates it), so a live post is recorded now. No later run checks
-                # a reel failed for good or gone stale.
+                # (the run's read predates it), so a live post is recorded now.
                 try:
                     twin = LiveTwins(publisher).find(_captions_to_match(db, job), run_now)
                 except Exception as check_error:  # its own name: `exc` is still needed below
@@ -561,8 +591,12 @@ def publish_due_jobs(
                     continue
             final = _failures(_job_meta(job)) + 1 >= MAX_PUBLISH_FAILURES or current_attempts >= MAX_PUBLISH_ATTEMPTS
             status = "failed" if final else "ready"
+            # Not found live, but the posts may not have been readable, or Meta may not list the post
+            # yet: later runs check it again until the window ends, also once it has ended.
+            check = {} if live_twins is None else {LIVE_CHECK_KEY: _check_until(run_now)}
             db.update_publish_job(
-                job["id"], status=status, last_error=str(exc), attempts=current_attempts, **_failure_fields(job)
+                job["id"], status=status, last_error=str(exc), attempts=current_attempts,
+                **_failure_fields(job, **check),
             )
             stats["failed"] += 1
             stats.setdefault("errors", []).append(str(exc)[:300])

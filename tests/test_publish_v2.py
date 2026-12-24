@@ -160,8 +160,10 @@ def _now(settings: Settings) -> datetime:
     return datetime(2026, 12, 9, 14, 0, tzinfo=settings.tzinfo)
 
 
-def _publish(db: Database, settings: Settings, limit: int = 5) -> dict:
-    return publish_queue.publish_due_jobs(db, settings, now=_now(settings), limit=limit)
+def _publish(db: Database, settings: Settings, limit: int = 5, later: timedelta = timedelta(0)) -> dict:
+    """One run's publish step, ``later`` after the fixed clock."""
+
+    return publish_queue.publish_due_jobs(db, settings, now=_now(settings) + later, limit=limit)
 
 
 def _records(db: Database, script_id: int) -> tuple[dict, str, dict]:
@@ -407,7 +409,9 @@ def test_a_rate_limited_container_is_not_retried_and_blames_no_feature(tmp_path:
     with db.connect() as conn:
         status, metadata = conn.execute("SELECT status, metadata_json FROM publish_jobs WHERE script_id = ?",
                                         (script_id,)).fetchone()
-    assert status == "ready" and json.loads(metadata) == {"publish_failures": 1}
+    # Checked against the newest posts for two days, like any failed try (it may have gone live).
+    assert status == "ready" and json.loads(metadata) == {"publish_failures": 1,
+                                                          "live_check_until": "2026-12-11T19:00:00+00:00"}
     assert _health(db) == {}
 
 
