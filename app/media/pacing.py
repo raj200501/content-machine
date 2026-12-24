@@ -58,8 +58,11 @@ class Retimed:
     speech_seconds: float  # spoken time of the lines, before any speed-up
     wpm_before: float  # words per minute over speech + gaps, before any speed-up
     stretch: float
-    # How far the take's last 30 ms sit above (+) or below (-) the quiet level, in dB. Logged
-    # to learn where whole Gemini takes end before a cut-off take is turned away on it.
+    # How far the take's last 30 ms sit above (+) or below (-) the quiet level, in dB. A take cut
+    # off mid-word ends loud, but a whole Gemini take can end near the quiet level too (the first
+    # one logged ended at -4 dB; one-take Kokoro takes end 21-49 dB under), so nothing is turned
+    # away on it. It is kept in each render's voice stats (end_db), to set a margin from many
+    # real takes.
     end_db: float = 0.0
 
 
